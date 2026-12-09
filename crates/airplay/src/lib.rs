@@ -1,4 +1,4 @@
-//! AirPlay-Empfang (WLAN) für iPhoneSpiegel.
+//! AirPlay-Empfang (WLAN) für SynqX.
 //!
 //! Startet das Hilfsprogramm `airplay-bridge.exe` (UxPlay-Protokollkern, siehe `bridge/`)
 //! und liest dessen Nachrichten von stdout. Bild und Ereignisse gehen an `on_event`,
@@ -181,7 +181,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>))
 pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "airplay-bridge.exe" } else { "airplay-bridge" };
     let mut candidates = vec![exe_dir.join(name)];
-    // target/release/iPhoneSpiegel.exe → Projektordner ist zwei Ebenen höher
+    // target/release/SynqX.exe → Projektordner ist zwei Ebenen höher
     if let Some(root) = exe_dir.parent().and_then(|p| p.parent()) {
         candidates.push(root.join("bridge").join("build").join(name));
     }

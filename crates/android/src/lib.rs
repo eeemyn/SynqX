@@ -1,4 +1,4 @@
-//! Android-Spiegelung per USB für iPhoneSpiegel.
+//! Android-Spiegelung per USB für SynqX.
 //!
 //! Nutzt den Server von [scrcpy](https://github.com/Genymobile/scrcpy) (Apache-2.0): Er wird per ADB
 //! aufs Handy geschoben und schickt Bild (H.264) und Ton (PCM, ab Android 11) zurück.
@@ -23,7 +23,7 @@ pub use airplay::Event;
 
 /// Muss genau zur mitgelieferten Datei `scrcpy-server` passen
 pub const SERVER_VERSION: &str = "5.0.1";
-const DEVICE_JAR: &str = "/data/local/tmp/iphonespiegel-scrcpy.jar";
+const DEVICE_JAR: &str = "/data/local/tmp/synqx-scrcpy.jar";
 const CODEC_H264: u32 = 0x6832_3634;
 const CODEC_RAW: u32 = 0x0072_6177;
 
@@ -117,7 +117,7 @@ impl Watcher {
     pub fn start_pairing(&self) -> String {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64;
         let mix = |x: u64| x.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29) ^ std::process::id() as u64;
-        let name = format!("iPhoneSpiegel-{:06x}", mix(n) & 0xff_ffff);
+        let name = format!("SynqX-{:06x}", mix(n) & 0xff_ffff);
         let pass = format!("{:010}", mix(n ^ 0x5555) % 10_000_000_000);
         let qr = format!("WIFI:T:ADB;S:{name};P:{pass};;");
         if let Ok(mut p) = self.shared.pairing.lock() {
@@ -643,10 +643,10 @@ mod tests {
 
     #[test]
     fn mdns_liste() {
-        let t = "List of discovered mdns services\nadb-R58M1-AbCd\t_adb-tls-connect._tcp\t192.168.2.50:37099\niPhoneSpiegel-1a2b3c\t_adb-tls-pairing._tcp.\t192.168.2.50:41234\n";
+        let t = "List of discovered mdns services\nadb-R58M1-AbCd\t_adb-tls-connect._tcp\t192.168.2.50:37099\nSynqX-1a2b3c\t_adb-tls-pairing._tcp.\t192.168.2.50:41234\n";
         let m = parse_mdns(t);
         assert_eq!(m.len(), 2);
-        assert_eq!(m[1], ("iPhoneSpiegel-1a2b3c".into(), "_adb-tls-pairing._tcp".into(), "192.168.2.50:41234".into()));
+        assert_eq!(m[1], ("SynqX-1a2b3c".into(), "_adb-tls-pairing._tcp".into(), "192.168.2.50:41234".into()));
     }
 
     #[test]

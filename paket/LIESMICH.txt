@@ -1,14 +1,15 @@
-﻿iPhoneSpiegel 1.3.3
-===================
+﻿SynqX 1.4.0
+===========
 
-Zeigt dein iPhone auf dem PC an (per AirPlay über WLAN).
+Zeigt dein iPhone (per AirPlay über WLAN) oder Android-Handy auf dem PC an.
+Früher hieß die App „iPhoneSpiegel“.
 
 Verbinden
 1. iPhone und PC müssen im selben Heimnetz sein.
-2. iPhone: Kontrollzentrum öffnen → Bildschirmsynchronisierung → „iPhoneSpiegel“.
+2. iPhone: Kontrollzentrum öffnen → Bildschirmsynchronisierung → „SynqX“.
 3. Beim ersten Mal die PIN eingeben, die im App-Fenster steht.
 
-Wenn das iPhone „iPhoneSpiegel“ nicht findet
+Wenn das iPhone „SynqX“ nicht findet
 - Windows-Einstellungen → Netzwerk und Internet → dein Netzwerk → Netzwerkprofil „Privat“.
   (In „öffentlichen“ Netzen ist der Empfang aus Sicherheitsgründen gesperrt.)
 
@@ -26,5 +27,5 @@ Bedienung
 - Schieberegler-Symbol = Einstellungen, Tray-Symbol unten rechts = Anzeigen/Beenden
 
 Lizenz
-iPhoneSpiegel nutzt UxPlay (GPL-3.0), FFmpeg, scrcpy (Apache-2.0, Ordner android) und adb. Der vollständige Quellcode liegt
+SynqX nutzt UxPlay (GPL-3.0), FFmpeg, scrcpy (Apache-2.0, Ordner android) und adb. Der vollständige Quellcode liegt
 im Installationsordner (Quellcode-*.zip). Lizenztext: LICENSE.txt

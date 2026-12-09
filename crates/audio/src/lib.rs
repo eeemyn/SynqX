@@ -1,4 +1,4 @@
-//! Ton-Ausgabe für iPhoneSpiegel: PCM (s16, Stereo, 44,1 kHz) über WASAPI.
+//! Ton-Ausgabe für SynqX: PCM (s16, Stereo, 44,1 kHz) über WASAPI.
 //!
 //! Eigener Thread, anpassender Puffer: klein bei gutem WLAN, größer wenn der Ton abreißt.
 //! Läuft zu viel Ton auf, wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.

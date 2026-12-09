@@ -1,6 +1,6 @@
 @echo off
 REM Baut die fertige Installationsdatei für Freunde:
-REM   paket\Ausgabe\iPhoneSpiegel-Setup-1.3.3.exe
+REM   paket\Ausgabe\SynqX-Setup-1.4.0.exe
 REM Voraussetzungen wie beim Entwickeln: MSYS2 + UxPlay (Phase 1), Rust.
 REM Inno Setup wird bei Bedarf automatisch per winget installiert.
 setlocal
@@ -28,7 +28,7 @@ echo.
 echo [3/5] Dateien zusammenstellen ...
 if exist paket\dist rmdir /s /q paket\dist
 mkdir paket\dist
-copy /y target\paket\release\iPhoneSpiegel.exe paket\dist\ >nul || goto fehler
+copy /y target\paket\release\SynqX.exe paket\dist\ >nul || goto fehler
 copy /y bridge\build\airplay-bridge.exe paket\dist\ >nul || goto fehler
 REM alle DLLs, die der AirPlay-Dienst aus MSYS2 braucht (rekursiv, per objdump)
 "%BASH%" -lc "bash paket/dlls-sammeln.sh bridge/build/airplay-bridge.exe paket/dist"
@@ -44,7 +44,7 @@ copy /y android\* paket\dist\android\ >nul || goto fehler
 
 echo.
 echo [4/5] Quellcode beilegen (GPL) ...
-"%SystemRoot%\System32\tar.exe" -a -c -f paket\dist\Quellcode-iPhoneSpiegel.zip --exclude=target --exclude=build --exclude=dist --exclude=Ausgabe Cargo.toml Cargo.lock README.md crates bridge paket
+"%SystemRoot%\System32\tar.exe" -a -c -f paket\dist\Quellcode-SynqX.zip --exclude=target --exclude=build --exclude=dist --exclude=Ausgabe Cargo.toml Cargo.lock README.md crates bridge paket
 if errorlevel 1 goto fehler
 "%SystemRoot%\System32\tar.exe" -a -c -f paket\dist\Quellcode-UxPlay.zip --exclude=build -C C:\msys64\home\%USERNAME% UxPlay
 if errorlevel 1 goto fehler
@@ -61,11 +61,11 @@ winget install -e --id JRSoftware.InnoSetup --silent --accept-package-agreements
 call :finde_iscc
 if not defined ISCC goto kein_iscc
 :iscc_da
-"%ISCC%" /Q paket\iPhoneSpiegel.iss
+"%ISCC%" /Q paket\SynqX.iss
 if errorlevel 1 goto fehler
 
 echo.
-echo FERTIG: paket\Ausgabe\iPhoneSpiegel-Setup-1.3.3.exe
+echo FERTIG: paket\Ausgabe\SynqX-Setup-1.4.0.exe
 echo Diese eine Datei an deine Freunde schicken.
 explorer paket\Ausgabe
 pause

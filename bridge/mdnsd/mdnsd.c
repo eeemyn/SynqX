@@ -1,5 +1,5 @@
 /**
- *  iPhoneSpiegel: angepasste Kopie von UxPlay lib/mdnsd/mdnsd.c (LGPL-2.1).
+ *  SynqX: angepasste Kopie von UxPlay lib/mdnsd/mdnsd.c (LGPL-2.1).
  *  Änderung: IPv4 auf ALLEN Netzwerkkarten (WLAN/LAN und iPhone-Hotspot per USB).
  *  Jede Karte bekommt Antworten mit ihrer eigenen Adresse. Ist ein iPhone per USB
  *  (Persönlicher Hotspot, „Apple Mobile Device Ethernet“) verbunden, wird nur dort

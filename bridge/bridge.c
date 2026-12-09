@@ -1,5 +1,5 @@
 /*
- * airplay-bridge – AirPlay-Empfänger für iPhoneSpiegel
+ * airplay-bridge – AirPlay-Empfänger für SynqX
  *
  * Nutzt den Protokollteil von UxPlay (lib/, GPL-3 / LGPL-2.1) und gibt alles,
  * was das iPhone schickt, als einfache Binär-Nachrichten auf stdout aus.
@@ -463,7 +463,7 @@ static int hexval(char c) {
 }
 
 int main(int argc, char *argv[]) {
-    const char *name = "iPhoneSpiegel";
+    const char *name = "SynqX";
     static char name_utf8[256];
     unsigned short width = 1920, height = 1080, fps = 60;
 

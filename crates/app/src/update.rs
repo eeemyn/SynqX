@@ -9,7 +9,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-pub const REPO: &str = "eeemyn/iPhoneSpiegel";
+/// Repo auf GitHub. Hieß früher „iPhoneSpiegel“: Solange es noch nicht umbenannt ist (oder GitHub
+/// alte Adressen weiterleitet), wird auch dort gesucht.
+const REPOS: [&str; 2] = ["eeemyn/SynqX", "eeemyn/iPhoneSpiegel"];
+const AGENT: &str = "SynqX-Updater";
+
+fn allowed(url: &str) -> bool {
+    REPOS.iter().any(|r| url.starts_with(&format!("https://github.com/{r}/releases/download/")))
+}
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,27 +75,42 @@ fn json_str(text: &str, key: &str, from: usize) -> Option<(String, usize)> {
 
 /// Neueste Version auf GitHub abfragen. Ok(None) = aktuell.
 pub fn check() -> Result<Option<(String, String)>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let mut last_err = String::new();
+    for repo in REPOS {
+        match latest(repo) {
+            Ok(text) => return pick(&text),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// Antwort von GitHub zur neuesten Version eines Repos
+fn latest(repo: &str) -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let out = curl()
-        .args(["-sSfL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", "-A", "iPhoneSpiegel-Updater"])
+        .args(["-sSfL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", "-A", AGENT])
         .arg(&url)
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("Abfrage fehlgeschlagen ({})", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (tag, _) = json_str(&text, "tag_name", 0).ok_or("keine Version gefunden")?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Version und Setup-Datei aus der GitHub-Antwort lesen. Ok(None) = aktuell.
+fn pick(text: &str) -> Result<Option<(String, String)>, String> {
+    let (tag, _) = json_str(text, "tag_name", 0).ok_or("keine Version gefunden")?;
     if !newer(&tag, VERSION) {
         return Ok(None);
     }
     // passende Setup-Datei unter den Anhängen suchen
-    let prefix = format!("https://github.com/{REPO}/releases/download/");
     let mut pos = 0;
-    while let Some((u, next)) = json_str(&text, "browser_download_url", pos) {
+    while let Some((u, next)) = json_str(text, "browser_download_url", pos) {
         pos = next;
         let name = u.rsplit('/').next().unwrap_or("").to_lowercase();
-        if u.starts_with(&prefix) && name.contains("setup") && name.ends_with(".exe") {
+        if allowed(&u) && name.contains("setup") && name.ends_with(".exe") {
             return Ok(Some((tag.trim_start_matches(['v', 'V']).to_string(), u)));
         }
     }
@@ -97,14 +119,13 @@ pub fn check() -> Result<Option<(String, String)>, String> {
 
 /// Setup herunterladen und still starten. Gibt erst zurück, wenn das Setup läuft.
 pub fn download_and_run(url: &str) -> Result<(), String> {
-    let prefix = format!("https://github.com/{REPO}/releases/download/");
-    if !url.starts_with(&prefix) {
+    if !allowed(url) {
         return Err("unerwartete Download-Adresse".into());
     }
-    let file = std::env::temp_dir().join("iPhoneSpiegel-Update.exe");
+    let file = std::env::temp_dir().join("SynqX-Update.exe");
     let _ = std::fs::remove_file(&file);
     let st = curl()
-        .args(["-sSfL", "--max-time", "600", "-A", "iPhoneSpiegel-Updater", "-o"])
+        .args(["-sSfL", "--max-time", "600", "-A", AGENT, "-o"])
         .arg(&file)
         .arg(url)
         .status()
@@ -134,9 +155,13 @@ mod tests {
 
     #[test]
     fn json() {
-        let t = r#"{"tag_name": "v1.2.0","assets":[{"name":"x","browser_download_url":"https://github.com/eeemyn/iPhoneSpiegel/releases/download/v1.2.0/iPhoneSpiegel-Setup-1.2.0.exe"}]}"#;
-        assert_eq!(json_str(t, "tag_name", 0).unwrap().0, "v1.2.0");
+        let t = r#"{"tag_name": "v9.2.0","assets":[{"name":"x","browser_download_url":"https://github.com/eeemyn/SynqX/releases/download/v9.2.0/SynqX-Setup-9.2.0.exe"}]}"#;
+        assert_eq!(json_str(t, "tag_name", 0).unwrap().0, "v9.2.0");
         let (u, _) = json_str(t, "browser_download_url", 0).unwrap();
-        assert!(u.ends_with("Setup-1.2.0.exe"));
+        assert!(u.ends_with("Setup-9.2.0.exe"));
+        assert_eq!(pick(t).unwrap().unwrap().0, "9.2.0");
+        // alte Adresse (vor der Umbenennung) wird ebenfalls angenommen, fremde nicht
+        assert!(allowed("https://github.com/eeemyn/iPhoneSpiegel/releases/download/v1/x-Setup.exe"));
+        assert!(!allowed("https://github.com/someone/SynqX/releases/download/v1/x-Setup.exe"));
     }
 }

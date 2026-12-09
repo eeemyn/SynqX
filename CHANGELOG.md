@@ -1,4 +1,22 @@
-# Änderungen
+# Changelog / Änderungen
+
+## 1.4.0 (09.12.2026) – SynqX
+**English**
+- **New name and icon: iPhoneSpiegel is now SynqX.** Existing installations update automatically; settings,
+  paired iPhones and the AirPlay identity are taken over (`%APPDATA%\iPhoneSpiegel` → `%APPDATA%\SynqX`),
+  the program moves from `…\iPhoneSpiegel` to `…\SynqX`, old shortcuts and firewall rules are replaced.
+- More robust: only one instance runs at a time (a second start brings the open window to the front),
+  crashes and start errors are written to `app.log`, and start errors are shown in a message.
+- Updates are found under both the new and the old repository name.
+- README in English and German, new logo.
+
+**Deutsch**
+- **Neuer Name und neues Symbol: aus iPhoneSpiegel wird SynqX.** Bestehende Installationen werden normal
+  aktualisiert; Einstellungen, gekoppelte iPhones und die AirPlay-Kennung werden übernommen, das Programm
+  zieht nach `…\SynqX` um, alte Verknüpfungen und Firewall-Regeln werden ersetzt.
+- Robuster: Es läuft nur noch eine Instanz (ein zweiter Start holt das offene Fenster nach vorne),
+  Abstürze und Startfehler landen im `app.log`, Startfehler werden angezeigt.
+- Updates werden unter dem neuen und dem alten Repo-Namen gefunden.
 
 ## 1.3.3 (09.12.2026)
 - **Ton bei wackligem WLAN:** anpassender Ton-Puffer. Reißt der Ton ab, wird der Puffer größer (bis 300 ms)

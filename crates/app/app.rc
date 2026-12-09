@@ -2,8 +2,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,3,3,0
-PRODUCTVERSION 1,3,3,0
+FILEVERSION 1,4,0,0
+PRODUCTVERSION 1,4,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -11,12 +11,12 @@ BEGIN
   BEGIN
     BLOCK "040704b0"
     BEGIN
-      VALUE "FileDescription", "iPhoneSpiegel - iPhone auf dem PC anzeigen"
-      VALUE "ProductName", "iPhoneSpiegel"
-      VALUE "FileVersion", "1.3.3"
-      VALUE "ProductVersion", "1.3.3"
+      VALUE "FileDescription", "SynqX - iPhone & Android mirroring for Windows"
+      VALUE "ProductName", "SynqX"
+      VALUE "FileVersion", "1.4.0"
+      VALUE "ProductVersion", "1.4.0"
       VALUE "LegalCopyright", "GPL-3.0-or-later"
-      VALUE "OriginalFilename", "iPhoneSpiegel.exe"
+      VALUE "OriginalFilename", "SynqX.exe"
     END
   END
   BLOCK "VarFileInfo"

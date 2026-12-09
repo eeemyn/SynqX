@@ -1,4 +1,4 @@
-//! iPhoneSpiegel – spiegelt das iPhone per AirPlay auf den Windows-PC.
+//! SynqX – spiegelt iPhone (AirPlay) und Android (scrcpy) auf den Windows-PC.
 //!
 //! Ein rahmenloses, transparentes Fenster zeigt ein schwebendes iPhone (Rahmen passend
 //! zum erkannten Modell) mit gläserner, minimalistischer Seitenleiste rechts.
@@ -41,7 +41,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    CreateEventW, CreateMutexW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
     TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::HiDpi::*;
@@ -249,12 +249,60 @@ fn push(i: Input) {
     INPUTS.with(|q| q.borrow_mut().push(i));
 }
 
+/// Datenordner für Absturzmeldungen (gleicher Ort wie in settings.rs)
+fn data_dir() -> std::path::PathBuf {
+    std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(".")).join("SynqX")
+}
+
 fn main() -> Result<()> {
+    // Absturz: Ursache ins app.log schreiben, damit sie sich später finden lässt
+    std::panic::set_hook(Box::new(|info| {
+        let wo = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
+        let was = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        log_line(&data_dir(), &format!("ABSTURZ{wo}: {was}"));
+    }));
+    let r = run_app();
+    if let Err(e) = &r {
+        // Fehler beim Start (z. B. Grafiktreiber): melden statt still zu verschwinden
+        log_line(&data_dir(), &format!("Fehler: {e}"));
+        let text: Vec<u16> = format!("{}\n\n{e}\0", tr("SynqX konnte nicht starten.", "SynqX could not start.")).encode_utf16().collect();
+        unsafe {
+            MessageBoxW(None, PCWSTR(text.as_ptr()), w!("SynqX"), MB_OK | MB_ICONERROR);
+        }
+    }
+    r
+}
+
+/// Läuft SynqX schon? Dann dieses Fenster nach vorne holen und true zurückgeben.
+/// Zwei Instanzen würden sich um den AirPlay-Empfang streiten.
+unsafe fn already_running() -> bool {
+    let m = CreateMutexW(None, true, w!("Local\\SynqX-Instanz"));
+    if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
+        if let Ok(h) = FindWindowW(w!("SynqXWindow"), None) {
+            let _ = ShowWindow(h, SW_SHOW);
+            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = SetForegroundWindow(h);
+        }
+        return true;
+    }
+    // Handle bewusst offen lassen: gilt bis zum Beenden der App
+    false
+}
+
+fn run_app() -> Result<()> {
     unsafe {
+        if already_running() {
+            return Ok(());
+        }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         decoder::startup()?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = w!("iPhoneSpiegelWindow");
+        let class = w!("SynqXWindow");
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
@@ -269,7 +317,7 @@ fn main() -> Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             class,
-            w!("iPhoneSpiegel"),
+            w!("SynqX"),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -969,7 +1017,7 @@ impl App {
             hIcon: app_icon(GetSystemMetrics(SM_CXSMICON).max(16)),
             ..Default::default()
         };
-        let tip: Vec<u16> = "iPhoneSpiegel".encode_utf16().collect();
+        let tip: Vec<u16> = "SynqX".encode_utf16().collect();
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &nid);
     }

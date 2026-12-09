@@ -1,7 +1,7 @@
-//! Einstellungen und Datenordner (%APPDATA%\iPhoneSpiegel).
+//! Einstellungen und Datenordner (%APPDATA%\SynqX, früher %APPDATA%\iPhoneSpiegel).
 //!
 //! `einstellungen.txt` (wird beim ersten Start angelegt):
-//!   name=iPhoneSpiegel        Name, der am iPhone in der Liste erscheint
+//!   name=SynqX                Name, der am iPhone in der Liste erscheint
 //!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, max = 2880x2880, damit das iPhone
 //!                             hochkant und quer in hoher Auflösung sendet)
 //!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
@@ -55,8 +55,8 @@ pub struct Settings {
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
 pub const AUTO_SIZE: (u32, u32) = (2160, 2160);
 
-const DEFAULT: &str = "# Einstellungen für iPhoneSpiegel (nach Änderung App neu starten)\n\
-name=iPhoneSpiegel\n\
+const DEFAULT: &str = "# Einstellungen für SynqX (nach Änderung App neu starten)\n\
+name=SynqX\n\
 aufloesung=auto\n\
 fps=120\n\
 pin=an\n\
@@ -65,11 +65,40 @@ glaettung=auto\n\
 fotos_drehen=an\n";
 
 impl Settings {
+    /// Alten Datenordner übernehmen (umbenennen; klappt das nicht, z. B. weil eine Datei offen ist,
+    /// werden die Dateien kopiert). Wichtig sind einstellungen.txt, gekoppelte_iphones.txt und
+    /// server.pem (Schlüssel, mit dem das iPhone den PC wiedererkennt).
+    fn take_over(old: &std::path::Path, new: &std::path::Path) -> bool {
+        if fs::rename(old, new).is_ok() {
+            return true;
+        }
+        if fs::create_dir_all(new).is_err() {
+            return false;
+        }
+        if let Ok(rd) = fs::read_dir(old) {
+            for e in rd.flatten() {
+                if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    let _ = fs::copy(e.path(), new.join(e.file_name()));
+                }
+            }
+        }
+        true
+    }
+
     pub fn load() -> Self {
-        let dir = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("iPhoneSpiegel");
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("SynqX");
+        // Umbenennung iPhoneSpiegel → SynqX: Einstellungen, gekoppelte iPhones und Farben mitnehmen
+        let old = base.join("iPhoneSpiegel");
+        if !dir.exists() && old.is_dir() && Self::take_over(&old, &dir) {
+            let f = dir.join("einstellungen.txt");
+            if let Ok(t) = fs::read_to_string(&f) {
+                let t = t.replace("Einstellungen für iPhoneSpiegel", "Einstellungen für SynqX");
+                // nur den alten Standardnamen ersetzen, einen selbst gewählten Namen behalten
+                let t = t.lines().map(|l| if l.trim() == "name=iPhoneSpiegel" { "name=SynqX" } else { l }).collect::<Vec<_>>().join("\n") + "\n";
+                let _ = fs::write(&f, t);
+            }
+        }
         let _ = fs::create_dir_all(&dir);
         // Protokolle klein halten: über 5 MB → in .alt.log verschieben
         for name in ["airplay.log", "app.log"] {
@@ -91,7 +120,7 @@ impl Settings {
             text.push_str("drehrichtung=rechts\n");
             let _ = fs::write(&file, &text);
         }
-        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0 };
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0 };
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -155,7 +184,7 @@ impl Settings {
             (w, h) => format!("{w}x{h}"),
         };
         let text = format!(
-            "# Einstellungen für iPhoneSpiegel (werden auch im Menü in der App geändert)\n\
+            "# Einstellungen für SynqX (werden auch im Menü in der App geändert)\n\
              name={}\naufloesung={}\nfps={}\npin={}\ndrehrichtung={}\nglaettung={}\nfotos_drehen={}\nlautstaerke={}\n{}",
             self.name,
             size,

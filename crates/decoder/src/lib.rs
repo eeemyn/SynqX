@@ -1,4 +1,4 @@
-//! Hardware-Video-Dekodierung für iPhoneSpiegel.
+//! Hardware-Video-Dekodierung für SynqX.
 //!
 //! H.264 oder H.265 (Annex B) → Media-Foundation-Decoder auf der Grafikkarte (DXVA, Low-Latency)
 //! → NV12-Textur → D3D11-Videoprozessor → BGRA-Textur, die Direct2D direkt anzeigen kann.

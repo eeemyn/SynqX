@@ -1,150 +1,23 @@
-# iPhoneSpiegel
+<p align="center">
+  <img src="docs/logo.png" width="128" alt="SynqX logo">
+</p>
 
-**Das iPhone-Display live auf dem Windows-PC – flüssig, mit Ton und im passenden iPhone-Rahmen.**
-
-*Deutsch · [English](#english)*
-
-iPhoneSpiegel ist ein kostenloser AirPlay-Empfänger für Windows 10/11. Am iPhone einfach
-*Bildschirmsynchronisierung* antippen, und das Bild erscheint in einem schwebenden Fenster, das
-genau wie dein iPhone aussieht. Nur anzeigen, keine Fernsteuerung – geschrieben in Rust, das
-AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
+<h1 align="center">SynqX</h1>
 
 <p align="center">
-  <img src="docs/bilder/start.png" width="19%" alt="Wartebildschirm">
-  <img src="docs/bilder/einstellungen.png" width="19%" alt="Einstellungen">
-  <img src="docs/bilder/tastenkuerzel.png" width="19%" alt="Tastenkürzel">
-  <img src="docs/bilder/android-koppeln.png" width="19%" alt="Android kabellos koppeln">
-  <img src="docs/bilder/tooltip.png" width="19%" alt="Seitenleiste mit Hinweis">
+  <b>Mirror your iPhone and Android screen to your Windows PC – smooth, with sound, inside a realistic device frame.</b>
 </p>
-<p align="center"><sub>Wartebildschirm · Einstellungen · Tastenkürzel · Android kabellos koppeln · Seitenleiste</sub></p>
 
-## Funktionen
-- **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Media Foundation + D3D11), Anzeige ohne Umweg
-  über DirectComposition, bis 120 Bilder/s. Optionale Glättung gegen WLAN-Schwankungen.
-  Wahlweise H.264 oder H.265 (schärfer, braucht die HEVC-Videoerweiterung von Microsoft).
-- **Ton** mit Lautstärkeregler; die Lautstärketasten des iPhones steuern mit.
-- **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max, inklusive des faltbaren
-  iPhone Duo (zu- und aufgeklappt). Gehäusefarbe im Menü wählbar.
-- **Dreht automatisch** mit, wenn du das iPhone drehst; Fotos und Videos werden formatfüllend gezeigt.
-- **iPhone per USB-Kabel** (Test): Persönlichen Hotspot einschalten und Kabel anstecken, dann läuft
-  AirPlay über das Kabel statt übers WLAN. Die USB-Verbindung hat automatisch Vorrang.
-- **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
-- Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
-- **Deutsch und Englisch:** Die Sprache kommt automatisch aus dem Setup bzw. der Windows-Sprache und lässt
-  sich in den Einstellungen umstellen.
-- Kein Standby während des Spiegelns; Hinweis, wenn das Netzwerk auf „Öffentlich“ steht.
-- **Android per USB oder WLAN** (neu, Test): Android-Handy einstecken oder einmal per QR-Code
-  koppeln, es erscheint automatisch – mit Bild und ab Android 11 auch Ton. Nur Spiegeln, keine
-  Steuerung vom PC aus.
+<p align="center">
+  <a href="https://github.com/eeemyn/iPhoneSpiegel/releases/latest"><img src="https://img.shields.io/github/v/release/eeemyn/iPhoneSpiegel?label=download&color=7c3aed" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4" alt="Windows 10 | 11">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0"></a>
+  <img src="https://img.shields.io/badge/made%20with-Rust-dea584" alt="Rust">
+</p>
 
-## Installieren
-1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) die Datei
-   `iPhoneSpiegel-Setup-x.y.z.exe` herunterladen und starten.
-2. iPhone und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
-3. iPhone: Kontrollzentrum → **Bildschirmsynchronisierung** → **iPhoneSpiegel** → PIN aus dem App-Fenster eingeben.
-
-### iPhone per USB-Kabel
-1. Am PC die App **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (bringt den USB-Treiber mit).
-2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
-3. Windows: das neue Netzwerk („iPhone“) auf **Privat** stellen. Dann wie gewohnt über die
-   Bildschirmsynchronisierung verbinden – die App antwortet jetzt über das Kabel.
-
-### Android-Handy
-1. Am Handy einmalig die **Entwickleroptionen** freischalten: Einstellungen → Über das Telefon →
-   7× auf **Build-Nummer** tippen.
-2. Einstellungen → System → Entwickleroptionen → **USB-Debugging** einschalten.
-3. Handy per USB-Kabel anstecken und am Handy **„USB-Debugging zulassen“** bestätigen
-   (Haken bei „Immer von diesem Computer zulassen“). Das Bild erscheint dann von selbst.
-
-**Kabellos (ab Android 11):** In der App Einstellungen → **Android kabellos koppeln (QR-Code)**.
-Am Handy: Entwickleroptionen → **Kabelloses Debugging** einschalten → „Gerät über QR-Code koppeln“ →
-QR-Code aus dem App-Fenster scannen. Danach verbindet sich das Handy im selben WLAN von selbst,
-solange „Kabelloses Debugging“ an ist.
-
-## Bedienung
-| Aktion | Wirkung |
-|---|---|
-| Handy ziehen | Fenster verschieben |
-| Kante oder Ecke des Handys ziehen | Größe ändern (Form bleibt erhalten) |
-| Strg + Mausrad über dem Handy | größer / kleiner |
-| Strg + 0 | Fenstergröße zurücksetzen (auch in den Einstellungen) |
-| Strg + , | Einstellungen |
-| M | Ton an / aus |
-| Leertaste | Pause |
-| F11 oder Doppelklick aufs Handy | Vollbild, Esc beendet |
-| Mausrad über dem Lautsprecher-Symbol | Lautstärke, Klick = stumm |
-| Schieberegler-Symbol | Einstellungen (Name, Auflösung, Bildrate, Glättung, Drehrichtung, Gehäusefarbe, PIN, Sprache) |
-| Tray-Symbol: Klick / Rechtsklick | Fenster anzeigen / Menü |
-
-Einstellungen und Protokolle liegen in `%APPDATA%\iPhoneSpiegel`.
-
-## Updates
-Die App schaut beim Start hier auf GitHub nach einer neueren Version. Gibt es eine, erscheint auf dem
-Warte-Bildschirm der Knopf **„Update auf x.y.z installieren“**: ein Klick lädt das Setup, ersetzt die alte
-Version und startet die App neu. Einstellungen und gekoppelte iPhones bleiben erhalten.
-Abschalten: Einstellungen → „Nach Updates suchen“ → Aus. Ein neues Setup lässt sich auch einfach über die
-alte Version installieren.
-
-## Selbst bauen
-Voraussetzungen: Windows 10/11 (x64), [Rust](https://rustup.rs), [MSYS2](https://www.msys2.org) in `C:\msys64`
-und die [UxPlay-Quellen](https://github.com/FDH2/UxPlay) unter `C:\msys64\home\<Benutzer>\UxPlay`.
-
-```bat
-REM 1. AirPlay-Dienst (C, UxPlay-Protokollkern) mit MSYS2 UCRT64 bauen
-bridge\bauen.bat
-REM 2. App bauen und starten (lädt beim ersten Mal adb + scrcpy-Server nach android\)
-starten.bat
-REM 3. Optional: Installer bauen (Inno Setup wird bei Bedarf per winget installiert)
-paket\paket-bauen.bat
-```
-
-### Aufbau
-| Teil | Aufgabe |
-|---|---|
-| `bridge/` | `airplay-bridge.exe`: AirPlay-Empfang mit dem Protokollteil von UxPlay, schickt Bild, Ton und Ereignisse per Pipe an die App |
-| `crates/app` | Fenster, Oberfläche, iPhone-Modelle, Hauptschleife (Win32, DirectComposition, Direct2D) |
-| `crates/airplay` | startet den Dienst und liest seine Nachrichten |
-| `crates/decoder` | H.264-Dekodierung auf der Grafikkarte (Media Foundation, D3D11-Videoprozessor) |
-| `crates/audio` | Tonausgabe über WASAPI |
-| `paket/` | Installer (Inno Setup), sammelt alle benötigten DLLs |
-
-## Danke
-iPhoneSpiegel steht auf den Schultern dieser Projekte:
-- [**UxPlay**](https://github.com/FDH2/UxPlay) von F. Duncanh und Mitwirkenden – der AirPlay-Protokollkern
-  (GPL-3.0), ohne den es diese App nicht gäbe. UxPlay baut auf
-  [RPiPlay](https://github.com/FD-/RPiPlay) und [shairplay](https://github.com/juhovh/shairplay) auf.
-- [**scrcpy**](https://github.com/Genymobile/scrcpy) von Genymobile/Romain Vimont (Apache-2.0) –
-  der Server auf dem Android-Handy, der Bild und Ton schickt
-- [**Android SDK Platform-Tools**](https://developer.android.com/tools/releases/platform-tools) – `adb`
-- [**FFmpeg**](https://ffmpeg.org) (LGPL-2.1) – Ton-Dekodierung (AAC-ELD, AAC, ALAC); als schlanke Version
-  mit nur diesen Decodern fest eingebaut (`bridge/ffmpeg-mini.sh`, Quelle: Tag `n7.1.1` auf GitHub)
-- mDNS-Teil von UxPlay (kgbook, LGPL-2.1) – als angepasste Kopie in `bridge/mdnsd` (alle Netzwerkkarten, USB zuerst)
-- [**OpenSSL**](https://www.openssl.org) und [llhttp](https://github.com/nodejs/llhttp) – über UxPlay
-- [**windows-rs**](https://github.com/microsoft/windows-rs) – Rust-Zugriff auf die Windows-APIs
-- [**MSYS2**](https://www.msys2.org) – Werkzeuge zum Bauen des AirPlay-Dienstes
-- [**Inno Setup**](https://jrsoftware.org/isinfo.php) – Installer
-
-Entwickelt von [Emin](https://github.com/eeemyn) zusammen mit [Claude](https://claude.ai) von
-[Anthropic](https://www.anthropic.com) (Claude Code), das große Teile des Codes geschrieben hat.
-
-## Rechtliches
-Lizenz: [GPL-3.0-or-later](LICENSE), weil der AirPlay-Teil auf UxPlay (GPL-3.0) basiert.
-Der Installer enthält den vollständigen Quellcode als ZIP.
-
-AirPlay und iPhone sind Marken von Apple Inc., Android ist eine Marke von Google LLC.
-Dieses Projekt steht in keiner Verbindung zu Apple oder Google.
-
----
-
-<a id="english"></a>
-## English
-
-**Your iPhone screen live on your Windows PC – smooth, with sound, inside a matching iPhone frame.**
-
-iPhoneSpiegel ("iPhone mirror") is a free AirPlay receiver for Windows 10/11. Tap *Screen Mirroring*
-on your iPhone and the picture appears in a floating window that looks exactly like your iPhone.
-View only, no remote control. Written in Rust; the AirPlay protocol comes from
-[UxPlay](https://github.com/FDH2/UxPlay).
+<p align="center">
+  <a href="#english">English</a> · <a href="#deutsch">Deutsch</a>
+</p>
 
 <p align="center">
   <img src="docs/bilder/start.png" width="19%" alt="Waiting screen">
@@ -153,61 +26,184 @@ View only, no remote control. Written in Rust; the AirPlay protocol comes from
   <img src="docs/bilder/android-koppeln.png" width="19%" alt="Pair Android">
   <img src="docs/bilder/tooltip.png" width="19%" alt="Sidebar with tooltip">
 </p>
-<p align="center"><sub>Waiting screen · Settings · Shortcuts · Pair Android wirelessly · Sidebar</sub></p>
+
+---
+
+<a id="english"></a>
+## English
+
+SynqX (formerly *iPhoneSpiegel*) is a free, open-source screen mirroring app for Windows 10/11.
+Tap **Screen Mirroring** on your iPhone, or plug in your Android phone, and your screen appears in a
+floating window that looks exactly like your phone. View only – no remote control.
 
 ### Features
-- **Low latency:** hardware decoding on the GPU (Media Foundation + D3D11), up to 120 fps, optional
-  smoothing against Wi-Fi jitter, H.264 or H.265 (sharper, needs Microsoft's HEVC Video Extensions).
-- **Sound** with volume control; the iPhone's volume buttons work too.
-- **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max, including the foldable iPhone Duo,
-  with the real notch / Dynamic Island size. Case color selectable in the menu.
-- **Rotates automatically** with your iPhone; photos and videos fill the window.
-- **iPhone via USB cable** (beta): turn on Personal Hotspot and plug in the cable – AirPlay then runs over
-  the cable instead of Wi-Fi, USB is preferred automatically.
-- **Android via USB or Wi-Fi** (beta): plug in the phone or pair once with a QR code. Picture and, from
-  Android 11, sound. Mirroring only.
-- **Secure:** PIN on first connection, paired iPhones are remembered, private networks only.
-- Full screen, pause, tray icon, freely resizable window, no standby while mirroring.
-- **German and English:** the language is taken from the installer / Windows language and can be changed
-  in the settings.
+- **Low latency** – hardware decoding on the GPU (Media Foundation + Direct3D 11), up to 120 fps,
+  optional smoothing against Wi-Fi jitter, H.264 or H.265.
+- **Sound** with volume control; the iPhone's volume buttons work too. The audio buffer adapts
+  automatically to unstable Wi-Fi.
+- **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max (including the foldable iPhone Duo),
+  with the real notch / Dynamic Island size and selectable case color.
+- **Rotates automatically** with your phone; photos and videos fill the window.
+- **Android via USB or Wi-Fi** – plug in the phone or pair once with a QR code. Picture and, from
+  Android 11, sound.
+- **iPhone via USB cable** – with Personal Hotspot, AirPlay runs over the cable instead of Wi-Fi.
+- **Secure by default** – PIN on first connection, paired devices are remembered, only works in private networks.
+- **Polished, minimal UI** in an Apple-like style with smooth spring animations, full screen, pause,
+  tray icon and keyboard shortcuts.
+- **Automatic updates** with one click. English and German.
 
-### Install
-1. Download `iPhoneSpiegel-Setup-x.y.z.exe` from [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) and run it.
-2. Put iPhone and PC on the same home network. The network must be set to **Private** in Windows.
-3. iPhone: Control Center → **Screen Mirroring** → **iPhoneSpiegel** → enter the PIN shown in the app window.
+### Installation
+1. Download `SynqX-Setup-x.y.z.exe` from the [**latest release**](https://github.com/eeemyn/iPhoneSpiegel/releases/latest) and run it.
+2. Put your phone and PC on the same home network. In Windows the network must be set to **Private**.
+3. **iPhone:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
 
-**iPhone via USB:** install **Apple Devices** (Microsoft Store) or iTunes for the USB driver, turn on
-Settings → **Personal Hotspot** → "Allow Others to Join", plug in the cable, set the new "iPhone" network
-to **Private** in Windows, then connect via Screen Mirroring as usual.
+<details>
+<summary><b>iPhone via USB cable</b></summary>
 
-**Android:** enable Developer options (Settings → About phone → tap **Build number** 7 times), turn on
-**USB debugging**, plug in the phone and confirm "Allow USB debugging". For wireless (Android 11+):
-app settings → **Pair Android wirelessly** → on the phone: Developer options → **Wireless debugging** →
-"Pair device with QR code" → scan the code in the app window.
+1. Install **Apple Devices** (Microsoft Store) or iTunes for the USB driver.
+2. iPhone: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
+3. Set the new "iPhone" network to **Private** in Windows and connect via Screen Mirroring as usual.
+</details>
+
+<details>
+<summary><b>Android</b></summary>
+
+1. Enable Developer options: Settings → About phone → tap **Build number** 7 times.
+2. Settings → System → Developer options → turn on **USB debugging**.
+3. Plug in the phone and confirm **"Allow USB debugging"**. The screen appears automatically.
+
+**Wireless (Android 11+):** in SynqX open Settings → **Pair Android wirelessly**. On the phone:
+Developer options → **Wireless debugging** → "Pair device with QR code" → scan the code in the app window.
+</details>
 
 ### Controls
 | Action | Result |
 |---|---|
-| Drag the phone | Move window |
+| Drag the phone | Move the window |
 | Drag an edge or corner | Resize (keeps the shape) |
 | Ctrl + mouse wheel | Bigger / smaller |
-| Ctrl + 0 | Reset window size (also in the settings) |
+| Ctrl + 0 | Reset window size |
 | Ctrl + , | Settings |
-| M | Mute / unmute |
 | Space | Pause |
-| F11 or double-click | Full screen, Esc to exit |
-| Mouse wheel over the speaker icon | Volume, click = mute |
-| Slider icon | Settings (name, resolution, frame rate, smoothing, rotation, case color, PIN, language) |
-| Tray icon: click / right-click | Show window / menu |
+| M | Mute / unmute |
+| F11 or double-click | Full screen (Esc to exit) |
+| Mouse wheel over the speaker icon | Volume |
 
-Settings and logs are stored in `%APPDATA%\iPhoneSpiegel`. The app checks GitHub for new versions on
-start and installs them with one click (can be turned off in the settings).
+### Troubleshooting
+- **The iPhone doesn't find SynqX:** set the Windows network profile to **Private**
+  (Settings → Network & Internet → your network). Phone and PC must be on the same network.
+- **Stuttering picture or sound:** use 5 GHz Wi-Fi or a USB cable.
+- **Logs:** `%APPDATA%\SynqX\app.log` and `airplay.log` – please attach them to bug reports.
 
-### Credits & legal
-Built on [UxPlay](https://github.com/FDH2/UxPlay), [scrcpy](https://github.com/Genymobile/scrcpy),
-Android platform-tools, FFmpeg, OpenSSL, llhttp, windows-rs, MSYS2 and Inno Setup (see the German
-"Danke" section above). Developed by [Emin](https://github.com/eeemyn) together with
-[Claude](https://claude.ai) by [Anthropic](https://www.anthropic.com).
+### Building from source
+Requirements: Windows 10/11 (x64), [Rust](https://rustup.rs), [MSYS2](https://www.msys2.org) in `C:\msys64`
+and the [UxPlay sources](https://github.com/FDH2/UxPlay) in `C:\msys64\home\<user>\UxPlay`.
 
-License: [GPL-3.0-or-later](LICENSE). AirPlay and iPhone are trademarks of Apple Inc., Android is a
-trademark of Google LLC. This project is not affiliated with Apple or Google.
+```bat
+REM 1. Build the AirPlay service (C, UxPlay protocol core) with MSYS2 UCRT64
+bridge\bauen.bat
+REM 2. Build and run the app (downloads adb + scrcpy-server on first run)
+starten.bat
+REM 3. Optional: build the installer (Inno Setup)
+paket\paket-bauen.bat
+```
+
+| Part | Purpose |
+|---|---|
+| `bridge/` | `airplay-bridge.exe`: AirPlay receiver based on UxPlay, sends video, audio and events to the app |
+| `crates/app` | Window, UI, device models, main loop (Win32, DirectComposition, Direct2D) |
+| `crates/airplay` | Starts the AirPlay service and reads its messages |
+| `crates/android` | Android mirroring via adb and scrcpy-server |
+| `crates/decoder` | Hardware video decoding (Media Foundation, D3D11 video processor) |
+| `crates/audio` | Audio output via WASAPI |
+| `paket/` | Installer (Inno Setup) |
+
+### Credits
+SynqX stands on the shoulders of these projects:
+- [**UxPlay**](https://github.com/FDH2/UxPlay) by F. Duncanh and contributors – the AirPlay protocol core (GPL-3.0),
+  based on [RPiPlay](https://github.com/FD-/RPiPlay) and [shairplay](https://github.com/juhovh/shairplay)
+- [**scrcpy**](https://github.com/Genymobile/scrcpy) by Genymobile / Romain Vimont (Apache-2.0) – Android screen and audio capture
+- [**Android SDK Platform-Tools**](https://developer.android.com/tools/releases/platform-tools) – `adb`
+- [**FFmpeg**](https://ffmpeg.org) (LGPL-2.1) – audio decoding (AAC-ELD, AAC, ALAC), slim static build via `bridge/ffmpeg-mini.sh`
+- mDNS part of UxPlay (kgbook, LGPL-2.1) – adapted copy in `bridge/mdnsd`
+- [**OpenSSL**](https://www.openssl.org), [llhttp](https://github.com/nodejs/llhttp), [windows-rs](https://github.com/microsoft/windows-rs),
+  [MSYS2](https://www.msys2.org) and [Inno Setup](https://jrsoftware.org/isinfo.php)
+
+Developed by [Emin](https://github.com/eeemyn) together with [Claude](https://claude.ai) by
+[Anthropic](https://www.anthropic.com) (Claude Code).
+
+### License
+[GPL-3.0-or-later](LICENSE), because the AirPlay part is based on UxPlay (GPL-3.0). The installer
+includes the complete source code.
+
+AirPlay and iPhone are trademarks of Apple Inc. Android is a trademark of Google LLC.
+This project is not affiliated with Apple or Google.
+
+---
+
+<a id="deutsch"></a>
+## Deutsch
+
+SynqX (früher *iPhoneSpiegel*) ist eine kostenlose Open-Source-App für Windows 10/11, die den Bildschirm
+deines iPhones oder Android-Handys auf den PC spiegelt. Am iPhone **Bildschirmsynchronisierung** antippen
+oder das Android-Handy anstecken – das Bild erscheint in einem schwebenden Fenster, das genau wie dein
+Handy aussieht. Nur anzeigen, keine Fernsteuerung.
+
+### Funktionen
+- **Geringe Verzögerung:** Dekodierung auf der Grafikkarte, bis 120 Bilder/s, optionale Glättung gegen
+  WLAN-Schwankungen, H.264 oder H.265.
+- **Ton** mit Lautstärkeregler, die Lautstärketasten des iPhones steuern mit. Der Ton-Puffer passt sich
+  automatisch an wackliges WLAN an.
+- **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max (auch das faltbare iPhone Duo),
+  mit echter Notch/Dynamic Island und wählbarer Gehäusefarbe.
+- **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt.
+- **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
+- **iPhone per USB-Kabel:** mit persönlichem Hotspot läuft AirPlay über das Kabel statt übers WLAN.
+- **Sicher:** PIN beim ersten Verbinden, gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
+- **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
+- **Automatische Updates** per Klick. Deutsch und Englisch.
+
+### Installieren
+1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
+2. Handy und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
+3. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
+
+<details>
+<summary><b>iPhone per USB-Kabel</b></summary>
+
+1. Am PC **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (USB-Treiber).
+2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
+3. Das neue Netzwerk „iPhone“ in Windows auf **Privat** stellen und wie gewohnt verbinden.
+</details>
+
+<details>
+<summary><b>Android</b></summary>
+
+1. Entwickleroptionen freischalten: Einstellungen → Über das Telefon → 7× auf **Build-Nummer** tippen.
+2. Einstellungen → System → Entwickleroptionen → **USB-Debugging** einschalten.
+3. Handy anstecken und **„USB-Debugging zulassen“** bestätigen. Das Bild erscheint von selbst.
+
+**Kabellos (ab Android 11):** in SynqX Einstellungen → **Android kabellos koppeln**. Am Handy:
+Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code koppeln“ → Code im App-Fenster scannen.
+</details>
+
+### Bedienung
+| Aktion | Wirkung |
+|---|---|
+| Handy ziehen | Fenster verschieben |
+| Kante oder Ecke ziehen | Größe ändern (Form bleibt erhalten) |
+| Strg + Mausrad | größer / kleiner |
+| Strg + 0 | Fenstergröße zurücksetzen |
+| Strg + , | Einstellungen |
+| Leertaste | Pause |
+| M | Ton an / aus |
+| F11 oder Doppelklick | Vollbild (Esc beendet) |
+| Mausrad über dem Lautsprecher-Symbol | Lautstärke |
+
+### Hilfe bei Problemen
+- **Das iPhone findet SynqX nicht:** In Windows das Netzwerkprofil auf **Privat** stellen
+  (Einstellungen → Netzwerk und Internet → dein Netzwerk). Handy und PC müssen im selben Netz sein.
+- **Bild oder Ton ruckelt:** 5-GHz-WLAN oder USB-Kabel nutzen.
+- **Protokolle:** `%APPDATA%\SynqX\app.log` und `airplay.log` – bitte bei Fehlermeldungen mitschicken.
+
+Selbst bauen, Aufbau, Danksagungen und Lizenz: siehe den [englischen Teil](#english) oben.

@@ -30,7 +30,7 @@ if exist paket\dist (
 if exist paket\Ausgabe (
   echo Loesche alte Setups ...
   set "NEUESTES="
-  for /f "delims=" %%f in ('dir /b /o-d "paket\Ausgabe\iPhoneSpiegel-Setup-*.exe" 2^>nul') do (
+  for /f "delims=" %%f in ('dir /b /o-d "paket\Ausgabe\*-Setup-*.exe" 2^>nul') do (
     if not defined NEUESTES (set "NEUESTES=%%f") else (del /q "paket\Ausgabe\%%f")
   )
   del /q "paket\Ausgabe\Release-Text-*.md" 2>nul

@@ -10,7 +10,7 @@ set "SCRCPY_VER=5.0.1"
 set "SCRCPY_SHA=764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
 set "CURL=%SystemRoot%\System32\curl.exe"
 set "TAR=%SystemRoot%\System32\tar.exe"
-set "TMPD=%TEMP%\iPhoneSpiegel-android"
+set "TMPD=%TEMP%\SynqX-android"
 if not exist "%ZIEL%" mkdir "%ZIEL%"
 
 if exist "%ZIEL%\adb.exe" goto adb_da
