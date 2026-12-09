@@ -51,8 +51,6 @@ pub struct Settings {
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
 pub const AUTO_SIZE: (u32, u32) = (2160, 2160);
-/// „Maximal“: groß genug für die volle Auflösung jedes iPhones (17 Pro Max: 1320×2868)
-pub const MAX_SIZE: (u32, u32) = (2880, 2880);
 
 const DEFAULT: &str = "# Einstellungen für iPhoneSpiegel (nach Änderung App neu starten)\n\
 name=iPhoneSpiegel\n\
@@ -101,7 +99,7 @@ impl Settings {
             match k.trim().to_lowercase().as_str() {
                 "name" if !v.is_empty() => s.name = v.chars().take(40).collect(),
                 "aufloesung" if v.eq_ignore_ascii_case("auto") => s.size = AUTO_SIZE,
-                "aufloesung" if v.eq_ignore_ascii_case("max") || v.eq_ignore_ascii_case("maximal") => s.size = MAX_SIZE,
+                "aufloesung" if v.eq_ignore_ascii_case("max") || v.eq_ignore_ascii_case("maximal") => s.size = AUTO_SIZE, // „Maximal“ gab es kurz in 1.2.0, iOS sendet trotzdem höchstens 2160 Zeilen
                 "aufloesung" => {
                     if let Some((w, h)) = v.split_once(['x', 'X']) {
                         if let (Ok(w), Ok(h)) = (w.trim().parse(), h.trim().parse()) {
@@ -144,7 +142,6 @@ impl Settings {
     pub fn save(&self) {
         let size = match self.size {
             AUTO_SIZE => "auto".to_string(),
-            MAX_SIZE => "max".to_string(),
             (w, h) => format!("{w}x{h}"),
         };
         let text = format!(
@@ -180,7 +177,6 @@ impl Settings {
     pub fn menu_choices(&self) -> [u8; 8] {
         let res = match self.size {
             AUTO_SIZE => 0,
-            MAX_SIZE => 3,
             (1920, 1080) => 1,
             (2560, 1440) => 2,
             _ => 255,

@@ -1,5 +1,9 @@
 # Änderungen
 
+## Nächste Version
+- Auflösung „Maximal“ wieder entfernt: iOS schickt trotzdem höchstens 2160 Zeilen (getestet mit iPhone 16 Pro Max),
+  sie war also gleich „Auto“
+
 ## 1.2.0 (09.12.2026)
 - **iPhone per USB-Kabel (Test):** Persönlicher Hotspot an, Kabel dran – die App meldet sich jetzt auf
   allen Netzwerkkarten an und bevorzugt die USB-Verbindung (weniger Ruckeln als WLAN)
