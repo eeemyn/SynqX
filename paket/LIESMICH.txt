@@ -16,6 +16,8 @@ Android-Handy (per USB-Kabel)
 1. Am Handy: Einstellungen → Über das Telefon → 7× auf „Build-Nummer“ tippen.
 2. Einstellungen → System → Entwickleroptionen → „USB-Debugging“ einschalten.
 3. Handy anstecken und „USB-Debugging zulassen“ bestätigen. Das Bild erscheint von selbst.
+Kabellos (ab Android 11): App-Einstellungen → „Android kabellos koppeln“. Am Handy
+Entwickleroptionen → „Kabelloses Debugging“ → „Gerät über QR-Code koppeln“ und scannen.
 
 Bedienung
 - Handy ziehen = Fenster verschieben, an Kante/Ecke ziehen oder Strg + Mausrad = Größe ändern

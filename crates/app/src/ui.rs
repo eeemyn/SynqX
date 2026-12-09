@@ -334,6 +334,8 @@ impl Layout {
 }
 
 pub struct DrawState<'a> {
+    /// Android-Koppeln: QR-Code (Kantenlänge, Module) über dem Bildschirm anzeigen
+    pub pair_qr: Option<&'a (usize, Vec<bool>)>,
     pub angle: f32,
     /// Winkel der Querlage (-90 = gegen den Uhrzeigersinn, 90 = mit)
     pub turn: f32,
@@ -618,6 +620,41 @@ pub unsafe fn draw(
         }
     }
 
+    if let Some((n, mods)) = st.pair_qr {
+        // Android kabellos koppeln: QR-Code mit kurzer Anleitung über dem Bildschirm
+        brush.SetColor(&color(0.0, 0.0, 0.0, 0.9));
+        dc.FillRoundedRectangle(&content, &brush);
+        let side = cw.min(ch) * 0.7;
+        let (qx, qy) = (l.cx - side / 2.0, l.cy - side * 0.55);
+        brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+        let q = side * 0.06; // weißer Rand
+        dc.FillRoundedRectangle(&rrect(qx - q, qy - q, qx + side + q, qy + side + q, q), &brush);
+        let m = side / *n as f32;
+        brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
+        for y in 0..*n {
+            for x in 0..*n {
+                if mods[y * n + x] {
+                    let (x0, y0) = (qx + x as f32 * m, qy + y as f32 * m);
+                    dc.FillRectangle(&rect(x0, y0, x0 + m + 0.4, y0 + m + 0.4), &brush);
+                }
+            }
+        }
+        let w2 = cw * 0.45;
+        let title = menu_font(dw, (cw * 0.06).max(10.0 * s), true, true)?;
+        let body = menu_font(dw, (cw * 0.04).max(8.0 * s), false, true)?;
+        brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+        text(dc, &title, "Android kabellos koppeln", rect(l.cx - w2, qy - q - cw * 0.13, l.cx + w2, qy - q - cw * 0.02), &brush);
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.75));
+        let ty = qy + side + q + cw * 0.03;
+        text(
+            dc,
+            &body,
+            "Am Handy: Entwickleroptionen → Kabelloses Debugging → „Gerät über QR-Code koppeln“ und scannen.\nHandy und PC im selben WLAN · Esc = abbrechen",
+            rect(l.cx - w2, ty, l.cx + w2, ty + cw * 0.3),
+            &brush,
+        );
+    }
+
     if st.paused {
         brush.SetColor(&color(0.0, 0.0, 0.0, 0.45));
         dc.FillRoundedRectangle(&content, &brush);
@@ -845,6 +882,7 @@ pub enum MenuHit {
     /// Gehäusefarbe (Index in der Farbliste des Modells)
     Color(u8),
     Forget,
+    PairAndroid,
     OpenFile,
 }
 
@@ -876,6 +914,7 @@ enum Block {
     Colors,
     Row(u8),
     Forget,
+    Pair,
     File,
 }
 
@@ -886,6 +925,7 @@ impl Block {
             Block::Colors => 62.0,
             Block::Row(_) => 56.0,
             Block::Forget => 40.0,
+            Block::Pair => 40.0,
             Block::File => 22.0,
         }
     }
@@ -894,8 +934,8 @@ impl Block {
 const MENU_PAD: f32 = 16.0;
 const MENU_HEAD: f32 = 40.0;
 const COL_W: f32 = 270.0;
-const ONE_COL: [Block; 12] = [
-    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Row(6), Block::Row(7), Block::Forget, Block::File,
+const ONE_COL: [Block; 13] = [
+    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Row(6), Block::Row(7), Block::Forget, Block::Pair, Block::File,
 ];
 
 struct MenuGeo {
@@ -969,6 +1009,7 @@ impl Layout {
                         }
                     }
                     Block::Forget => hits.push((MenuHit::Forget, rect(l, y + 4.0 * u, r, y + 32.0 * u))),
+                    Block::Pair => hits.push((MenuHit::PairAndroid, rect(l, y + 4.0 * u, r, y + 32.0 * u))),
                     Block::File => hits.push((MenuHit::OpenFile, rect(l, y, r, y + 20.0 * u))),
                 }
                 y += b.height() * u;
@@ -1119,6 +1160,12 @@ unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
                 dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
                 brush.SetColor(&color(1.0, 0.6, 0.6, 1.0));
                 text(dc, &center, "Gekoppelte iPhones vergessen", r, brush);
+            }
+            MenuHit::PairAndroid => {
+                brush.SetColor(&color(0.4, 0.85, 0.5, if hov { 0.24 } else { 0.13 }));
+                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
+                brush.SetColor(&color(0.6, 1.0, 0.7, 1.0));
+                text(dc, &center, "Android kabellos koppeln (QR-Code)", r, brush);
             }
             MenuHit::OpenFile => {
                 brush.SetColor(&color(1.0, 1.0, 1.0, if hov { 0.8 } else { 0.45 }));

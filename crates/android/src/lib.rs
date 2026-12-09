@@ -5,6 +5,8 @@
 //! Die Steuerung ist abgeschaltet (`control=false`): Es wird nur gespiegelt.
 //!
 //! Voraussetzung am Handy: Entwickleroptionen → „USB-Debugging“ an, PC einmal bestätigen.
+//! Kabellos (ab Android 11): „Kabelloses Debugging“ an, einmal per QR-Code aus der App koppeln.
+//! Danach findet die App das Handy im WLAN von selbst (mDNS über ADB) und verbindet sich.
 //! Die Ereignisse sind dieselben wie bei AirPlay, damit die App Bild und Ton gleich behandelt.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -57,8 +59,19 @@ type Pcm = Arc<dyn Fn(Vec<i16>) + Send + Sync>;
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
 type Clock = fn() -> u64;
 
+/// Stand des kabellosen Koppelns (für die Anzeige in der App)
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pairing {
+    None,
+    /// QR-Code-Inhalt, wird angezeigt bis das Handy gekoppelt ist
+    Waiting { qr: String, until: Instant },
+    Done(String),
+    Failed(String),
+}
+
 struct Shared {
     stop: AtomicBool,
+    pairing: Mutex<Pairing>,
     /// laufende Verbindung: Seriennummer und Sockets (zum Abbrechen)
     current: Mutex<Option<(String, Vec<TcpStream>)>>,
     /// vom Nutzer getrennt: erst nach erneutem Einstecken wieder verbinden
@@ -80,7 +93,12 @@ impl Watcher {
         on_pcm: impl Fn(Vec<i16>) + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
-        let shared = Arc::new(Shared { stop: AtomicBool::new(false), current: Mutex::new(None), skip: Mutex::new(None) });
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            pairing: Mutex::new(Pairing::None),
+            current: Mutex::new(None),
+            skip: Mutex::new(None),
+        });
         let started_server = Arc::new(AtomicBool::new(false));
         let w = Watcher { shared: shared.clone(), adb: opts.tools.adb.clone(), started_server: started_server.clone() };
         let emit: Emit = Arc::new(on_event);
@@ -90,6 +108,30 @@ impl Watcher {
             .name("android".into())
             .spawn(move || watch(opts, now_ns, shared, started_server, emit, pcm, log));
         w
+    }
+
+    /// Kabelloses Koppeln starten: gibt den Inhalt für den QR-Code zurück.
+    /// Am Handy: Entwickleroptionen → Kabelloses Debugging → „Gerät über QR-Code koppeln“.
+    pub fn start_pairing(&self) -> String {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64;
+        let mix = |x: u64| x.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29) ^ std::process::id() as u64;
+        let name = format!("iPhoneSpiegel-{:06x}", mix(n) & 0xff_ffff);
+        let pass = format!("{:010}", mix(n ^ 0x5555) % 10_000_000_000);
+        let qr = format!("WIFI:T:ADB;S:{name};P:{pass};;");
+        if let Ok(mut p) = self.shared.pairing.lock() {
+            *p = Pairing::Waiting { qr: qr.clone(), until: Instant::now() + Duration::from_secs(180) };
+        }
+        qr
+    }
+
+    pub fn cancel_pairing(&self) {
+        if let Ok(mut p) = self.shared.pairing.lock() {
+            *p = Pairing::None;
+        }
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        self.shared.pairing.lock().map(|p| p.clone()).unwrap_or(Pairing::None)
     }
 
     /// Laufende Spiegelung beenden; dasselbe Handy erst nach erneutem Einstecken wieder verbinden.
@@ -163,6 +205,81 @@ fn list_devices() -> io::Result<Vec<(String, String)>> {
     Ok(parse_devices(&String::from_utf8_lossy(&body)))
 }
 
+/// QR-Code als Raster (Kantenlänge, Module zeilenweise; true = schwarz)
+pub fn qr_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
+    let qr = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium).ok()?;
+    let n = qr.size();
+    Some((n as usize, (0..n * n).map(|i| qr.get_module(i % n, i / n)).collect()))
+}
+
+/// Ein von ADB per mDNS gefundener Dienst: (Name, Art, Adresse)
+fn mdns_services(adb_path: &Path) -> Vec<(String, String, String)> {
+    let Ok(out) = adb(adb_path).args(["mdns", "services"]).output() else { return vec![] };
+    parse_mdns(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_mdns(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() == 3 && f[1].starts_with("_adb-tls-")).then(|| (f[0].to_string(), f[1].trim_end_matches('.').to_string(), f[2].to_string()))
+        })
+        .collect()
+}
+
+/// Kabellos: koppeln (QR-Code) und gekoppelte Handys im WLAN verbinden
+fn wireless(adb_path: &Path, shared: &Shared, devices: &[(String, String)], tried: &mut Vec<(String, Instant)>, emit: &Emit, log: &Log) {
+    let pairing = shared.pairing.lock().map(|p| p.clone()).unwrap_or(Pairing::None);
+    let services = mdns_services(adb_path);
+    if let Pairing::Waiting { qr, until } = &pairing {
+        if Instant::now() > *until {
+            if let Ok(mut p) = shared.pairing.lock() {
+                *p = Pairing::Failed("Zeit abgelaufen. Bitte nochmal koppeln.".into());
+            }
+            emit(Event::Notice(None));
+        } else {
+            let name = qr.split("S:").nth(1).and_then(|r| r.split(';').next()).unwrap_or("");
+            let pass = qr.split("P:").nth(1).and_then(|r| r.split(';').next()).unwrap_or("");
+            if let Some((_, _, addr)) = services.iter().find(|(n, t, _)| n == name && t.starts_with("_adb-tls-pairing")) {
+                log(&format!("Android: koppeln mit {addr}"));
+                let res = run(adb(adb_path).args(["pair", addr, pass]));
+                let text = match &res {
+                    Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+                    Err(e) => e.to_string(),
+                };
+                log(&format!("Android: {}", text.trim()));
+                let new = if res.is_ok() && text.to_lowercase().contains("success") {
+                    Pairing::Done("Gekoppelt! Das Handy verbindet sich gleich.".into())
+                } else {
+                    Pairing::Failed("Koppeln fehlgeschlagen. Bitte nochmal versuchen.".into())
+                };
+                if let Ok(mut p) = shared.pairing.lock() {
+                    *p = new;
+                }
+                emit(Event::Notice(None));
+            }
+        }
+    }
+    // gekoppelte Handys, die ADB per mDNS sieht, aber noch nicht verbunden sind
+    tried.retain(|(_, t)| t.elapsed() < Duration::from_secs(30));
+    for (name, kind, addr) in &services {
+        if !kind.starts_with("_adb-tls-connect") {
+            continue;
+        }
+        let connected = devices.iter().any(|(d, _)| d == addr || d.starts_with(name.as_str()));
+        if connected || tried.iter().any(|(a, _)| a == addr) {
+            continue;
+        }
+        tried.push((addr.clone(), Instant::now()));
+        if let Ok(o) = adb(adb_path).args(["connect", addr]).output() {
+            let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if text.contains("connected") && !text.contains("cannot") && !text.contains("failed") {
+                log(&format!("Android kabellos: {text}"));
+            }
+        }
+    }
+}
+
 fn parse_devices(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| {
@@ -191,8 +308,17 @@ fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicB
     let mut notice: Option<String> = None;
     // Fehlversuche je Gerät: (Anzahl, nächster Versuch)
     let mut fails: Vec<(String, u32, Instant)> = vec![];
+    let mut tried: Vec<(String, Instant)> = vec![];
+    let mut tick = 0u32;
     while !shared.stop.load(Ordering::SeqCst) {
-        let devices = list_devices().unwrap_or_default();
+        let mut devices = list_devices().unwrap_or_default();
+        // kabellos: beim Koppeln jede Runde, sonst alle 4,5 s nach gekoppelten Handys schauen
+        tick = tick.wrapping_add(1);
+        let pairing = matches!(shared.pairing.lock().as_deref(), Ok(Pairing::Waiting { .. }));
+        if pairing || tick % 3 == 1 {
+            wireless(&opts.tools.adb, &shared, &devices, &mut tried, &emit, &log);
+            devices = list_devices().unwrap_or(devices);
+        }
         // vom Nutzer getrennt und inzwischen ausgesteckt → wieder erlauben
         if let Ok(mut skip) = shared.skip.lock() {
             if skip.as_ref().is_some_and(|s| !devices.iter().any(|(d, _)| d == s)) {
@@ -472,6 +598,14 @@ mod tests {
     fn geraete_liste() {
         let d = parse_devices("R58M123\tdevice\nemulator-5554\tunauthorized\n");
         assert_eq!(d, vec![("R58M123".into(), "device".into()), ("emulator-5554".into(), "unauthorized".into())]);
+    }
+
+    #[test]
+    fn mdns_liste() {
+        let t = "List of discovered mdns services\nadb-R58M1-AbCd\t_adb-tls-connect._tcp\t192.168.2.50:37099\niPhoneSpiegel-1a2b3c\t_adb-tls-pairing._tcp.\t192.168.2.50:41234\n";
+        let m = parse_mdns(t);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[1], ("iPhoneSpiegel-1a2b3c".into(), "_adb-tls-pairing._tcp".into(), "192.168.2.50:41234".into()));
     }
 
     #[test]

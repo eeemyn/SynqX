@@ -3,6 +3,8 @@
 ## 1.2.0 (09.12.2026)
 - **Android per USB (Test):** Android-Handy mit eingeschaltetem USB-Debugging anstecken, es wird
   automatisch gespiegelt (Bild, ab Android 11 auch Ton). Nutzt den scrcpy-Server, ohne Steuerung
+- **Android kabellos (Test):** Einmal per QR-Code aus dem Menü koppeln (Kabelloses Debugging,
+  ab Android 11), danach verbindet sich das Handy im WLAN von selbst
 - PC geht beim Spiegeln nicht mehr in den Standby, Bildschirmschoner bleibt aus
 - Hinweis im Warte-Bildschirm, wenn das Netzwerk in Windows auf „Öffentlich“ steht
   (dann findet das iPhone den PC meist nicht)

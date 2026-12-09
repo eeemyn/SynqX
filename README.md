@@ -18,8 +18,9 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
 - Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
 - Kein Standby während des Spiegelns; Hinweis, wenn das Netzwerk auf „Öffentlich“ steht.
-- **Android per USB** (neu, Test): Android-Handy einstecken, es erscheint automatisch – mit Bild
-  und ab Android 11 auch Ton. Nur Spiegeln, keine Steuerung vom PC aus.
+- **Android per USB oder WLAN** (neu, Test): Android-Handy einstecken oder einmal per QR-Code
+  koppeln, es erscheint automatisch – mit Bild und ab Android 11 auch Ton. Nur Spiegeln, keine
+  Steuerung vom PC aus.
 
 ## Installieren
 1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) die Datei
@@ -33,6 +34,11 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 2. Einstellungen → System → Entwickleroptionen → **USB-Debugging** einschalten.
 3. Handy per USB-Kabel anstecken und am Handy **„USB-Debugging zulassen“** bestätigen
    (Haken bei „Immer von diesem Computer zulassen“). Das Bild erscheint dann von selbst.
+
+**Kabellos (ab Android 11):** In der App Einstellungen → **Android kabellos koppeln (QR-Code)**.
+Am Handy: Entwickleroptionen → **Kabelloses Debugging** einschalten → „Gerät über QR-Code koppeln“ →
+QR-Code aus dem App-Fenster scannen. Danach verbindet sich das Handy im selben WLAN von selbst,
+solange „Kabelloses Debugging“ an ist.
 
 ## Bedienung
 | Aktion | Wirkung |

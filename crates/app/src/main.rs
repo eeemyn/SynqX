@@ -514,6 +514,10 @@ pub struct App {
     android_blocked: bool,
     /// Hinweis für den Warte-Bildschirm (z. B. USB-Debugging bestätigen)
     notice: Option<String>,
+    /// Android kabellos koppeln: QR-Code, solange gekoppelt wird
+    pair_qr: Option<(usize, Vec<bool>)>,
+    /// Ergebnis des Koppelns (wird ein paar Sekunden gezeigt)
+    pair_note: Option<(String, Instant)>,
     restart_at: Option<Instant>,
     player: audio::Player,
     decoder: Option<decoder::Decoder>,
@@ -619,6 +623,8 @@ impl App {
             android_on: false,
             android_blocked: false,
             notice: None,
+            pair_qr: None,
+            pair_note: None,
             restart_at: None,
             player,
             decoder: None,
@@ -782,7 +788,7 @@ impl App {
             // Nichts animiert: schlafen bis Eingabe oder neues Bild vom iPhone.
             let timeout = if self.restart_at.is_some() {
                 250
-            } else if self.pin.is_some() || (self.connected && self.video.is_none()) {
+            } else if self.pin.is_some() || self.pair_note.is_some() || (self.connected && self.video.is_none()) {
                 1000 // Warte-Bildschirm regelmäßig auffrischen (PIN, „nur Ton“)
             } else {
                 INFINITE
@@ -1010,6 +1016,12 @@ impl App {
             }
             Input::Key(_) if self.menu.as_ref().is_some_and(|m| m.editing) => {}
             Input::Key(vk) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
+            Input::Key(vk) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => {
+                self.pair_qr = None;
+                if let Some(a) = &self.android {
+                    a.cancel_pairing();
+                }
+            }
             Input::Wheel(x, y, delta) if !self.fullscreen && GetKeyState(VK_CONTROL.0 as i32) < 0 => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
@@ -1220,6 +1232,23 @@ impl App {
                     self.apply_settings(false);
                 }
             }
+            PairAndroid => {
+                self.finish_name_edit(true);
+                match &self.android {
+                    Some(a) => {
+                        let qr = a.start_pairing();
+                        self.pair_qr = android::qr_matrix(&qr);
+                        self.pair_note = None;
+                        self.menu = None;
+                        self.settings.log("Android: Koppeln per QR-Code gestartet");
+                    }
+                    None => {
+                        if let Some(m) = self.menu.as_mut() {
+                            m.note = "Android-Werkzeuge fehlen (adb). Bitte neu installieren".into();
+                        }
+                    }
+                }
+            }
             Forget => {
                 let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
                 self.settings.log("gekoppelte iPhones vergessen");
@@ -1340,6 +1369,8 @@ impl App {
             } else {
                 (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
             }
+        } else if let Some((t, _)) = self.pair_note.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(10)) {
+            ("Android kabellos".to_string(), t.clone())
         } else if let Some(n) = &self.notice {
             ("Android-Handy".to_string(), n.clone())
         } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
@@ -1356,6 +1387,7 @@ impl App {
             ("Starte …".to_string(), String::new())
         };
         let state = ui::DrawState {
+            pair_qr: self.pair_qr.as_ref(),
             angle: self.angle,
             turn: self.settings.turn,
             landscape: self.landscape,
@@ -1695,7 +1727,10 @@ impl App {
                         self.android_blocked = true;
                         continue;
                     }
-                    airplay::Event::Client { .. } => self.android_on = true,
+                    airplay::Event::Client { .. } => {
+                        self.android_on = true;
+                        self.pair_qr = None;
+                    }
                     airplay::Event::Disconnected if self.android_blocked => {
                         self.android_blocked = false;
                         continue;
@@ -1719,7 +1754,22 @@ impl App {
                 continue; // iPhone während Android-Spiegelung ignorieren
             }
             match ev {
-                airplay::Event::Notice(n) => self.notice = n.filter(|t| !t.is_empty()),
+                airplay::Event::Notice(n) => {
+                    self.notice = n.filter(|t| !t.is_empty());
+                    // Koppeln fertig? Ergebnis anzeigen, QR-Code weg
+                    if let Some(a) = &self.android {
+                        match a.pairing() {
+                            android::Pairing::Done(t) | android::Pairing::Failed(t) => {
+                                self.settings.log(&format!("Android: {t}"));
+                                self.pair_note = Some((t, Instant::now()));
+                                self.pair_qr = None;
+                                a.cancel_pairing();
+                            }
+                            android::Pairing::None => self.pair_qr = None,
+                            android::Pairing::Waiting { .. } => {}
+                        }
+                    }
+                }
                 airplay::Event::Ready(_) => self.problem = None,
                 airplay::Event::Connected => self.connected = true,
                 airplay::Event::Disconnected => self.on_disconnected(),
@@ -1798,6 +1848,10 @@ impl App {
                     }
                 }
             }
+        }
+        if self.pair_note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
+            self.pair_note = None;
+            self.dirty = true;
         }
         // PIN nach 2 Minuten ausblenden
         if matches!(&self.pin, Some((_, t)) if t.elapsed() > Duration::from_secs(120)) {
