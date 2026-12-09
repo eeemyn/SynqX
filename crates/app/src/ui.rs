@@ -706,7 +706,21 @@ pub unsafe fn draw(
         } else {
             brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
             dc.FillRoundedRectangle(&content, &brush);
+            // Bild auf die runden Bildschirmecken zuschneiden, sonst ragen seine eckigen Ecken über den Rahmen
+            let clip = dc.GetFactory()?.CreateRoundedRectangleGeometry(&content)?;
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                geometricMask: std::mem::ManuallyDrop::new(Some(clip.cast()?)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
             dc.FillRectangle(&rect(fx, fy, fx + fw, fy + fh), &vb);
+            dc.PopLayer();
+            let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
         }
         // erstes Bild nach dem Verbinden: weich vom Warte-Bildschirm überblenden
         if st.fx.video_in < 0.999 {
