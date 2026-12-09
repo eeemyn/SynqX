@@ -1,6 +1,6 @@
 @echo off
 REM Baut die fertige Installationsdatei für Freunde:
-REM   paket\Ausgabe\iPhoneSpiegel-Setup-1.0.0.exe
+REM   paket\Ausgabe\iPhoneSpiegel-Setup-1.1.0.exe
 REM Voraussetzungen wie beim Entwickeln: MSYS2 + UxPlay (Phase 1), Rust.
 REM Inno Setup wird bei Bedarf automatisch per winget installiert.
 setlocal
@@ -60,7 +60,7 @@ if not defined ISCC goto kein_iscc
 if errorlevel 1 goto fehler
 
 echo.
-echo FERTIG: paket\Ausgabe\iPhoneSpiegel-Setup-1.0.0.exe
+echo FERTIG: paket\Ausgabe\iPhoneSpiegel-Setup-1.1.0.exe
 echo Diese eine Datei an deine Freunde schicken.
 explorer paket\Ausgabe
 pause
@@ -80,6 +80,6 @@ goto fehler
 
 :fehler
 echo.
-echo FEHLER beim Bauen des Pakets. Bitte die letzten Zeilen an Claude schicken.
+echo FEHLER beim Bauen des Pakets. Bitte die Meldungen oben prüfen.
 pause
 exit /b 1

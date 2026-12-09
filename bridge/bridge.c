@@ -103,6 +103,9 @@ static void send_msg(uint8_t type, const void *data, uint32_t len) {
 }
 
 static void logf_(const char *fmt, ...) {
+    /* ganze Zeile auf einmal schreiben, damit sich Meldungen verschiedener Threads nicht mischen */
+    char line[2048];
+    int pos;
     va_list ap;
     va_start(ap, fmt);
     /* Uhrzeit mit Millisekunden, um Verzögerungen beim Verbinden zu messen */
@@ -115,11 +118,17 @@ static void logf_(const char *fmt, ...) {
 #else
     localtime_r(&secs, &tmv);
 #endif
-    fprintf(stderr, "[bridge %02d:%02d:%02d.%03ld] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ts.tv_nsec / 1000000);
-    vfprintf(stderr, fmt, ap);
-    fprintf(stderr, "\n");
-    fflush(stderr);
+    pos = snprintf(line, sizeof(line), "[bridge %02d:%02d:%02d.%03ld] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ts.tv_nsec / 1000000);
+    if (pos < 0) pos = 0;
+    int n = vsnprintf(line + pos, sizeof(line) - (size_t) pos - 2, fmt, ap);
     va_end(ap);
+    if (n < 0) n = 0;
+    pos += n;
+    if (pos > (int) sizeof(line) - 2) pos = (int) sizeof(line) - 2;
+    line[pos++] = '\n';
+    line[pos] = 0;
+    fwrite(line, 1, (size_t) pos, stderr);
+    fflush(stderr);
 }
 
 static uint64_t now_ns(void) {
@@ -445,12 +454,33 @@ static void *stdin_watch(void *arg) {
     return NULL;
 }
 
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 int main(int argc, char *argv[]) {
     const char *name = "iPhoneSpiegel";
+    static char name_utf8[256];
     unsigned short width = 1920, height = 1080, fps = 60;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
+        else if (!strcmp(argv[i], "--name-hex") && i + 1 < argc) {
+            /* UTF-8-Name (hat Vorrang vor --name, siehe Rust-App) */
+            const char *h = argv[++i];
+            size_t k = 0;
+            while (h[0] && h[1] && k + 1 < sizeof(name_utf8)) {
+                int a = hexval(h[0]), b = hexval(h[1]);
+                if (a < 0 || b < 0) { k = 0; break; }
+                name_utf8[k++] = (char) (a * 16 + b);
+                h += 2;
+            }
+            name_utf8[k] = 0;
+            if (k > 0) name = name_utf8;
+        }
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) snprintf(data_dir, sizeof(data_dir), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--pin")) pin_enabled = true;
         else if (!strcmp(argv[i], "--debug")) log_level = LOGGER_DEBUG;

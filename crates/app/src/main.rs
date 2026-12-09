@@ -60,6 +60,10 @@ enum Input {
     Char(u16),
     DoubleClickPhone,
     Resized,
+    /// Verschieben/Größe ändern beendet: Position merken
+    MoveEnd,
+    /// Explorer neu gestartet: Tray-Symbol wieder anlegen
+    TrayReadd,
     DpiChanged(u32, RECT),
     Close,
     TrayShow,
@@ -71,6 +75,72 @@ thread_local! {
     /// Aktuelles Layout (Kopie) für Hit-Tests und Seitenverhältnis in der Fensterprozedur.
     static LAYOUT: Cell<Option<Layout>> = const { Cell::new(None) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// Größe ändern per Maus: (Kanten-Bits, Mausposition beim Start, Fensterrechteck beim Start)
+    static RESIZE: Cell<Option<(u8, POINT, RECT)>> = const { Cell::new(None) };
+    /// Nachricht „TaskbarCreated“ (Explorer neu gestartet)
+    static TASKBAR_MSG: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Kanten-Bits (1 links, 2 rechts, 4 oben, 8 unten) → WMSZ_*
+fn wmsz(e: u8) -> u32 {
+    match e {
+        1 => WMSZ_LEFT,
+        2 => WMSZ_RIGHT,
+        4 => WMSZ_TOP,
+        8 => WMSZ_BOTTOM,
+        5 => WMSZ_TOPLEFT,
+        6 => WMSZ_TOPRIGHT,
+        9 => WMSZ_BOTTOMLEFT,
+        _ => WMSZ_BOTTOMRIGHT,
+    }
+}
+
+/// Mauszeiger für eine Kante/Ecke
+fn resize_cursor(e: u8) -> PCWSTR {
+    match e {
+        1 | 2 => IDC_SIZEWE,
+        4 | 8 => IDC_SIZENS,
+        5 | 10 => IDC_SIZENWSE,
+        _ => IDC_SIZENESW,
+    }
+}
+
+/// Fensterrechteck so anpassen, dass das Handy seine Form behält. `edge` ist die gezogene
+/// Kante (WMSZ_*), die gegenüberliegende Seite bleibt stehen. Bei Ecken entscheidet
+/// `by_height`, ob die Höhe oder die Breite die Größe vorgibt.
+fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    let ratio = l.shape.ratio();
+    let vertical_only = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
+    let horizontal_only = edge == WMSZ_LEFT || edge == WMSZ_RIGHT;
+    let use_h = vertical_only || (!horizontal_only && by_height);
+    let pw = if use_h {
+        Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
+    } else {
+        Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
+    };
+    let (nw, nh) = Layout::window_size(l.scale, pw, ratio, l.landscape);
+    let (nw, nh) = (nw.round() as i32, nh.round() as i32);
+    if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+        r.left = r.right - nw;
+    } else if horizontal_only || !vertical_only {
+        r.right = r.left + nw;
+    } else {
+        // nur oben/unten gezogen: Breite gleichmäßig um die Mitte ändern
+        let cx = (r.left + r.right) / 2;
+        r.left = cx - nw / 2;
+        r.right = r.left + nw;
+    }
+    if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        r.top = r.bottom - nh;
+    } else if horizontal_only {
+        // nur links/rechts gezogen: Höhe gleichmäßig um die Mitte ändern
+        let cy = (r.top + r.bottom) / 2;
+        r.top = cy - nh / 2;
+        r.bottom = r.top + nh;
+    } else {
+        r.bottom = r.top + nh;
+    }
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -151,7 +221,9 @@ unsafe fn make_icon(size: i32) -> HICON {
 /// App-Symbol aus der .exe (Ressource 1, Emins Icon). Ersatz: zur Laufzeit gezeichnetes Symbol.
 unsafe fn app_icon(size: i32) -> HICON {
     if let Ok(inst) = GetModuleHandleW(None) {
-        if let Ok(h) = LoadImageW(Some(inst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+        #[allow(clippy::manual_dangling_ptr)] // MAKEINTRESOURCE(1)
+        let id = PCWSTR(1usize as *const u16);
+        if let Ok(h) = LoadImageW(Some(inst.into()), id, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
             return HICON(h.0);
         }
     }
@@ -202,6 +274,7 @@ fn main() -> Result<()> {
         let mut app = App::new(hwnd)?;
         app.place_initial()?;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        TASKBAR_MSG.with(|m| m.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
         app.tray(true);
         // Fenster-/Taskleisten-Symbol
         let big = app_icon(GetSystemMetrics(SM_CXICON).max(32));
@@ -379,6 +452,8 @@ pub struct App {
     /// in dieser Verbindung kam schon Ton ohne Bild
     audio_session: bool,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// Kopie fürs Rand-Erkennen läuft noch auf der Grafikkarte (Ergebnis beim nächsten Mal abholen)
+    crop_pending: bool,
     /// Statistik fürs Log: Bilder und größte Lücke
     stat_start: Instant,
     stat_frames: u32,
@@ -388,6 +463,8 @@ pub struct App {
     paused: bool,
     fullscreen: bool,
     saved_rect: RECT,
+    /// Handybreite vor dem Vollbild
+    saved_pw: f32,
     collapsed: bool,
     volume: f32,
     muted: bool,
@@ -416,6 +493,8 @@ pub struct App {
     restart_at: Option<Instant>,
     player: audio::Player,
     decoder: Option<decoder::Decoder>,
+    /// der Decoder hat schon Daten bekommen
+    decoder_used: bool,
     video: Option<Video>,
     pin: Option<(String, Instant)>,
     client_name: Option<String>,
@@ -472,6 +551,7 @@ impl App {
             tip: None,
             audio_session: false,
             staging: None,
+            crop_pending: false,
             stat_start: Instant::now(),
             stat_frames: 0,
             stat_gap: 0.0,
@@ -480,6 +560,7 @@ impl App {
             paused: false,
             fullscreen: false,
             saved_rect: RECT::default(),
+            saved_pw: 0.0,
             collapsed: false,
             volume: settings_volume,
             muted: false,
@@ -502,6 +583,7 @@ impl App {
             restart_at: None,
             player,
             decoder: None,
+            decoder_used: false,
             video: None,
             pin: None,
             client_name: None,
@@ -542,8 +624,21 @@ impl App {
             self.phone_w = phone_w;
             let (nw, nh) = self.window_size_for(false);
             let center = POINT { x: sx + nw / 2, y: sy + nh / 2 };
-            if !MonitorFromPoint(center, MONITOR_DEFAULTTONULL).is_invalid() {
+            let m = MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
+            if !m.is_invalid() {
                 (x, y, w, h) = (sx, sy, nw, nh);
+                // Monitor inzwischen kleiner (andere Auflösung)? Dann passend verkleinern.
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(m, &mut mi).as_bool() {
+                    let wh = (mi.rcWork.bottom - mi.rcWork.top) as f32;
+                    if nh as f32 > wh {
+                        self.phone_w *= wh * 0.9 / nh as f32;
+                        let (fw, fh) = self.window_size_for(false);
+                        (w, h) = (fw, fh);
+                        x = center.x - fw / 2;
+                        y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - fh) / 2;
+                    }
+                }
             } else {
                 self.phone_w = old;
             }
@@ -572,6 +667,7 @@ impl App {
                 self.decoder = None;
                 self.video = None;
                 self.staging = None;
+                self.crop_pending = false;
                 self.dirty = true;
                 // Ohne Schlüsselbild kann der neue Decoder nicht weitermachen: Verbindung neu aufbauen
                 if self.connected {
@@ -778,10 +874,18 @@ impl App {
     unsafe fn toggle_fullscreen(&mut self) -> Result<()> {
         if self.fullscreen {
             self.fullscreen = false;
+            // Alte Größe und Mitte wiederherstellen, passend zur aktuellen Lage
+            // (das Handy kann im Vollbild gedreht worden sein)
             let r = self.saved_rect;
-            SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER)?;
+            if self.saved_pw > 0.0 {
+                self.phone_w = self.saved_pw;
+            }
+            let (w, h) = self.window_size_for(self.landscape);
+            let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            SetWindowPos(self.hwnd, None, cx - w / 2, cy - h / 2, w, h, SWP_NOZORDER)?;
         } else {
             GetWindowRect(self.hwnd, &mut self.saved_rect)?;
+            self.saved_pw = self.phone_w;
             let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(mon, &mut mi);
@@ -859,6 +963,7 @@ impl App {
                 self.phone_w = (self.phone_w * k).clamp(90.0 * self.scale, max_pw.max(90.0 * self.scale));
                 let (w, h) = self.window_size_for(self.landscape);
                 self.resize_window_centered(w, h)?;
+                self.save_window();
             }
             Input::Wheel(x, y, delta) => {
                 if self.layout().button_at(x, y) == Some(Button::Volume) {
@@ -896,6 +1001,8 @@ impl App {
                 SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)?;
                 self.apply_pending_resize()?;
             }
+            Input::MoveEnd => self.save_window(),
+            Input::TrayReadd => self.tray(true),
             Input::Close => self.running = false,
             Input::TrayShow => self.show_from_tray(),
             Input::TraySettings => {
@@ -1278,6 +1385,7 @@ impl App {
             }
         }
         let dec = self.decoder.as_mut()?;
+        self.decoder_used = true;
         match dec.decode(data) {
             Ok(Some(f)) => {
                 self.count_frame();
@@ -1318,6 +1426,7 @@ impl App {
                     if self.decoder.is_none() {
                         if let Ok(d) = decoder::Decoder::new_h264(&self.gfx.d3d) {
                             self.decoder = Some(d);
+                            self.decoder_used = false;
                         }
                     }
                     let shape = model_shape(&model, &self.settings, self.shape.aspect);
@@ -1334,8 +1443,13 @@ impl App {
                 airplay::Event::Codec { h265, .. } => {
                     if h265 {
                         self.problem = Some("H.265 wird noch nicht unterstützt".into());
+                        self.decoder = None;
+                    } else if self.decoder.is_none() || self.decoder_used {
+                        // neuer Videostrom: frischen Decoder sofort bereitstellen
+                        // (der beim Verbinden vorbereitete bleibt, wenn er noch unbenutzt ist)
+                        self.decoder = decoder::Decoder::new_h264(&self.gfx.d3d).ok();
+                        self.decoder_used = false;
                     }
-                    self.decoder = None;
                 }
                 airplay::Event::Video { data, arrival_ns, remote_ns } => {
                     if self.net_last != 0 && arrival_ns > self.net_last {
@@ -1445,7 +1559,9 @@ impl App {
             }
         } else {
             // Foto-/Video-Modus: nicht drehen, schwarze Ränder abschneiden und groß anzeigen
-            let due = self.crop_at.is_none_or(|t| t.elapsed() > Duration::from_millis(300));
+            // Anfangs schnell (Ergebnis kommt eine Runde später), danach alle 300 ms
+            let every = if self.crop.is_none() { 30 } else { 300 };
+            let due = self.crop_at.is_none_or(|t| t.elapsed() > Duration::from_millis(every));
             if due {
                 self.crop_at = Some(Instant::now());
                 let tex = f.texture.clone();
@@ -1494,8 +1610,40 @@ impl App {
     }
 
     /// Sucht im Bild den Bereich ohne schwarze Ränder (Foto-Modus von iOS).
+    /// Ohne Warten auf die Grafikkarte: Diesmal wird das Bild nur kopiert, ausgewertet wird
+    /// die Kopie beim nächsten Aufruf. So ruckelt das Bild beim Erkennen nicht.
     unsafe fn detect_crop(&mut self, tex: &ID3D11Texture2D, w: u32, h: u32) -> Result<Option<[f32; 4]>> {
         let ctx = self.gfx.d3d.GetImmediateContext()?;
+        let mut result = self.crop;
+        if self.crop_pending {
+            if let Some((staging, sw, sh)) = &self.staging {
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                match ctx.Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)) {
+                    Ok(()) => {
+                        let (sw, sh) = (*sw, *sh);
+                        let found = scan_content(m.pData as *const u8, m.RowPitch, sw, sh);
+                        ctx.Unmap(staging, 0);
+                        self.crop_pending = false;
+                        if (sw, sh) == (w, h) {
+                            if let Some(c) = found {
+                                // kleine Schwankungen ignorieren, damit das Bild nicht zittert
+                                let steady = self.crop.is_some_and(|old| old.iter().zip(c.iter()).all(|(a, b)| (a - b).abs() < 8.0));
+                                if !steady {
+                                    result = Some(c);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(self.crop),
+                    Err(e) => {
+                        self.crop_pending = false;
+                        return Err(e);
+                    }
+                }
+            } else {
+                self.crop_pending = false;
+            }
+        }
         if !matches!(&self.staging, Some((_, sw, sh)) if *sw == w && *sh == h) {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
@@ -1509,36 +1657,27 @@ impl App {
             self.gfx.d3d.CreateTexture2D(&desc, None, Some(&mut st))?;
             self.staging = st.map(|t| (t, w, h));
         }
-        let Some((staging, _, _)) = &self.staging else { return Ok(None) };
-        ctx.CopyResource(staging, tex);
-        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
-        let base = m.pData as *const u8;
-        for y in (0..h).step_by(3) {
-            let row = base.add((y * m.RowPitch) as usize);
-            for x in (0..w).step_by(3) {
-                let p = row.add((x * 4) as usize);
-                if *p > 18 || *p.add(1) > 18 || *p.add(2) > 18 {
-                    x0 = x0.min(x);
-                    x1 = x1.max(x);
-                    y0 = y0.min(y);
-                    y1 = y1.max(y);
-                }
-            }
+        if let Some((staging, _, _)) = &self.staging {
+            ctx.CopyResource(staging, tex);
+            self.crop_pending = true;
         }
-        ctx.Unmap(staging, 0);
-        if x0 == u32::MAX || x1 <= x0 + 16 || y1 <= y0 + 16 {
-            return Ok(self.crop); // (fast) schwarz: Ausschnitt beibehalten
+        Ok(result)
+    }
+
+    /// Handy nie größer als der Bildschirm (Arbeitsfläche) werden lassen
+    unsafe fn clamp_to_screen(&mut self) {
+        let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return;
         }
-        let c = [x0 as f32, y0 as f32, (x1 + 3).min(w) as f32 - x0 as f32, (y1 + 3).min(h) as f32 - y0 as f32];
-        // kleine Schwankungen ignorieren, damit das Bild nicht zittert
-        if let Some(old) = self.crop {
-            if old.iter().zip(c.iter()).all(|(a, b)| (a - b).abs() < 8.0) {
-                return Ok(Some(old));
-            }
+        let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32;
+        let max_w = (mi.rcWork.right - mi.rcWork.left) as f32;
+        let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), self.landscape);
+        let k = (max_h / h).min(max_w / w).min(1.0);
+        if k < 1.0 {
+            self.phone_w = (self.phone_w * k).max(90.0 * self.scale);
         }
-        Ok(Some(c))
     }
 
     /// Neue Gehäuseform: Handyhöhe bleibt gleich, Fenster passt sich an.
@@ -1551,9 +1690,19 @@ impl App {
             LAYOUT.with(|l| l.set(Some(self.layout())));
             return Ok(());
         }
-        let old_h = self.phone_w * self.shape.ratio();
-        self.shape = shape;
-        self.phone_w = old_h / shape.ratio();
+        let fold_switch = same_model && shape.inner != self.shape.inner;
+        if fold_switch {
+            // Faltbares iPhone auf-/zugeklappt: echte Größenverhältnisse (mm) beibehalten
+            let old_mm = self.shape.display().map(|d| d.w).unwrap_or(1.0);
+            let new_mm = shape.display().map(|d| d.w).unwrap_or(1.0);
+            self.phone_w *= new_mm / old_mm;
+            self.shape = shape;
+        } else {
+            let old_h = self.phone_w * self.shape.ratio();
+            self.shape = shape;
+            self.phone_w = old_h / shape.ratio();
+        }
+        self.clamp_to_screen();
         if !self.fullscreen && self.rot_anim.is_none() {
             let (w, h) = self.window_size_for(self.landscape);
             self.resize_window_centered(w, h)?;
@@ -1585,16 +1734,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let hit = LAYOUT.with(|l| l.get()).map(|l| l.hit_test(pt.x as f32, pt.y as f32));
                 LRESULT(match hit {
                     Some(ui::Hit::Caption) => HTCAPTION,
-                    Some(ui::Hit::Resize(e)) => match e {
-                        1 => HTLEFT,
-                        2 => HTRIGHT,
-                        4 => HTTOP,
-                        8 => HTBOTTOM,
-                        5 => HTTOPLEFT,
-                        6 => HTTOPRIGHT,
-                        9 => HTBOTTOMLEFT,
-                        _ => HTBOTTOMRIGHT,
-                    },
+                    // Größe ändern machen wir selbst (WM_LBUTTONDOWN): Das rahmenlose Fenster hat
+                    // keinen Systemrahmen, Windows würde HTLEFT/HTRIGHT … sonst ignorieren.
+                    Some(ui::Hit::Resize(_)) => HTCLIENT,
                     _ => HTCLIENT,
                 } as isize)
             }
@@ -1603,30 +1745,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_SIZING => {
-                // Beim Ziehen an jeder Kante/Ecke die Handyform festhalten: Fenster passt sich an.
+                // Falls Windows selbst die Größe ändert: Handyform festhalten.
                 if let Some(l) = LAYOUT.with(|l| l.get()) {
                     if !l.fullscreen {
-                        let r = &mut *(lparam.0 as *mut RECT);
-                        let edge = wparam.0 as u32;
-                        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-                        let ratio = l.shape.ratio();
-                        let pw = if edge == WMSZ_TOP || edge == WMSZ_BOTTOM {
-                            Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
-                        } else {
-                            Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
-                        };
-                        let (nw, nh) = Layout::window_size(l.scale, pw, ratio, l.landscape);
-                        let (nw, nh) = (nw.round() as i32, nh.round() as i32);
-                        if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
-                            r.left = r.right - nw;
-                        } else {
-                            r.right = r.left + nw;
-                        }
-                        if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
-                            r.top = r.bottom - nh;
-                        } else {
-                            r.bottom = r.top + nh;
-                        }
+                        fit_rect(&l, wparam.0 as u32, false, &mut *(lparam.0 as *mut RECT));
                     }
                 }
                 LRESULT(1)
@@ -1638,6 +1760,72 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let _ = (w, h);
                     push(Input::Resized);
                 }
+                LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+                // Größen-Pfeile an Kanten und Ecken des Handys
+                let edge = RESIZE.with(|r| r.get()).map(|r| r.0).or_else(|| {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    match LAYOUT.with(|l| l.get()).map(|l| l.hit_test(pt.x as f32, pt.y as f32)) {
+                        Some(ui::Hit::Resize(e)) => Some(e),
+                        _ => None,
+                    }
+                });
+                match edge.and_then(|e| LoadCursorW(None, resize_cursor(e)).ok()) {
+                    Some(c) => {
+                        SetCursor(Some(c));
+                        LRESULT(1)
+                    }
+                    None => DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = lparam_xy(lparam);
+                if let Some(l) = LAYOUT.with(|l| l.get()) {
+                    if let ui::Hit::Resize(e) = l.hit_test(x as f32, y as f32) {
+                        let mut r = RECT::default();
+                        let mut p = POINT::default();
+                        if GetWindowRect(hwnd, &mut r).is_ok() && GetCursorPos(&mut p).is_ok() {
+                            RESIZE.with(|c| c.set(Some((e, p, r))));
+                            SetCapture(hwnd);
+                            return LRESULT(0);
+                        }
+                    }
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_MOUSEMOVE if RESIZE.with(|r| r.get()).is_some() => {
+                if let (Some((e, p0, r0)), Some(l)) = (RESIZE.with(|r| r.get()), LAYOUT.with(|l| l.get())) {
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    let (dx, dy) = (p.x - p0.x, p.y - p0.y);
+                    let mut r = r0;
+                    if e & 1 != 0 { r.left += dx; }
+                    if e & 2 != 0 { r.right += dx; }
+                    if e & 4 != 0 { r.top += dy; }
+                    if e & 8 != 0 { r.bottom += dy; }
+                    let (w0, h0) = ((r0.right - r0.left).max(1) as f32, (r0.bottom - r0.top).max(1) as f32);
+                    let by_height = (dy.abs() as f32 / h0) > (dx.abs() as f32 / w0);
+                    fit_rect(&l, wmsz(e), by_height, &mut r);
+                    let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP if RESIZE.with(|r| r.get()).is_some() => {
+                RESIZE.with(|r| r.set(None));
+                let _ = ReleaseCapture();
+                push(Input::Resized);
+                push(Input::MoveEnd);
+                LRESULT(0)
+            }
+            WM_EXITSIZEMOVE => {
+                push(Input::MoveEnd);
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                RESIZE.with(|r| r.set(None));
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -1757,6 +1945,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 PostQuitMessage(0);
                 LRESULT(0)
             }
+            m if m != 0 && m == TASKBAR_MSG.with(|t| t.get()) => {
+                push(Input::TrayReadd);
+                LRESULT(0)
+            }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
@@ -1776,4 +1968,25 @@ fn model_shape(id: &str, settings: &Settings, aspect: f32) -> Shape {
         }
         None => Shape { style: Style::from_model(id), aspect, model: None, inner: false, color: None },
     }
+}
+
+/// Bereich mit Inhalt (nicht fast schwarz) in einem BGRA-Bild suchen: [x, y, Breite, Höhe]
+unsafe fn scan_content(base: *const u8, pitch: u32, w: u32, h: u32) -> Option<[f32; 4]> {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    for y in (0..h).step_by(3) {
+        let row = base.add((y * pitch) as usize);
+        for x in (0..w).step_by(3) {
+            let p = row.add((x * 4) as usize);
+            if *p > 18 || *p.add(1) > 18 || *p.add(2) > 18 {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x0 == u32::MAX || x1 <= x0 + 16 || y1 <= y0 + 16 {
+        return None; // (fast) schwarz: bisherigen Ausschnitt beibehalten
+    }
+    Some([x0 as f32, y0 as f32, (x1 + 3).min(w) as f32 - x0 as f32, (y1 + 3).min(h) as f32 - y0 as f32])
 }

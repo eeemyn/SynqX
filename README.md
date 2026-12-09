@@ -1,45 +1,81 @@
 # iPhoneSpiegel
 
-Eigene Windows-App, die das iPhone auf den PC spiegelt (WLAN per AirPlay, später USB). Geschrieben in Rust.
-Plan und Notizen: Obsidian-Vault `A:\Airplay\Airplay` → `01 Projekte/iPhone-Spiegel-App/`.
+**Das iPhone-Display live auf dem Windows-PC – flüssig, mit Ton und im passenden iPhone-Rahmen.**
 
-## Stand
-**Phase 4 – erste echte Spiegelung (WLAN/AirPlay):** Bild über die Grafikkarte, Ton, Modell-Erkennung
-(Dynamic Island / Notch / Home-Button), automatisches Drehen, Lautstärke vom iPhone, PIN-Kopplung.
+iPhoneSpiegel ist ein kostenloser AirPlay-Empfänger für Windows 10/11. Am iPhone einfach
+*Bildschirmsynchronisierung* antippen, und das Bild erscheint in einem schwebenden Fenster, das
+genau wie dein iPhone aussieht. Nur anzeigen, keine Fernsteuerung – geschrieben in Rust, das
+AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 
-## Starten
-1. Einmalig `bridge\bauen.bat` (baut den AirPlay-Dienst mit MSYS2, ca. 2–5 Minuten).
-2. `starten.bat` (beim ersten Mal wird kompiliert, ca. 1–2 Minuten).
-3. Windows-Firewall fragt nach `airplay-bridge.exe`: nur **Private Netzwerke** erlauben.
-4. iPhone: Kontrollzentrum → Bildschirmsynchronisierung → **iPhoneSpiegel**, PIN eingeben.
+## Funktionen
+- **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Media Foundation + D3D11), Anzeige ohne Umweg
+  über DirectComposition, bis 120 Bilder/s. Optionale Glättung gegen WLAN-Schwankungen.
+- **Ton** mit Lautstärkeregler; die Lautstärketasten des iPhones steuern mit.
+- **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max, inklusive des faltbaren
+  iPhone Duo (zu- und aufgeklappt). Gehäusefarbe im Menü wählbar.
+- **Dreht automatisch** mit, wenn du das iPhone drehst; Fotos und Videos werden formatfüllend gezeigt.
+- **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
+- Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
 
-Einstellungen: Schieberegler-Symbol in der Leiste (Menü in der App) oder Rechtsklick aufs Tray-Symbol.
-Gespeichert in `%APPDATA%\iPhoneSpiegel\einstellungen.txt`. Fensterposition und -größe werden gemerkt.
-Protokolle: `%APPDATA%\iPhoneSpiegel\app.log` und `airplay.log`.
+## Installieren
+1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) die Datei
+   `iPhoneSpiegel-Setup-x.y.z.exe` herunterladen und starten.
+2. iPhone und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
+3. iPhone: Kontrollzentrum → **Bildschirmsynchronisierung** → **iPhoneSpiegel** → PIN aus dem App-Fenster eingeben.
 
-| Taste / Aktion | Wirkung |
+## Bedienung
+| Aktion | Wirkung |
 |---|---|
 | Handy ziehen | Fenster verschieben |
-| Ecke unten rechts am Handy ziehen | Größe ändern |
+| Kante oder Ecke des Handys ziehen | Größe ändern (Form bleibt erhalten) |
+| Strg + Mausrad über dem Handy | größer / kleiner |
 | Leertaste | Pause |
 | F11 oder Doppelklick aufs Handy | Vollbild, Esc beendet |
-| Mausrad über Lautsprecher | Lautstärke, Klick = stumm |
-| Pfeil unten in der Leiste | Leiste einklappen |
-| Tray-Symbol: Klick / Rechtsklick | Fenster anzeigen / Menü (Anzeigen, Einstellungen, Beenden) |
-| Esc bei offenem Menü | Menü schließen |
+| Mausrad über dem Lautsprecher-Symbol | Lautstärke, Klick = stumm |
+| Schieberegler-Symbol | Einstellungen (Name, Auflösung, Bildrate, Glättung, Drehrichtung, Gehäusefarbe, PIN) |
+| Tray-Symbol: Klick / Rechtsklick | Fenster anzeigen / Menü |
 
-## Installer für Freunde
-`paket\paket-bauen.bat` baut alles (Release) und erzeugt **eine** Datei:
-`paket\Ausgabe\iPhoneSpiegel-Setup-1.0.0.exe`. Die installiert App, AirPlay-Dienst und alle DLLs,
-legt die Firewall-Regel (nur private Netzwerke) an, Startmenü- und optional Desktop-Verknüpfung.
-Quellcode (GPL) liegt als ZIP bei. Inno Setup wird bei Bedarf per winget installiert.
+Einstellungen und Protokolle liegen in `%APPDATA%\iPhoneSpiegel`.
 
-## Aufbau
-- `crates/app` – Fenster, Oberfläche, Hauptschleife (Win32 + DirectComposition + Direct2D)
-- `bridge/` – AirPlay-Dienst in C (UxPlay-Protokollkern), schickt Bild/Ton per Pipe an die App
-- `crates/airplay` – startet den Dienst und liest seine Nachrichten
-- `crates/usb` – USB-Spiegelung (Phase 5)
-- `crates/decoder` – Hardware-Dekodierung (Media Foundation + D3D11-Videoprozessor)
-- `crates/audio` – Ton (WASAPI) + Lautstärke
+## Selbst bauen
+Voraussetzungen: Windows 10/11 (x64), [Rust](https://rustup.rs), [MSYS2](https://www.msys2.org) in `C:\msys64`
+und die [UxPlay-Quellen](https://github.com/FDH2/UxPlay) unter `C:\msys64\home\<Benutzer>\UxPlay`.
 
-Lizenz: GPL-3.0 (wegen UxPlay-Code ab Phase 4).
+```bat
+REM 1. AirPlay-Dienst (C, UxPlay-Protokollkern) mit MSYS2 UCRT64 bauen
+bridge\bauen.bat
+REM 2. App bauen und starten
+starten.bat
+REM 3. Optional: Installer bauen (Inno Setup wird bei Bedarf per winget installiert)
+paket\paket-bauen.bat
+```
+
+### Aufbau
+| Teil | Aufgabe |
+|---|---|
+| `bridge/` | `airplay-bridge.exe`: AirPlay-Empfang mit dem Protokollteil von UxPlay, schickt Bild, Ton und Ereignisse per Pipe an die App |
+| `crates/app` | Fenster, Oberfläche, iPhone-Modelle, Hauptschleife (Win32, DirectComposition, Direct2D) |
+| `crates/airplay` | startet den Dienst und liest seine Nachrichten |
+| `crates/decoder` | H.264-Dekodierung auf der Grafikkarte (Media Foundation, D3D11-Videoprozessor) |
+| `crates/audio` | Tonausgabe über WASAPI |
+| `paket/` | Installer (Inno Setup), sammelt alle benötigten DLLs |
+
+## Danke
+iPhoneSpiegel steht auf den Schultern dieser Projekte:
+- [**UxPlay**](https://github.com/FDH2/UxPlay) von F. Duncanh und Mitwirkenden – der AirPlay-Protokollkern
+  (GPL-3.0), ohne den es diese App nicht gäbe. UxPlay baut auf
+  [RPiPlay](https://github.com/FD-/RPiPlay) und [shairplay](https://github.com/juhovh/shairplay) auf.
+- [**FFmpeg**](https://ffmpeg.org) – Ton-Dekodierung (AAC-ELD, AAC, ALAC)
+- [**OpenSSL**](https://www.openssl.org) und [llhttp](https://github.com/nodejs/llhttp) – über UxPlay
+- [**windows-rs**](https://github.com/microsoft/windows-rs) – Rust-Zugriff auf die Windows-APIs
+- [**MSYS2**](https://www.msys2.org) – Werkzeuge zum Bauen des AirPlay-Dienstes
+- [**Inno Setup**](https://jrsoftware.org/isinfo.php) – Installer
+
+Entwickelt von [Emin](https://github.com/eeemyn) zusammen mit [Claude](https://claude.ai) von
+[Anthropic](https://www.anthropic.com) (Claude Code), das große Teile des Codes geschrieben hat.
+
+## Rechtliches
+Lizenz: [GPL-3.0-or-later](LICENSE), weil der AirPlay-Teil auf UxPlay (GPL-3.0) basiert.
+Der Installer enthält den vollständigen Quellcode als ZIP.
+
+AirPlay und iPhone sind Marken von Apple Inc. Dieses Projekt steht in keiner Verbindung zu Apple.

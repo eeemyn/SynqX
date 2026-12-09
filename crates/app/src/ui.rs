@@ -625,6 +625,7 @@ unsafe fn line(dc: &ID2D1DeviceContext, b: &ID2D1SolidColorBrush, x0: f32, y0: f
     dc.DrawLine(pt(x0, y0), pt(x1, y1), b, w, None);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn arc(dc: &ID2D1DeviceContext, b: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, w: f32) {
     let n = 14;
     let mut prev = (cx + r * a0.to_radians().cos(), cy + r * a0.to_radians().sin());

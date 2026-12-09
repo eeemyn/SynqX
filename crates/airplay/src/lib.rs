@@ -66,8 +66,13 @@ impl Bridge {
         P: Fn(Vec<i16>) + Send + 'static,
     {
         let mut cmd = Command::new(&opts.bridge);
+        // Name zusätzlich als UTF-8-Hex: Windows übergibt Befehlszeilen an C-Programme in der
+        // ANSI-Codepage, Umlaute würden sonst in der AirPlay-Liste falsch erscheinen.
+        let hex: String = opts.name.bytes().map(|b| format!("{b:02x}")).collect();
         cmd.arg("--name")
             .arg(&opts.name)
+            .arg("--name-hex")
+            .arg(hex)
             .arg("--data")
             .arg(&opts.data_dir)
             .arg("--size")

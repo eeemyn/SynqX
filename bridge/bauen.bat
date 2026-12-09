@@ -7,7 +7,7 @@ set CHERE_INVOKING=1
 C:\msys64\usr\bin\bash.exe -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-openssl >/dev/null && cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DUXPLAY_DIR=$HOME/UxPlay && ninja -C build -j 4"
 if errorlevel 1 (
   echo.
-  echo FEHLER beim Bauen. Bitte die letzten Zeilen an Claude schicken.
+  echo FEHLER beim Bauen. Bitte die Meldungen oben prüfen.
 ) else (
   echo.
   echo FERTIG: bridge\build\airplay-bridge.exe

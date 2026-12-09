@@ -1,4 +1,4 @@
-﻿iPhoneSpiegel 1.0.0
+﻿iPhoneSpiegel 1.1.0
 ===================
 
 Zeigt dein iPhone auf dem PC an (per AirPlay über WLAN).
@@ -13,7 +13,8 @@ Wenn das iPhone „iPhoneSpiegel“ nicht findet
   (In „öffentlichen“ Netzen ist der Empfang aus Sicherheitsgründen gesperrt.)
 
 Bedienung
-- Handy ziehen = Fenster verschieben, Ecke unten rechts = Größe ändern
+- Handy ziehen = Fenster verschieben, an Kante/Ecke ziehen oder Strg + Mausrad = Größe ändern
+- Einstellungen → Gehäusefarbe: Farbe deines iPhones wählen
 - Doppelklick oder F11 = Vollbild, Esc = zurück, Leertaste = Pause
 - Schieberegler-Symbol = Einstellungen, Tray-Symbol unten rechts = Anzeigen/Beenden
 
