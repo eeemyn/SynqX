@@ -2,6 +2,8 @@
 
 **Das iPhone-Display live auf dem Windows-PC – flüssig, mit Ton und im passenden iPhone-Rahmen.**
 
+*Deutsch · [English](#english)*
+
 iPhoneSpiegel ist ein kostenloser AirPlay-Empfänger für Windows 10/11. Am iPhone einfach
 *Bildschirmsynchronisierung* antippen, und das Bild erscheint in einem schwebenden Fenster, das
 genau wie dein iPhone aussieht. Nur anzeigen, keine Fernsteuerung – geschrieben in Rust, das
@@ -19,6 +21,8 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
   AirPlay über das Kabel statt übers WLAN. Die USB-Verbindung hat automatisch Vorrang.
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
 - Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
+- **Deutsch und Englisch:** Die Sprache kommt automatisch aus dem Setup bzw. der Windows-Sprache und lässt
+  sich in den Einstellungen umstellen.
 - Kein Standby während des Spiegelns; Hinweis, wenn das Netzwerk auf „Öffentlich“ steht.
 - **Android per USB oder WLAN** (neu, Test): Android-Handy einstecken oder einmal per QR-Code
   koppeln, es erscheint automatisch – mit Bild und ab Android 11 auch Ton. Nur Spiegeln, keine
@@ -57,7 +61,7 @@ solange „Kabelloses Debugging“ an ist.
 | Leertaste | Pause |
 | F11 oder Doppelklick aufs Handy | Vollbild, Esc beendet |
 | Mausrad über dem Lautsprecher-Symbol | Lautstärke, Klick = stumm |
-| Schieberegler-Symbol | Einstellungen (Name, Auflösung, Bildrate, Glättung, Drehrichtung, Gehäusefarbe, PIN) |
+| Schieberegler-Symbol | Einstellungen (Name, Auflösung, Bildrate, Glättung, Drehrichtung, Gehäusefarbe, PIN, Sprache) |
 | Tray-Symbol: Klick / Rechtsklick | Fenster anzeigen / Menü |
 
 Einstellungen und Protokolle liegen in `%APPDATA%\iPhoneSpiegel`.
@@ -116,3 +120,69 @@ Der Installer enthält den vollständigen Quellcode als ZIP.
 
 AirPlay und iPhone sind Marken von Apple Inc., Android ist eine Marke von Google LLC.
 Dieses Projekt steht in keiner Verbindung zu Apple oder Google.
+
+---
+
+<a id="english"></a>
+## English
+
+**Your iPhone screen live on your Windows PC – smooth, with sound, inside a matching iPhone frame.**
+
+iPhoneSpiegel ("iPhone mirror") is a free AirPlay receiver for Windows 10/11. Tap *Screen Mirroring*
+on your iPhone and the picture appears in a floating window that looks exactly like your iPhone.
+View only, no remote control. Written in Rust; the AirPlay protocol comes from
+[UxPlay](https://github.com/FDH2/UxPlay).
+
+### Features
+- **Low latency:** hardware decoding on the GPU (Media Foundation + D3D11), up to 120 fps, optional
+  smoothing against Wi-Fi jitter, H.264 or H.265 (sharper, needs Microsoft's HEVC Video Extensions).
+- **Sound** with volume control; the iPhone's volume buttons work too.
+- **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max, including the foldable iPhone Duo,
+  with the real notch / Dynamic Island size. Case color selectable in the menu.
+- **Rotates automatically** with your iPhone; photos and videos fill the window.
+- **iPhone via USB cable** (beta): turn on Personal Hotspot and plug in the cable – AirPlay then runs over
+  the cable instead of Wi-Fi, USB is preferred automatically.
+- **Android via USB or Wi-Fi** (beta): plug in the phone or pair once with a QR code. Picture and, from
+  Android 11, sound. Mirroring only.
+- **Secure:** PIN on first connection, paired iPhones are remembered, private networks only.
+- Full screen, pause, tray icon, freely resizable window, no standby while mirroring.
+- **German and English:** the language is taken from the installer / Windows language and can be changed
+  in the settings.
+
+### Install
+1. Download `iPhoneSpiegel-Setup-x.y.z.exe` from [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) and run it.
+2. Put iPhone and PC on the same home network. The network must be set to **Private** in Windows.
+3. iPhone: Control Center → **Screen Mirroring** → **iPhoneSpiegel** → enter the PIN shown in the app window.
+
+**iPhone via USB:** install **Apple Devices** (Microsoft Store) or iTunes for the USB driver, turn on
+Settings → **Personal Hotspot** → "Allow Others to Join", plug in the cable, set the new "iPhone" network
+to **Private** in Windows, then connect via Screen Mirroring as usual.
+
+**Android:** enable Developer options (Settings → About phone → tap **Build number** 7 times), turn on
+**USB debugging**, plug in the phone and confirm "Allow USB debugging". For wireless (Android 11+):
+app settings → **Pair Android wirelessly** → on the phone: Developer options → **Wireless debugging** →
+"Pair device with QR code" → scan the code in the app window.
+
+### Controls
+| Action | Result |
+|---|---|
+| Drag the phone | Move window |
+| Drag an edge or corner | Resize (keeps the shape) |
+| Ctrl + mouse wheel | Bigger / smaller |
+| Space | Pause |
+| F11 or double-click | Full screen, Esc to exit |
+| Mouse wheel over the speaker icon | Volume, click = mute |
+| Slider icon | Settings (name, resolution, frame rate, smoothing, rotation, case color, PIN, language) |
+| Tray icon: click / right-click | Show window / menu |
+
+Settings and logs are stored in `%APPDATA%\iPhoneSpiegel`. The app checks GitHub for new versions on
+start and installs them with one click (can be turned off in the settings).
+
+### Credits & legal
+Built on [UxPlay](https://github.com/FDH2/UxPlay), [scrcpy](https://github.com/Genymobile/scrcpy),
+Android platform-tools, FFmpeg, OpenSSL, llhttp, windows-rs, MSYS2 and Inno Setup (see the German
+"Danke" section above). Developed by [Emin](https://github.com/eeemyn) together with
+[Claude](https://claude.ai) by [Anthropic](https://www.anthropic.com).
+
+License: [GPL-3.0-or-later](LICENSE). AirPlay and iPhone are trademarks of Apple Inc., Android is a
+trademark of Google LLC. This project is not affiliated with Apple or Google.

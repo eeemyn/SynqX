@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use airplay::lang::tr;
+
 pub use airplay::Event;
 
 /// Muss genau zur mitgelieferten Datei `scrcpy-server` passen
@@ -234,7 +236,7 @@ fn wireless(adb_path: &Path, shared: &Shared, devices: &[(String, String)], trie
     if let Pairing::Waiting { qr, until } = &pairing {
         if Instant::now() > *until {
             if let Ok(mut p) = shared.pairing.lock() {
-                *p = Pairing::Failed("Zeit abgelaufen. Bitte nochmal koppeln.".into());
+                *p = Pairing::Failed(tr("Zeit abgelaufen. Bitte nochmal koppeln.", "Timed out. Please pair again.").into());
             }
             emit(Event::Notice(None));
         } else {
@@ -249,9 +251,9 @@ fn wireless(adb_path: &Path, shared: &Shared, devices: &[(String, String)], trie
                 };
                 log(&format!("Android: {}", text.trim()));
                 let new = if res.is_ok() && text.to_lowercase().contains("success") {
-                    Pairing::Done("Gekoppelt! Das Handy verbindet sich gleich.".into())
+                    Pairing::Done(tr("Gekoppelt! Das Handy verbindet sich gleich.", "Paired! The phone will connect in a moment.").into())
                 } else {
-                    Pairing::Failed("Koppeln fehlgeschlagen. Bitte nochmal versuchen.".into())
+                    Pairing::Failed(tr("Koppeln fehlgeschlagen. Bitte nochmal versuchen.", "Pairing failed. Please try again.").into())
                 };
                 if let Ok(mut p) = shared.pairing.lock() {
                     *p = new;
@@ -327,7 +329,7 @@ fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicB
         }
         fails.retain(|(s, _, _)| devices.iter().any(|(d, _)| d == s));
         let now_notice = if devices.iter().any(|(_, st)| st == "unauthorized") {
-            Some("Android-Handy gefunden: Auf dem Handy „USB-Debugging zulassen“ bestätigen".to_string())
+            Some(tr("Android-Handy gefunden: Auf dem Handy „USB-Debugging zulassen“ bestätigen", "Android phone found: confirm “Allow USB debugging” on the phone").to_string())
         } else {
             None
         };
@@ -354,7 +356,7 @@ fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicB
                     fails.retain(|(s, _, _)| *s != serial);
                     fails.push((serial.clone(), n, Instant::now() + Duration::from_secs(3 * n as u64)));
                     if n >= 3 {
-                        emit(Event::Notice(Some("Android: Spiegeln klappt nicht. Handy entsperren und neu einstecken".into())));
+                        emit(Event::Notice(Some(tr("Android: Spiegeln klappt nicht. Handy entsperren und neu einstecken", "Android: mirroring failed. Unlock the phone and plug it in again").into())));
                         notice = Some(String::new());
                     }
                 }

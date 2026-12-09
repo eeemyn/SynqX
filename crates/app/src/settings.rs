@@ -12,6 +12,7 @@
 //!   protokoll=normal          „ausführlich“ schreibt alles vom AirPlay-Dienst mit (Fehlersuche)
 //!   fenster=x,y,breite        zuletzt benutzte Fensterposition (wird automatisch gespeichert)
 //!   videoformat=h264          h265 = schärferes Bild (braucht die HEVC-Videoerweiterung von Microsoft)
+//!   sprache=auto             auto (Windows-Sprache bzw. Sprache aus dem Setup), de oder en
 //!   updates=an               beim Start nach neuen Versionen suchen (GitHub), an/aus
 //!   modell=iPhone18,1         zuletzt verbundenes iPhone (Rahmen passt schon beim Start)
 //!   farbe_iphone18,1=Silber   gewählte Gehäusefarbe je Modell (im Menü wählbar)
@@ -47,6 +48,8 @@ pub struct Settings {
     pub updates: bool,
     /// dem iPhone H.265 anbieten
     pub h265: bool,
+    /// Sprache: 0 = automatisch, 1 = Deutsch, 2 = Englisch
+    pub lang: u8,
 }
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
@@ -88,7 +91,7 @@ impl Settings {
             text.push_str("drehrichtung=rechts\n");
             let _ = fs::write(&file, &text);
         }
-        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false };
+        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0 };
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -122,6 +125,13 @@ impl Settings {
                 "lautstaerke" => s.volume = v.parse::<f32>().map(|x| x / 100.0).unwrap_or(0.8).clamp(0.0, 1.0),
                 "protokoll" => s.debug_log = v.to_lowercase().starts_with("ausf"),
                 "videoformat" => s.h265 = v.to_lowercase().replace('.', "").contains("265") || v.eq_ignore_ascii_case("hevc"),
+                "sprache" | "language" => {
+                    s.lang = match v.to_lowercase().as_str() {
+                        "de" | "deutsch" | "german" => 1,
+                        "en" | "englisch" | "english" => 2,
+                        _ => 0,
+                    }
+                }
                 "updates" => s.updates = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
                 "modell" if v.starts_with("iPhone") => s.last_model = Some(v.to_string()),
                 k if k.starts_with("farbe_") && !v.is_empty() => s.colors.push((k["farbe_".len()..].to_string(), v.to_string())),
@@ -164,6 +174,11 @@ impl Settings {
         if self.h265 {
             text += "videoformat=h265\n";
         }
+        text += match self.lang {
+            1 => "sprache=de\n",
+            2 => "sprache=en\n",
+            _ => "sprache=auto\n",
+        };
         if let Some(m) = &self.last_model {
             text += &format!("modell={m}\n");
         }
@@ -174,7 +189,7 @@ impl Settings {
     }
 
     /// Ausgewählte Optionen für das Menü (Reihenfolge wie `ui::MENU_ROWS`)
-    pub fn menu_choices(&self) -> [u8; 8] {
+    pub fn menu_choices(&self) -> [u8; 9] {
         let res = match self.size {
             AUTO_SIZE => 0,
             (1920, 1080) => 1,
@@ -191,6 +206,7 @@ impl Settings {
             if self.pin { 0 } else { 1 },
             if self.updates { 0 } else { 1 },
             self.h265 as u8,
+            self.lang.min(2),
         ]
     }
 

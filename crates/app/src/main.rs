@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use airplay::lang::{english, tr};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -553,11 +554,35 @@ struct Video {
     height: u32,
 }
 
+/// Sprache festlegen: Einstellung, sonst die Sprache aus dem Setup (sprache.txt neben der exe),
+/// sonst die Windows-Sprache. Deutsch für deutschsprachiges Windows, sonst Englisch.
+fn apply_language(settings: &Settings) {
+    let en = match settings.lang {
+        1 => false,
+        2 => true,
+        _ => {
+            let from_setup = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("sprache.txt")))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| t.trim().to_lowercase());
+            match from_setup.as_deref() {
+                Some("de") => false,
+                Some("en") => true,
+                // LANG_GERMAN = 0x07 (Deutschland, Österreich, Schweiz, …)
+                _ => (unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff) != 0x07,
+            }
+        }
+    };
+    airplay::lang::set_english(en);
+}
+
 impl App {
     unsafe fn new(hwnd: HWND) -> Result<Self> {
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let gfx = Gfx::new(hwnd, 400, 800)?;
         let settings = Settings::load();
+        apply_language(&settings);
         settings.log("Start");
         {
             // Bildwiederholrate des Hauptmonitors (wichtig für gleichmäßiges Scrollen)
@@ -1096,10 +1121,12 @@ impl App {
     /// Text des Update-Knopfs, falls einer gezeigt wird
     fn update_text(&self) -> Option<String> {
         match &*self.update.lock().ok()? {
+            update::State::Available(v, _) if english() => Some(format!("Install update {v}")),
             update::State::Available(v, _) => Some(format!("Update auf {v} installieren")),
+            update::State::Downloading(v) if english() => Some(format!("Downloading update {v} …")),
             update::State::Downloading(v) => Some(format!("Update {v} wird geladen …")),
-            update::State::Installing => Some("Update wird installiert …".into()),
-            update::State::Failed(_) => Some("Update fehlgeschlagen – nochmal versuchen".into()),
+            update::State::Installing => Some(tr("Update wird installiert …", "Installing update …").into()),
+            update::State::Failed(_) => Some(tr("Update fehlgeschlagen – nochmal versuchen", "Update failed – try again").into()),
             update::State::None => None,
         }
     }
@@ -1184,6 +1211,10 @@ impl App {
                     m.editing = true;
                 }
             }
+            Toggle(row) => {
+                let cur = self.menu.as_ref().map(|m| m.chosen[row as usize]).unwrap_or(0);
+                return self.menu_press(Choice(row, if cur == 0 { 1 } else { 0 }));
+            }
             Choice(row, opt) => {
                 self.finish_name_edit(true);
                 let mut restart = true;
@@ -1213,6 +1244,11 @@ impl App {
                     }
                     (5, o) => self.settings.pin = o == 0,
                     (7, o) => self.settings.h265 = o == 1,
+                    (8, o) => {
+                        restart = false;
+                        self.settings.lang = o;
+                        apply_language(&self.settings);
+                    }
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
@@ -1225,7 +1261,7 @@ impl App {
                 self.apply_settings(restart);
                 if (row, opt) == (7, 1) && !decoder::hevc_available() {
                     if let Some(m) = self.menu.as_mut() {
-                        m.note = "H.265 braucht die HEVC-Videoerweiterung aus dem Microsoft Store".into();
+                        m.note = tr("H.265 braucht die HEVC-Videoerweiterung aus dem Microsoft Store", "H.265 needs the HEVC Video Extensions from the Microsoft Store").into();
                     }
                 }
             }
@@ -1251,7 +1287,7 @@ impl App {
                     }
                     None => {
                         if let Some(m) = self.menu.as_mut() {
-                            m.note = "Android-Werkzeuge fehlen (adb). Bitte neu installieren".into();
+                            m.note = tr("Android-Werkzeuge fehlen (adb). Bitte neu installieren", "Android tools missing (adb). Please reinstall").into();
                         }
                     }
                 }
@@ -1260,7 +1296,7 @@ impl App {
                 let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
                 self.settings.log("gekoppelte iPhones vergessen");
                 if let Some(m) = self.menu.as_mut() {
-                    m.note = "Erledigt: beim nächsten Verbinden wieder PIN".into();
+                    m.note = tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection").into();
                 }
             }
             OpenFile => {
@@ -1288,9 +1324,9 @@ impl App {
     fn apply_settings(&mut self, restart_bridge: bool) {
         self.settings.save();
         let note = if restart_bridge && self.connected {
-            "Gespeichert. Bitte am iPhone neu verbinden."
+            tr("Gespeichert. Bitte am iPhone neu verbinden.", "Saved. Please reconnect on the iPhone.")
         } else {
-            "Gespeichert"
+            tr("Gespeichert", "Saved")
         };
         if let Some(m) = self.menu.as_mut() {
             m.chosen = self.settings.menu_choices();
@@ -1366,32 +1402,51 @@ impl App {
         }
         let name = &self.settings.name;
         let message = if let Some(p) = &self.problem {
-            ("Problem".to_string(), p.clone())
+            (tr("Problem", "Problem").to_string(), p.clone())
         } else if self.connected {
             let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+            let en = english();
             if audio_now {
-                (format!("Ton von {who}"), "Es wird nur Ton übertragen".to_string())
+                if en {
+                    (format!("Audio from {who}"), "Only audio is being streamed".to_string())
+                } else {
+                    (format!("Ton von {who}"), "Es wird nur Ton übertragen".to_string())
+                }
             } else if self.audio_session {
-                (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".to_string())
+                if en {
+                    (format!("Connected to {who}"), "Audio paused. Waiting for picture or sound …".to_string())
+                } else {
+                    (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".to_string())
+                }
+            } else if en {
+                (format!("Connecting to {who} …"), "Almost there".to_string())
             } else {
                 (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
             }
         } else if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
             (title.clone(), t.clone())
         } else if let Some(n) = &self.notice {
-            ("Android-Handy".to_string(), n.clone())
+            (tr("Android-Handy", "Android phone").to_string(), n.clone())
         } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
-            (
-                "Netzwerk steht auf „Öffentlich“".to_string(),
-                format!("In „{net}“ findet das iPhone den PC evtl. nicht.\nWindows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk"),
-            )
+            if english() {
+                (
+                    "Network is set to “Public”".to_string(),
+                    format!("On “{net}” the iPhone may not find the PC.\nWindows Settings → Network & internet → Properties → Private network"),
+                )
+            } else {
+                (
+                    "Netzwerk steht auf „Öffentlich“".to_string(),
+                    format!("In „{net}“ findet das iPhone den PC evtl. nicht.\nWindows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk"),
+                )
+            }
         } else if self.bridge.is_some() {
-            (
-                "Warte auf iPhone …".to_string(),
-                format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}"),
-            )
+            if english() {
+                ("Waiting for iPhone …".to_string(), format!("Control Center → Screen Mirroring → {name}"))
+            } else {
+                ("Warte auf iPhone …".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}"))
+            }
         } else {
-            ("Starte …".to_string(), String::new())
+            (tr("Starte …", "Starting …").to_string(), String::new())
         };
         let state = ui::DrawState {
             pair_qr: self.pair_qr.as_ref(),
@@ -1477,7 +1532,11 @@ impl App {
             .unwrap_or_default();
         let Some(path) = airplay::find_bridge(&exe_dir) else {
             self.problem = Some(
-                "AirPlay-Dienst (airplay-bridge.exe) nicht gefunden.\nBitte bridge\\bauen.bat ausführen.".into(),
+                tr(
+                    "AirPlay-Dienst (airplay-bridge.exe) nicht gefunden.\nBitte neu installieren.",
+                    "AirPlay service (airplay-bridge.exe) not found.\nPlease reinstall.",
+                )
+                .into(),
             );
             self.settings.log("airplay-bridge.exe nicht gefunden");
             return;
@@ -1537,7 +1596,7 @@ impl App {
                 self.settings.log("AirPlay-Dienst gestartet");
             }
             Err(e) => {
-                self.problem = Some(format!("AirPlay-Dienst startet nicht: {e}"));
+                self.problem = Some(format!("{} {e}", tr("AirPlay-Dienst startet nicht:", "AirPlay service does not start:")));
                 self.settings.log(&format!("Start fehlgeschlagen: {e}"));
             }
         }
@@ -1700,8 +1759,8 @@ impl App {
                         self.bridge = None;
                         self.on_disconnected();
                         self.pair_note = Some((
-                            "H.265 geht hier nicht".into(),
-                            "Es wird H.264 benutzt. Bitte am iPhone neu verbinden.".into(),
+                            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
+                            tr("Es wird H.264 benutzt. Bitte am iPhone neu verbinden.", "Using H.264 instead. Please reconnect on the iPhone.").into(),
                             Instant::now(),
                         ));
                     } else {
@@ -1778,7 +1837,7 @@ impl App {
                         match a.pairing() {
                             android::Pairing::Done(t) | android::Pairing::Failed(t) => {
                                 self.settings.log(&format!("Android: {t}"));
-                                self.pair_note = Some(("Android kabellos".into(), t, Instant::now()));
+                                self.pair_note = Some((tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
                                 self.pair_qr = None;
                                 a.cancel_pairing();
                             }
@@ -1861,7 +1920,7 @@ impl App {
                     if self.running {
                         self.bridge = None;
                         self.on_disconnected();
-                        self.problem = Some("AirPlay-Dienst neu starten …".into());
+                        self.problem = Some(tr("AirPlay-Dienst neu starten …", "Restarting AirPlay service …").into());
                         self.restart_at = Some(Instant::now() + Duration::from_secs(2));
                     }
                 }
@@ -2309,10 +2368,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     WM_LBUTTONUP => push(Input::TrayShow),
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
                         if let Ok(menu) = CreatePopupMenu() {
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SHOW, w!("Anzeigen"));
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SETTINGS, w!("Einstellungen"));
+                            let item = |de: &'static str, en: &'static str| HSTRING::from(tr(de, en));
+                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SHOW, &item("Anzeigen", "Show"));
+                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SETTINGS, &item("Einstellungen", "Settings"));
                             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT, w!("Beenden"));
+                            let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT, &item("Beenden", "Quit"));
                             let mut p = POINT::default();
                             let _ = GetCursorPos(&mut p);
                             let _ = SetForegroundWindow(hwnd);

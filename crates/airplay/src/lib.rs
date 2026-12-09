@@ -187,3 +187,27 @@ pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
     }
     candidates.into_iter().find(|p| p.exists())
 }
+
+/// Sprache der Oberfläche (Deutsch oder Englisch), für alle Teile der App
+pub mod lang {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static EN: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_english(on: bool) {
+        EN.store(on, Ordering::Relaxed);
+    }
+
+    pub fn english() -> bool {
+        EN.load(Ordering::Relaxed)
+    }
+
+    /// Text in der eingestellten Sprache
+    pub fn tr(de: &'static str, en: &'static str) -> &'static str {
+        if english() {
+            en
+        } else {
+            de
+        }
+    }
+}

@@ -8,13 +8,16 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::Matrix3x2;
 
+use airplay::lang::{english, tr};
+
 use crate::modelle::{Anzeige, Farbe, Geo, Modell};
 
 const MARGIN: f32 = 28.0; // Platz für den Schatten (DIP)
 const GAP: f32 = 12.0; // Abstand Handy <-> Leiste
 const BAR_W: f32 = 44.0; // Breite der Seitenleiste
 const SLOT: f32 = 40.0; // Höhe eines Knopfs
-const BAR_PAD: f32 = 8.0;
+const BAR_PAD: f32 = 12.0;
+const TL_SLOT: f32 = 22.0; // Höhe eines Ampel-Knopfs (Schließen, Minimieren, Vollbild)
 
 /// Bauform des iPhones (aus der Modellkennung, z. B. "iPhone18,1").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +109,8 @@ pub enum Button {
 }
 
 const BUTTONS: [Button; 9] = [
-    Button::Minimize,
     Button::Close,
+    Button::Minimize,
     Button::Fullscreen,
     Button::Pause,
     Button::Rotate,
@@ -197,7 +200,7 @@ impl Layout {
             let right = w - m - (GAP + BAR_W) * scale;
             ((m + right) / 2.0, h / 2.0)
         };
-        let bar_h = BUTTONS.len() as f32 * SLOT * scale + 2.0 * BAR_PAD * scale + 2.0 * 6.0 * scale;
+        let bar_h = (2.0 * BAR_PAD + 3.0 * TL_SLOT + 6.0 * SLOT + 8.0 + 6.0) * scale;
         let bar_x = if fullscreen { w - (BAR_W + 16.0) * scale } else { w - m - BAR_W * scale };
         let bar = if collapsed {
             let hh = 64.0 * scale;
@@ -256,11 +259,15 @@ impl Layout {
             return (b == Button::Collapse).then_some(self.bar);
         }
         let s = self.scale;
-        let i = BUTTONS.iter().position(|x| *x == b)? as f32;
-        // Gruppen: [Min, Schließen] | [Vollbild .. Trennen] | [Einklappen]
-        let gap = if i >= 2.0 { 6.0 * s } else { 0.0 } + if i >= 8.0 { 6.0 * s } else { 0.0 };
-        let top = self.bar.top + BAR_PAD * s + i * SLOT * s + gap;
-        Some(rect(self.bar.left, top, self.bar.right, top + SLOT * s))
+        let i = BUTTONS.iter().position(|x| *x == b)?;
+        // Gruppen: [Ampel: Schließen, Minimieren, Vollbild] | [Pause .. Trennen] | [Einklappen]
+        let (off, h) = if i < 3 {
+            (i as f32 * TL_SLOT, TL_SLOT)
+        } else {
+            (3.0 * TL_SLOT + 8.0 + (i - 3) as f32 * SLOT + if i >= 8 { 6.0 } else { 0.0 }, SLOT)
+        };
+        let top = self.bar.top + (BAR_PAD + off) * s;
+        Some(rect(self.bar.left, top, self.bar.right, top + h * s))
     }
 
     pub fn button_at(&self, x: f32, y: f32) -> Option<Button> {
@@ -406,6 +413,59 @@ fn rrect(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
 }
 
 thread_local! {
+    static FAMILY: RefCell<Option<(HSTRING, HSTRING)>> = const { RefCell::new(None) };
+    static ROUND: RefCell<Option<(usize, ID2D1StrokeStyle)>> = const { RefCell::new(None) };
+}
+
+/// Schriftfamilie im Apple-Stil: SF Pro, falls auf dem PC installiert (wird nicht mitgeliefert),
+/// sonst Segoe UI Variable (Windows 11) bzw. Segoe UI. `display` = große Überschriften.
+unsafe fn family(dw: &IDWriteFactory, display: bool) -> HSTRING {
+    if let Some((t, d)) = FAMILY.with(|f| f.borrow().clone()) {
+        return if display { d } else { t };
+    }
+    let mut coll: Option<IDWriteFontCollection> = None;
+    let _ = dw.GetSystemFontCollection(&mut coll, false);
+    let has = |name: &str| -> bool {
+        let Some(c) = coll.as_ref() else { return false };
+        let mut idx = 0u32;
+        let mut ok = BOOL(0);
+        c.FindFamilyName(&HSTRING::from(name), &mut idx, &mut ok).is_ok() && ok.as_bool()
+    };
+    let pick = |list: &[&str]| HSTRING::from(*list.iter().find(|n| has(n)).unwrap_or(&"Segoe UI"));
+    let t = pick(&["SF Pro Text", "SF Pro", "Segoe UI Variable Text"]);
+    let d = pick(&["SF Pro Display", "SF Pro", "Segoe UI Variable Display"]);
+    FAMILY.with(|f| *f.borrow_mut() = Some((t.clone(), d.clone())));
+    if display {
+        d
+    } else {
+        t
+    }
+}
+
+/// Linien mit runden Enden (wie SF Symbols)
+unsafe fn round_stroke(dc: &ID2D1DeviceContext) -> Option<ID2D1StrokeStyle> {
+    let f = dc.GetFactory().ok()?;
+    let key = f.as_raw() as usize;
+    if let Some((k, st)) = ROUND.with(|r| r.borrow().clone()) {
+        if k == key {
+            return Some(st);
+        }
+    }
+    let props = D2D1_STROKE_STYLE_PROPERTIES {
+        startCap: D2D1_CAP_STYLE_ROUND,
+        endCap: D2D1_CAP_STYLE_ROUND,
+        dashCap: D2D1_CAP_STYLE_ROUND,
+        lineJoin: D2D1_LINE_JOIN_ROUND,
+        miterLimit: 10.0,
+        dashStyle: D2D1_DASH_STYLE_SOLID,
+        dashOffset: 0.0,
+    };
+    let st = f.CreateStrokeStyle(&props, None).ok()?;
+    ROUND.with(|r| *r.borrow_mut() = Some((key, st.clone())));
+    Some(st)
+}
+
+thread_local! {
     static FONTS: RefCell<Option<(i32, IDWriteTextFormat, IDWriteTextFormat)>> = const { RefCell::new(None) };
 }
 
@@ -418,7 +478,7 @@ unsafe fn fonts(dw: &IDWriteFactory, base: f32) -> Result<(IDWriteTextFormat, ID
     }
     let mk = |size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
         let f = dw.CreateTextFormat(
-            w!("Segoe UI Variable Display"),
+            &family(dw, true),
             None,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
@@ -589,7 +649,7 @@ pub unsafe fn draw(
         let w2 = cw * 0.42;
         if let Some(pin) = &st.pin {
             brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
-            let t: Vec<u16> = "Diese PIN am iPhone eingeben".encode_utf16().collect();
+            let t: Vec<u16> = tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone").encode_utf16().collect();
             let r = rect(l.cx - w2, l.cy - ch * 0.14, l.cx + w2, l.cy - ch * 0.06);
             dc.DrawText(&t, &body, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             let (big, _) = fonts(dw, base * 2.6)?;
@@ -643,13 +703,13 @@ pub unsafe fn draw(
         let title = menu_font(dw, (cw * 0.06).max(10.0 * s), true, true)?;
         let body = menu_font(dw, (cw * 0.04).max(8.0 * s), false, true)?;
         brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-        text(dc, &title, "Android kabellos koppeln", rect(l.cx - w2, qy - q - cw * 0.13, l.cx + w2, qy - q - cw * 0.02), &brush);
+        text(dc, &title, tr("Android kabellos koppeln", "Pair Android wirelessly"), rect(l.cx - w2, qy - q - cw * 0.13, l.cx + w2, qy - q - cw * 0.02), &brush);
         brush.SetColor(&color(1.0, 1.0, 1.0, 0.75));
         let ty = qy + side + q + cw * 0.03;
         text(
             dc,
             &body,
-            "Am Handy: Entwickleroptionen → Kabelloses Debugging → „Gerät über QR-Code koppeln“ und scannen.\nHandy und PC im selben WLAN · Esc = abbrechen",
+            tr("Am Handy: Entwickleroptionen → Kabelloses Debugging → „Gerät über QR-Code koppeln“ und scannen.\nHandy und PC im selben WLAN · Esc = abbrechen", "On the phone: Developer options → Wireless debugging → “Pair device with QR code” and scan.\nPhone and PC on the same Wi-Fi · Esc = cancel"),
             rect(l.cx - w2, ty, l.cx + w2, ty + cw * 0.3),
             &brush,
         );
@@ -711,7 +771,10 @@ pub unsafe fn draw(
 }
 
 unsafe fn line(dc: &ID2D1DeviceContext, b: &ID2D1SolidColorBrush, x0: f32, y0: f32, x1: f32, y1: f32, w: f32) {
-    dc.DrawLine(pt(x0, y0), pt(x1, y1), b, w, None);
+    match round_stroke(dc) {
+        Some(st) => dc.DrawLine(pt(x0, y0), pt(x1, y1), b, w, &st),
+        None => dc.DrawLine(pt(x0, y0), pt(x1, y1), b, w, None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -736,8 +799,8 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
 
     if l.collapsed {
         let a = a.max(0.35);
-        brush.SetColor(&color(0.08, 0.08, 0.1, 0.45 * a));
-        dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, 6.0 * s), brush);
+        brush.SetColor(&color(0.12, 0.12, 0.14, 0.5 * a));
+        dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, (b.right - b.left) / 2.0), brush);
         brush.SetColor(&color(1.0, 1.0, 1.0, 0.7 * a));
         let cx = (b.left + b.right) / 2.0;
         let cy = (b.top + b.bottom) / 2.0;
@@ -746,61 +809,103 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
         return Ok(());
     }
 
-    // Glas: halbtransparent dunkel, feine helle Kante
-    brush.SetColor(&color(0.09, 0.09, 0.11, 0.38 * a));
-    dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, 14.0 * s), brush);
-    brush.SetColor(&color(1.0, 1.0, 1.0, 0.16 * a));
-    dc.DrawRoundedRectangle(&rrect(b.left + 0.5, b.top + 0.5, b.right - 0.5, b.bottom - 0.5, 14.0 * s), brush, 1.0, None);
+    // Liquid-Glass-Kapsel: dunkles Milchglas, feine helle Kante, oben ein Lichtsaum
+    let rad = (b.right - b.left) / 2.0;
+    brush.SetColor(&color(0.12, 0.12, 0.14, 0.5 * a));
+    dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, rad), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.18 * a));
+    dc.DrawRoundedRectangle(&rrect(b.left + 0.5, b.top + 0.5, b.right - 0.5, b.bottom - 0.5, rad), brush, 1.0, None);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.06 * a));
+    dc.DrawRoundedRectangle(&rrect(b.left + 1.5, b.top + 1.5, b.right - 1.5, b.bottom - 1.5, rad - 1.0), brush, 1.0, None);
 
     // Trennlinien
-    if let (Some(r1), Some(r2)) = (l.button_rect(Button::Close), l.button_rect(Button::Collapse)) {
+    if let (Some(r1), Some(r2)) = (l.button_rect(Button::Fullscreen), l.button_rect(Button::Collapse)) {
         brush.SetColor(&color(1.0, 1.0, 1.0, 0.12 * a));
-        let y = r1.bottom + 3.0 * s;
-        line(dc, brush, b.left + 12.0 * s, y, b.right - 12.0 * s, y, 1.0);
+        let y = r1.bottom + 4.0 * s;
+        line(dc, brush, b.left + 13.0 * s, y, b.right - 13.0 * s, y, 1.0);
         let y = r2.top - 3.0 * s;
-        line(dc, brush, b.left + 12.0 * s, y, b.right - 12.0 * s, y, 1.0);
+        line(dc, brush, b.left + 13.0 * s, y, b.right - 13.0 * s, y, 1.0);
+    }
+
+    // Ampel wie bei macOS: rot = schließen, gelb = minimieren, grün = Vollbild.
+    // Zeichen erscheinen, sobald die Maus über einem der drei steht.
+    let tl_hover = matches!(st.hovered, Some(Button::Close | Button::Minimize | Button::Fullscreen));
+    for (btn, rgb) in [(Button::Close, 0xff5f57), (Button::Minimize, 0xfebc2e), (Button::Fullscreen, 0x28c840)] {
+        let Some(r) = l.button_rect(btn) else { continue };
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let d = 6.5 * s;
+        brush.SetColor(&hex(rgb, a));
+        dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: d, radiusY: d }, brush);
+        brush.SetColor(&color(0.0, 0.0, 0.0, 0.18 * a));
+        dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: d - 0.5, radiusY: d - 0.5 }, brush, 1.0, None);
+        if tl_hover {
+            brush.SetColor(&color(0.0, 0.0, 0.0, 0.6 * a));
+            let k = 2.7 * s;
+            let gw = 1.3 * s;
+            match btn {
+                Button::Close => {
+                    line(dc, brush, cx - k, cy - k, cx + k, cy + k, gw);
+                    line(dc, brush, cx + k, cy - k, cx - k, cy + k, gw);
+                }
+                Button::Minimize => line(dc, brush, cx - k * 1.2, cy, cx + k * 1.2, cy, gw),
+                _ => {
+                    // zwei Dreiecke nach außen (Vollbild) bzw. innen (beenden)
+                    let k = 3.0 * s;
+                    let inward = st.fullscreen_on;
+                    for sgn in [-1.0f32, 1.0] {
+                        // Spitze des Dreiecks: außen oben rechts / unten links, beim Beenden zur Mitte hin
+                        let tip = if inward { 0.6 * s } else { k };
+                        let (ax, ay) = (cx + sgn * tip, cy - sgn * tip);
+                        let leg = if inward { -3.2 * s } else { 3.2 * s };
+                        let (bx, by) = (ax - sgn * leg, ay);
+                        let (ex, ey) = (ax, ay + sgn * leg);
+                        line(dc, brush, ax, ay, bx, by, gw);
+                        line(dc, brush, ax, ay, ex, ey, gw);
+                        line(dc, brush, bx, by, ex, ey, gw);
+                    }
+                }
+            }
+        }
     }
 
     let w = 1.5 * s;
     for btn in BUTTONS {
+        if matches!(btn, Button::Close | Button::Minimize | Button::Fullscreen) {
+            continue;
+        }
         let Some(r) = l.button_rect(btn) else { continue };
         let cx = (r.left + r.right) / 2.0;
         let cy = (r.top + r.bottom) / 2.0;
         let u = 7.5 * s;
         let hov = st.hovered == Some(btn);
         if hov {
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.12 * a));
-            dc.FillRoundedRectangle(&rrect(cx - 15.0 * s, cy - 15.0 * s, cx + 15.0 * s, cy + 15.0 * s, 9.0 * s), brush);
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.14 * a));
+            let hr = 15.0 * s;
+            dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: hr, radiusY: hr }, brush);
         }
         let off = btn == Button::Rotate && !st.can_rotate;
         let ia = if off { 0.3 } else if hov { 1.0 } else { 0.82 } * a;
         brush.SetColor(&color(1.0, 1.0, 1.0, ia));
         match btn {
-            Button::Minimize => line(dc, brush, cx - u * 0.8, cy, cx + u * 0.8, cy, w),
-            Button::Close => {
-                let k = u * 0.7;
-                line(dc, brush, cx - k, cy - k, cx + k, cy + k, w);
-                line(dc, brush, cx + k, cy - k, cx - k, cy + k, w);
-            }
-            Button::Fullscreen => {
-                let k = u * 0.85;
-                let c = u * 0.45;
-                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    let (x, y) = (cx + sx * k, cy + sy * k);
-                    line(dc, brush, x, y, x - sx * c, y, w);
-                    line(dc, brush, x, y, x, y - sy * c, w);
-                }
-            }
+            Button::Minimize | Button::Close | Button::Fullscreen => {}
             Button::Pause => {
                 if st.paused {
-                    // Play-Dreieck
+                    // Play-Dreieck (gefüllt wie play.fill)
                     let k = u * 0.75;
-                    line(dc, brush, cx - k * 0.6, cy - k, cx - k * 0.6, cy + k, w);
-                    line(dc, brush, cx - k * 0.6, cy - k, cx + k, cy, w);
-                    line(dc, brush, cx - k * 0.6, cy + k, cx + k, cy, w);
+                    let geo = dc.GetFactory()?.CreatePathGeometry()?;
+                    let sink = geo.Open()?;
+                    sink.BeginFigure(pt(cx - k * 0.55, cy - k), D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLine(pt(cx + k, cy));
+                    sink.AddLine(pt(cx - k * 0.55, cy + k));
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink.Close()?;
+                    dc.FillGeometry(&geo, brush, None);
                 } else {
-                    line(dc, brush, cx - u * 0.35, cy - u * 0.75, cx - u * 0.35, cy + u * 0.75, w);
-                    line(dc, brush, cx + u * 0.35, cy - u * 0.75, cx + u * 0.35, cy + u * 0.75, w);
+                    // pause.fill: zwei abgerundete Balken
+                    let bw = u * 0.32;
+                    for x in [cx - u * 0.38, cx + u * 0.38] {
+                        dc.FillRoundedRectangle(&rrect(x - bw / 2.0, cy - u * 0.75, x + bw / 2.0, cy + u * 0.75, bw * 0.35), brush);
+                    }
                 }
             }
             Button::Volume => {
@@ -879,13 +984,15 @@ pub enum MenuHit {
     Choice(u8, u8),
     /// Gehäusefarbe (Index in der Farbliste des Modells)
     Color(u8),
+    /// Schalter (Zeile aus MENU_ROWS mit zwei Optionen)
+    Toggle(u8),
     Forget,
     PairAndroid,
     OpenFile,
 }
 
-/// Zeilen mit Auswahlknöpfen
-pub const MENU_ROWS: [(&str, &[&str]); 8] = [
+/// Zeilen mit Auswahlknöpfen (Deutsch / Englisch)
+const MENU_ROWS_DE: [(&str, &[&str]); 9] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
     ("Bildrate (max.)", &["60", "120"]),
     ("Glättung gegen WLAN-Ruckler", &["Aus", "Auto", "Stark"]),
@@ -894,52 +1001,130 @@ pub const MENU_ROWS: [(&str, &[&str]); 8] = [
     ("PIN beim ersten Verbinden", &["An", "Aus"]),
     ("Nach Updates suchen", &["Automatisch", "Aus"]),
     ("Videoformat", &["H.264", "H.265 (schärfer)"]),
+    ("Sprache", &["Automatisch", "Deutsch", "English"]),
 ];
+const MENU_ROWS_EN: [(&str, &[&str]); 9] = [
+    ("Resolution", &["Auto", "1080p", "1440p"]),
+    ("Frame rate (max.)", &["60", "120"]),
+    ("Smoothing for Wi-Fi stutter", &["Off", "Auto", "Strong"]),
+    ("Rotation direction", &["Left", "Right"]),
+    ("Photos & videos", &["Keep upright", "Rotate to fit"]),
+    ("PIN on first connection", &["On", "Off"]),
+    ("Check for updates", &["Automatic", "Off"]),
+    ("Video format", &["H.264", "H.265 (sharper)"]),
+    ("Language", &["Automatic", "Deutsch", "English"]),
+];
+
+pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); 9] {
+    if english() {
+        &MENU_ROWS_EN
+    } else {
+        &MENU_ROWS_DE
+    }
+}
 
 pub struct MenuState {
     pub name: String,
     pub editing: bool,
     /// gewählte Option je Zeile (255 = keine)
-    pub chosen: [u8; 8],
+    pub chosen: [u8; 9],
     pub note: String,
     pub hovered: Option<MenuHit>,
 }
 
-/// Bausteine des Menüs (Höhe in DIP)
-#[derive(Clone, Copy)]
+/// Bausteine des Menüs (Höhe in DIP). Aufbau wie die iOS-Einstellungen:
+/// Abschnitts-Überschrift, darunter eine abgerundete Karte mit Zeilen.
+#[derive(Clone, Copy, PartialEq)]
 enum Block {
+    Header(&'static str),
     Name,
     Colors,
-    Row(u8),
-    Forget,
+    /// Segment-Auswahl (Zeile aus MENU_ROWS)
+    Seg(u8),
+    /// Schalter (Zeile aus MENU_ROWS)
+    Toggle(u8),
     Pair,
+    Forget,
     File,
 }
 
 impl Block {
     fn height(self) -> f32 {
         match self {
-            Block::Name => 58.0,
-            Block::Colors => 62.0,
-            Block::Row(_) => 56.0,
-            Block::Forget => 40.0,
-            Block::Pair => 40.0,
-            Block::File => 22.0,
+            Block::Header(_) => 30.0,
+            Block::Name => 44.0,
+            Block::Colors => 78.0,
+            Block::Seg(_) => 72.0,
+            Block::Toggle(_) => 44.0,
+            Block::Pair | Block::Forget => 44.0,
+            Block::File => 36.0,
         }
     }
 }
 
-const MENU_PAD: f32 = 16.0;
-const MENU_HEAD: f32 = 40.0;
-const COL_W: f32 = 270.0;
-const ONE_COL: [Block; 13] = [
-    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Row(6), Block::Row(7), Block::Forget, Block::Pair, Block::File,
+#[allow(non_snake_case)]
+fn NO_MODEL_TEXT() -> &'static str {
+    tr("Passend zum iPhone, sobald es verbunden ist", "Matches your iPhone once it is connected")
+}
+
+fn header_text(t: &'static str) -> &'static str {
+    match t {
+        "Gerät" => tr("Gerät", "Device"),
+        "Bild" => tr("Bild", "Picture"),
+        "Verhalten" => tr("Verhalten", "Behavior"),
+        _ => tr("Verbindungen", "Connections"),
+    }
+}
+
+/// Text eines Schalters und ob er bei Option 0 „an“ ist
+pub fn toggle_info(row: u8) -> (&'static str, bool) {
+    match row {
+        4 => (tr("Fotos & Videos passend drehen", "Rotate photos & videos to fit"), false),
+        5 => (tr("PIN beim ersten Verbinden", "PIN on first connection"), true),
+        _ => (tr("Automatisch nach Updates suchen", "Check for updates automatically"), true),
+    }
+}
+
+const MENU_PAD: f32 = 18.0;
+const MENU_HEAD: f32 = 46.0;
+const COL_W: f32 = 300.0;
+const ROW_IN: f32 = 14.0; // Innenabstand links/rechts in den Karten
+const MENU_BLOCKS: [Block; 19] = [
+    Block::Header("Gerät"),
+    Block::Name,
+    Block::Colors,
+    Block::Header("Bild"),
+    Block::Seg(0),
+    Block::Seg(1),
+    Block::Seg(2),
+    Block::Seg(7),
+    Block::Header("Verhalten"),
+    Block::Seg(3),
+    Block::Toggle(4),
+    Block::Toggle(5),
+    Block::Toggle(6),
+    Block::Seg(8),
+    Block::Header("Verbindungen"),
+    Block::Pair,
+    Block::Forget,
+    Block::File,
+    Block::File,
 ];
+/// zweite Spalte (quer) beginnt bei „Verhalten“
+const SPLIT: usize = 8;
 
 struct MenuGeo {
     panel: D2D_RECT_F,
     u: f32,
-    labels: Vec<(&'static str, D2D_RECT_F)>,
+    /// Abschnitts-Überschriften (klein, grau)
+    headers: Vec<(&'static str, D2D_RECT_F)>,
+    /// Zeilentexte (weiß)
+    rows: Vec<(&'static str, D2D_RECT_F)>,
+    /// Karten und Trennlinien (y, links, rechts)
+    cards: Vec<D2D_RECT_F>,
+    seps: Vec<(f32, f32, f32)>,
+    /// Hintergrund der Segment-Auswahl
+    tracks: Vec<D2D_RECT_F>,
     hits: Vec<(MenuHit, D2D_RECT_F)>,
 }
 
@@ -955,12 +1140,13 @@ impl Layout {
     }
 
     fn menu_geo(&self) -> MenuGeo {
+        let blocks = &MENU_BLOCKS[..MENU_BLOCKS.len() - 1]; // letzter Eintrag nur Platzhalter
         let area = self.menu_area();
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
         let colh = |bs: &[Block]| bs.iter().map(|b| b.height()).sum::<f32>();
         // eine Spalte (hochkant) oder zwei Spalten (quer) – was größer dargestellt werden kann
-        let one = (MENU_PAD * 2.0 + COL_W, MENU_PAD * 2.0 + MENU_HEAD + colh(&ONE_COL));
-        let (c1, c2) = ONE_COL.split_at(6);
+        let one = (MENU_PAD * 2.0 + COL_W, MENU_PAD * 2.0 + MENU_HEAD + colh(blocks));
+        let (c1, c2) = blocks.split_at(SPLIT);
         let two = (MENU_PAD * 3.0 + COL_W * 2.0, MENU_PAD * 2.0 + MENU_HEAD + colh(c1).max(colh(c2)));
         let fit = |(w, h): (f32, f32)| self.scale.min(aw / w).min(ah / h).max(0.3);
         let (cols, (w, h), u) = if fit(two) > fit(one) * 1.05 { (2, two, fit(two)) } else { (1, one, fit(one)) };
@@ -968,52 +1154,78 @@ impl Layout {
         let panel = rect(cx - w * u / 2.0, cy - h * u / 2.0, cx + w * u / 2.0, cy + h * u / 2.0);
 
         let pad = MENU_PAD * u;
-        let mut labels = vec![];
-        let mut hits = vec![(MenuHit::Close, rect(panel.right - pad - 28.0 * u, panel.top + pad, panel.right - pad, panel.top + pad + 28.0 * u))];
-        let columns: Vec<&[Block]> = if cols == 2 { vec![c1, c2] } else { vec![&ONE_COL[..]] };
-        for (ci, blocks) in columns.into_iter().enumerate() {
+        let mut g = MenuGeo { panel, u, headers: vec![], rows: vec![], cards: vec![], seps: vec![], tracks: vec![], hits: vec![] };
+        let cb = 28.0 * u;
+        let head_cy = panel.top + pad + 16.0 * u;
+        g.hits.push((MenuHit::Close, rect(panel.right - pad - cb, head_cy - cb / 2.0, panel.right - pad, head_cy + cb / 2.0)));
+        let columns: Vec<&[Block]> = if cols == 2 { vec![c1, c2] } else { vec![blocks] };
+        for (ci, col) in columns.into_iter().enumerate() {
             let l = panel.left + pad + ci as f32 * (COL_W * u + pad);
             let r = l + COL_W * u;
+            let (cl, cr) = (l + ROW_IN * u, r - ROW_IN * u);
             let mut y = panel.top + pad + MENU_HEAD * u;
-            for b in blocks {
+            let mut card: Option<f32> = None;
+            for b in col {
+                let bh = b.height() * u;
+                let in_card = !matches!(b, Block::Header(_) | Block::File);
+                match (in_card, card) {
+                    (true, None) => card = Some(y),
+                    (true, Some(_)) => g.seps.push((y, cl, r)),
+                    (false, Some(top)) => {
+                        g.cards.push(rect(l, top, r, y));
+                        card = None;
+                    }
+                    _ => {}
+                }
                 match *b {
+                    Block::Header(t) => g.headers.push((header_text(t), rect(cl, y + 10.0 * u, cr, y + 26.0 * u))),
                     Block::Name => {
-                        labels.push(("Name in der AirPlay-Liste", rect(l, y, r, y + 18.0 * u)));
-                        hits.push((MenuHit::Name, rect(l, y + 20.0 * u, r, y + 50.0 * u)));
+                        g.rows.push((tr("Name", "Name"), rect(cl, y, cr, y + bh)));
+                        g.hits.push((MenuHit::Name, rect(l, y, r, y + bh)));
                     }
                     Block::Colors => {
-                        labels.push(("Gehäusefarbe", rect(l, y, r, y + 18.0 * u)));
+                        g.rows.push((tr("Gehäusefarbe", "Case color"), rect(cl, y + 6.0 * u, cr, y + 32.0 * u)));
                         match self.shape.model {
                             Some(m) => {
-                                let d = 28.0 * u;
-                                let g = 10.0 * u;
+                                let d = 26.0 * u;
+                                let n = m.farben.len().max(1) as f32;
+                                let gap = ((cr - cl - n * d) / (n - 1.0).max(1.0)).min(12.0 * u);
                                 for j in 0..m.farben.len() {
-                                    let x = l + 2.0 * u + j as f32 * (d + g);
-                                    hits.push((MenuHit::Color(j as u8), rect(x, y + 22.0 * u, x + d, y + 22.0 * u + d)));
+                                    let x = cl + j as f32 * (d + gap);
+                                    g.hits.push((MenuHit::Color(j as u8), rect(x, y + 40.0 * u, x + d, y + 40.0 * u + d)));
                                 }
                             }
-                            None => labels.push(("Passend zum iPhone, sobald es verbunden ist", rect(l, y + 24.0 * u, r, y + 46.0 * u))),
+                            None => g.headers.push((NO_MODEL_TEXT(), rect(cl, y + 40.0 * u, cr, y + 66.0 * u))),
                         }
                     }
-                    Block::Row(i) => {
-                        let (name, opts) = MENU_ROWS[i as usize];
-                        labels.push((name, rect(l, y, r, y + 18.0 * u)));
+                    Block::Seg(i) => {
+                        let (name, opts) = menu_rows()[i as usize];
+                        g.rows.push((name, rect(cl, y + 8.0 * u, cr, y + 30.0 * u)));
+                        let track = rect(cl, y + 36.0 * u, cr, y + 64.0 * u);
+                        g.tracks.push(track);
                         let n = opts.len() as f32;
-                        let g = 4.0 * u;
-                        let bw = (r - l - g * (n - 1.0)) / n;
+                        let inset = 2.0 * u;
+                        let bw = (track.right - track.left - 2.0 * inset) / n;
                         for j in 0..opts.len() {
-                            let x = l + j as f32 * (bw + g);
-                            hits.push((MenuHit::Choice(i, j as u8), rect(x, y + 20.0 * u, x + bw, y + 48.0 * u)));
+                            let x = track.left + inset + j as f32 * bw;
+                            g.hits.push((MenuHit::Choice(i, j as u8), rect(x, track.top + inset, x + bw, track.bottom - inset)));
                         }
                     }
-                    Block::Forget => hits.push((MenuHit::Forget, rect(l, y + 4.0 * u, r, y + 32.0 * u))),
-                    Block::Pair => hits.push((MenuHit::PairAndroid, rect(l, y + 4.0 * u, r, y + 32.0 * u))),
-                    Block::File => hits.push((MenuHit::OpenFile, rect(l, y, r, y + 20.0 * u))),
+                    Block::Toggle(i) => {
+                        g.rows.push((toggle_info(i).0, rect(cl, y, cr - 56.0 * u, y + bh)));
+                        g.hits.push((MenuHit::Toggle(i), rect(l, y, r, y + bh)));
+                    }
+                    Block::Pair => g.hits.push((MenuHit::PairAndroid, rect(l, y, r, y + bh))),
+                    Block::Forget => g.hits.push((MenuHit::Forget, rect(l, y, r, y + bh))),
+                    Block::File => g.hits.push((MenuHit::OpenFile, rect(l, y + 10.0 * u, r, y + 30.0 * u))),
                 }
-                y += b.height() * u;
+                y += bh;
+            }
+            if let Some(top) = card {
+                g.cards.push(rect(l, top, r, y));
             }
         }
-        MenuGeo { panel, u, labels, hits }
+        g
     }
 
     /// Rechteck des Menüs und Maßstab (Pixel pro DIP)
@@ -1035,7 +1247,6 @@ thread_local! {
     static MENU_FONTS: RefCell<Vec<(i32, bool, IDWriteTextFormat)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Linksbündige (oder zentrierte) Schrift fürs Menü, zwischengespeichert
 /// Notch: oben bündig mit kleinen nach außen gewölbten Übergängen, unten abgerundet
 unsafe fn draw_notch(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, cx: f32, top: f32, w: f32, h: f32) -> Result<()> {
     let geo = dc.GetFactory()?.CreatePathGeometry()?;
@@ -1066,13 +1277,14 @@ unsafe fn draw_notch(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, cx: 
     Ok(())
 }
 
+/// Linksbündige (oder zentrierte) Schrift fürs Menü, zwischengespeichert
 unsafe fn menu_font(dw: &IDWriteFactory, size: f32, bold: bool, center: bool) -> Result<IDWriteTextFormat> {
     let key = (size * 10.0) as i32 * 2 + center as i32;
     if let Some(f) = MENU_FONTS.with(|m| m.borrow().iter().find(|(k, b, _)| *k == key && *b == bold).map(|x| x.2.clone())) {
         return Ok(f);
     }
     let f = dw.CreateTextFormat(
-        w!("Segoe UI Variable Text"),
+        &family(dw, size >= 19.0),
         None,
         if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
         DWRITE_FONT_STYLE_NORMAL,
@@ -1099,105 +1311,155 @@ unsafe fn text(dc: &ID2D1DeviceContext, f: &IDWriteTextFormat, s: &str, r: D2D_R
 }
 
 unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, m: &MenuState) -> Result<()> {
-    let (p, u) = l.menu_panel();
-    let pad = MENU_PAD * u;
-    // Abdunkeln + Glas-Karte
-    brush.SetColor(&color(0.0, 0.0, 0.0, 0.25));
-    dc.FillRoundedRectangle(&rrect(p.left - 4.0 * u, p.top - 4.0 * u, p.right + 4.0 * u, p.bottom + 4.0 * u, 22.0 * u), brush);
-    brush.SetColor(&color(0.10, 0.10, 0.12, 0.93));
-    dc.FillRoundedRectangle(&rrect(p.left, p.top, p.right, p.bottom, 18.0 * u), brush);
-    brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
-    dc.DrawRoundedRectangle(&rrect(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5, 18.0 * u), brush, 1.0, None);
-
-    let title = menu_font(dw, 17.0 * u, true, false)?;
-    let label = menu_font(dw, 11.5 * u, false, false)?;
-    let body = menu_font(dw, 13.0 * u, false, false)?;
-    let center = menu_font(dw, 13.0 * u, false, true)?;
-    let small = menu_font(dw, 11.0 * u, false, true)?;
-
     let geo = l.menu_geo();
+    let (p, u) = (geo.panel, geo.u);
+    let pad = MENU_PAD * u;
+    const BLUE: u32 = 0x0a84ff;
+    const RED: u32 = 0xff453a;
+    const GREEN: u32 = 0x30d158;
+
+    // Schatten + Glas-Karte (das Bild dahinter ist schon weichgezeichnet)
+    brush.SetColor(&color(0.0, 0.0, 0.0, 0.22));
+    dc.FillRoundedRectangle(&rrect(p.left - 5.0 * u, p.top - 3.0 * u, p.right + 5.0 * u, p.bottom + 8.0 * u, 28.0 * u), brush);
+    brush.SetColor(&color(0.11, 0.11, 0.13, 0.78));
+    dc.FillRoundedRectangle(&rrect(p.left, p.top, p.right, p.bottom, 24.0 * u), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
+    dc.DrawRoundedRectangle(&rrect(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5, 24.0 * u), brush, 1.0, None);
+
+    let title = menu_font(dw, 22.0 * u, true, false)?;
+    let header = menu_font(dw, 11.5 * u, false, false)?;
+    let body = menu_font(dw, 14.0 * u, false, false)?;
+    let seg = menu_font(dw, 12.5 * u, false, true)?;
+    let seg_on = menu_font(dw, 12.5 * u, true, true)?;
+    let small = menu_font(dw, 11.5 * u, false, true)?;
+
+    let head_cy = p.top + pad + 16.0 * u;
+    brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+    text(dc, &title, tr("Einstellungen", "Settings"), rect(p.left + pad + 2.0 * u, head_cy - 16.0 * u, p.right - pad - 36.0 * u, head_cy + 16.0 * u), brush);
+
+    // Karten
+    for c in &geo.cards {
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.075));
+        dc.FillRoundedRectangle(&rrect(c.left, c.top, c.right, c.bottom, 12.0 * u), brush);
+    }
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.10));
+    for &(y, x0, x1) in &geo.seps {
+        dc.FillRectangle(&rect(x0, y - 0.5, x1, y + 0.5), brush);
+    }
+    // Überschriften (grau, Großbuchstaben wie bei iOS) und Zeilentexte
+    brush.SetColor(&color(0.92, 0.92, 0.96, 0.55));
+    for (t, r) in &geo.headers {
+        let up = if *t == NO_MODEL_TEXT() { t.to_string() } else { t.to_uppercase() };
+        text(dc, &header, &up, *r, brush);
+    }
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
-    text(dc, &title, "Einstellungen", rect(p.left + pad, p.top + pad, p.right - pad - 30.0 * u, p.top + pad + 28.0 * u), brush);
-    brush.SetColor(&color(1.0, 1.0, 1.0, 0.55));
-    for (t, r) in &geo.labels {
-        text(dc, &label, t, *r, brush);
+    for (t, r) in &geo.rows {
+        text(dc, &body, t, *r, brush);
+    }
+    // Segment-Hintergründe
+    for t in &geo.tracks {
+        brush.SetColor(&color(0.46, 0.46, 0.5, 0.24));
+        dc.FillRoundedRectangle(&rrect(t.left, t.top, t.right, t.bottom, 9.0 * u), brush);
     }
 
     for &(hit, r) in &geo.hits {
         let hov = m.hovered == Some(hit);
+        let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         match hit {
             MenuHit::Close => {
-                if hov {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
-                    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
-                }
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
-                let (cx, cy, k) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, 5.0 * u);
-                line(dc, brush, cx - k, cy - k, cx + k, cy + k, 1.5 * u);
-                line(dc, brush, cx + k, cy - k, cx - k, cy + k, 1.5 * u);
+                // runder grauer Knopf mit „xmark“ wie bei iOS-Blättern
+                let rad = (r.right - r.left) / 2.0;
+                brush.SetColor(&color(0.46, 0.46, 0.5, if hov { 0.42 } else { 0.28 }));
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: rad, radiusY: rad }, brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.75));
+                let k = 4.2 * u;
+                line(dc, brush, cx - k, cy - k, cx + k, cy + k, 2.0 * u);
+                line(dc, brush, cx + k, cy - k, cx - k, cy + k, 2.0 * u);
             }
             MenuHit::Name => {
-                brush.SetColor(&color(1.0, 1.0, 1.0, if hov || m.editing { 0.12 } else { 0.07 }));
-                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
-                if m.editing {
-                    brush.SetColor(&hex(0x3d8bff, 1.0));
-                    dc.DrawRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush, 1.5 * u, None);
+                if hov && !m.editing {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.04));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
                 }
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
-                let t = if m.editing { format!("{}|", m.name) } else { m.name.clone() };
-                text(dc, &body, &t, rect(r.left + 10.0 * u, r.top, r.right - 10.0 * u, r.bottom), brush);
+                let right = menu_font(dw, 14.0 * u, false, false)?;
+                right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+                let vr = rect(r.left + 80.0 * u, r.top, r.right - ROW_IN * u, r.bottom);
+                if m.editing {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+                    text(dc, &right, &format!("{}|", m.name), vr, brush);
+                } else {
+                    brush.SetColor(&color(0.92, 0.92, 0.96, 0.6));
+                    text(dc, &right, &format!("{}  ›", m.name), vr, brush);
+                }
+                right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             }
             MenuHit::Choice(i, j) => {
                 let on = m.chosen[i as usize] == j;
                 if on {
-                    brush.SetColor(&hex(0x3d8bff, 1.0));
-                } else {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, if hov { 0.14 } else { 0.07 }));
+                    brush.SetColor(&color(0.0, 0.0, 0.0, 0.18));
+                    dc.FillRoundedRectangle(&rrect(r.left, r.top + 1.0 * u, r.right, r.bottom + 1.0 * u, 7.0 * u), brush);
+                    brush.SetColor(&color(0.39, 0.39, 0.42, 1.0));
+                    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 7.0 * u), brush);
+                } else if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.06));
+                    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 7.0 * u), brush);
                 }
-                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
-                brush.SetColor(&color(1.0, 1.0, 1.0, if on { 1.0 } else { 0.85 }));
-                text(dc, &center, MENU_ROWS[i as usize].1[j as usize], r, brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, if on { 1.0 } else { 0.8 }));
+                text(dc, if on { &seg_on } else { &seg }, menu_rows()[i as usize].1[j as usize], r, brush);
+            }
+            MenuHit::Toggle(i) => {
+                if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.04));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
+                }
+                let on = (m.chosen[i as usize] == 0) == toggle_info(i).1;
+                let (tw, th) = (46.0 * u, 28.0 * u);
+                let t = rect(r.right - ROW_IN * u - tw, cy - th / 2.0, r.right - ROW_IN * u, cy + th / 2.0);
+                brush.SetColor(&if on { hex(GREEN, 1.0) } else { color(0.47, 0.47, 0.5, 0.36) });
+                dc.FillRoundedRectangle(&rrect(t.left, t.top, t.right, t.bottom, th / 2.0), brush);
+                let kr = th / 2.0 - 2.0 * u;
+                let kx = if on { t.right - th / 2.0 } else { t.left + th / 2.0 };
+                brush.SetColor(&color(0.0, 0.0, 0.0, 0.15));
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(kx, cy + 1.0 * u), radiusX: kr, radiusY: kr }, brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(kx, cy), radiusX: kr, radiusY: kr }, brush);
             }
             MenuHit::Color(j) => {
                 let Some(f) = l.shape.model.and_then(|m| m.farben.get(j as usize)) else { continue };
                 let on = l.shape.color.is_some_and(|c| c == *f);
-                let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
                 let rad = (r.right - r.left) / 2.0;
                 if on || hov {
-                    brush.SetColor(&if on { hex(0x3d8bff, 1.0) } else { color(1.0, 1.0, 1.0, 0.4) });
+                    brush.SetColor(&if on { color(1.0, 1.0, 1.0, 0.9) } else { color(1.0, 1.0, 1.0, 0.35) });
                     dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: rad, radiusY: rad }, brush, 2.0 * u, None);
                 }
                 brush.SetColor(&hex(f.rand, 1.0));
                 let ir = rad - 4.0 * u;
                 dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: ir, radiusY: ir }, brush);
-                brush.SetColor(&color(1.0, 1.0, 1.0, 0.25));
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.22));
                 dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: ir, radiusY: ir }, brush, 1.0, None);
                 if on {
-                    // Modell und Farbname rechts neben der Überschrift
-                    let name = format!("{} · {}", l.shape.model.map(|m| m.name).unwrap_or(""), f.name);
-                    let right = menu_font(dw, 11.5 * u, false, false)?;
+                    // Farbname rechts neben „Gehäusefarbe“
+                    let right = menu_font(dw, 14.0 * u, false, false)?;
                     right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
-                    let lr = geo.labels.iter().find(|(t, _)| *t == "Gehäusefarbe").map(|x| x.1).unwrap_or(r);
-                    text(dc, &right, &name, lr, brush);
+                    brush.SetColor(&color(0.92, 0.92, 0.96, 0.6));
+                    if let Some((_, lr)) = geo.rows.get(1) {
+                        text(dc, &right, f.name, *lr, brush);
+                    }
                     right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
                 }
             }
-            MenuHit::Forget => {
-                brush.SetColor(&color(1.0, 0.35, 0.35, if hov { 0.22 } else { 0.12 }));
-                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
-                brush.SetColor(&color(1.0, 0.6, 0.6, 1.0));
-                text(dc, &center, "Gekoppelte iPhones vergessen", r, brush);
-            }
-            MenuHit::PairAndroid => {
-                brush.SetColor(&color(0.4, 0.85, 0.5, if hov { 0.24 } else { 0.13 }));
-                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
-                brush.SetColor(&color(0.6, 1.0, 0.7, 1.0));
-                text(dc, &center, "Android kabellos koppeln (QR-Code)", r, brush);
+            MenuHit::PairAndroid | MenuHit::Forget => {
+                if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
+                }
+                let (t, c) = if hit == MenuHit::Forget { (tr("Gekoppelte iPhones vergessen", "Forget paired iPhones"), RED) } else { (tr("Android kabellos koppeln …", "Pair Android wirelessly …"), BLUE) };
+                brush.SetColor(&hex(c, 1.0));
+                text(dc, &body, t, rect(r.left + ROW_IN * u, r.top, r.right - ROW_IN * u, r.bottom), brush);
             }
             MenuHit::OpenFile => {
-                brush.SetColor(&color(1.0, 1.0, 1.0, if hov { 0.8 } else { 0.45 }));
-                let t = if m.note.is_empty() { "Einstellungsdatei öffnen" } else { m.note.as_str() };
+                brush.SetColor(&color(0.92, 0.92, 0.96, if hov { 0.85 } else { 0.45 }));
+                let t = if m.note.is_empty() { tr("Einstellungsdatei öffnen", "Open settings file") } else { m.note.as_str() };
                 text(dc, &small, t, r, brush);
             }
         }
@@ -1214,20 +1476,20 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
     }
     let Some(r) = l.button_rect(btn) else { return Ok(()) };
     let t = match btn {
-        Button::Minimize => "Minimieren",
-        Button::Close => "Beenden",
-        Button::Fullscreen if st.fullscreen_on => "Vollbild beenden (Esc)",
-        Button::Fullscreen => "Vollbild (F11)",
-        Button::Pause if st.paused => "Fortsetzen (Leertaste)",
-        Button::Pause => "Pause (Leertaste)",
-        Button::Rotate if st.can_rotate => "Drehen",
-        Button::Rotate => "Drehen (nur bei Fotos/Videos)",
-        Button::Volume if st.muted => "Ton an · Mausrad: Lautstärke",
-        Button::Volume => "Ton aus · Mausrad: Lautstärke",
-        Button::Settings => "Einstellungen",
-        Button::Disconnect => "Verbindung trennen",
-        Button::Collapse if l.collapsed => "Leiste ausklappen",
-        Button::Collapse => "Leiste einklappen",
+        Button::Minimize => tr("Minimieren", "Minimize"),
+        Button::Close => tr("Beenden", "Quit"),
+        Button::Fullscreen if st.fullscreen_on => tr("Vollbild beenden (Esc)", "Exit full screen (Esc)"),
+        Button::Fullscreen => tr("Vollbild (F11)", "Full screen (F11)"),
+        Button::Pause if st.paused => tr("Fortsetzen (Leertaste)", "Resume (Space)"),
+        Button::Pause => tr("Pause (Leertaste)", "Pause (Space)"),
+        Button::Rotate if st.can_rotate => tr("Drehen", "Rotate"),
+        Button::Rotate => tr("Drehen (nur bei Fotos/Videos)", "Rotate (photos/videos only)"),
+        Button::Volume if st.muted => tr("Ton an · Mausrad: Lautstärke", "Sound on · Mouse wheel: volume"),
+        Button::Volume => tr("Ton aus · Mausrad: Lautstärke", "Sound off · Mouse wheel: volume"),
+        Button::Settings => tr("Einstellungen", "Settings"),
+        Button::Disconnect => tr("Verbindung trennen", "Disconnect"),
+        Button::Collapse if l.collapsed => tr("Leiste ausklappen", "Expand bar"),
+        Button::Collapse => tr("Leiste einklappen", "Collapse bar"),
     };
     let s = l.scale;
     let f = menu_font(dw, 12.0 * s, false, false)?;
@@ -1235,16 +1497,16 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
     let layout = dw.CreateTextLayout(&w16, &f, 1000.0 * s, 40.0 * s)?;
     let mut m = DWRITE_TEXT_METRICS::default();
     layout.GetMetrics(&mut m)?;
-    let (pw, ph) = (m.width + 20.0 * s, 26.0 * s);
+    let (pw, ph) = (m.width + 24.0 * s, 26.0 * s);
     let cy = (r.top + r.bottom) / 2.0;
     let right = l.bar.left - 8.0 * s;
     let bx = rect(right - pw, cy - ph / 2.0, right, cy + ph / 2.0);
-    brush.SetColor(&color(0.08, 0.08, 0.1, 0.9 * a));
-    dc.FillRoundedRectangle(&rrect(bx.left, bx.top, bx.right, bx.bottom, 8.0 * s), brush);
-    brush.SetColor(&color(1.0, 1.0, 1.0, 0.14 * a));
-    dc.DrawRoundedRectangle(&rrect(bx.left + 0.5, bx.top + 0.5, bx.right - 0.5, bx.bottom - 0.5, 8.0 * s), brush, 1.0, None);
+    brush.SetColor(&color(0.12, 0.12, 0.14, 0.92 * a));
+    dc.FillRoundedRectangle(&rrect(bx.left, bx.top, bx.right, bx.bottom, ph / 2.0), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.16 * a));
+    dc.DrawRoundedRectangle(&rrect(bx.left + 0.5, bx.top + 0.5, bx.right - 0.5, bx.bottom - 0.5, ph / 2.0), brush, 1.0, None);
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.95 * a));
-    dc.DrawTextLayout(pt(bx.left + 10.0 * s, cy - m.height / 2.0), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    dc.DrawTextLayout(pt(bx.left + 12.0 * s, cy - m.height / 2.0), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
     Ok(())
 }
 
