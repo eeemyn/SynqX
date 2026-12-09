@@ -104,7 +104,8 @@ iPhoneSpiegel steht auf den Schultern dieser Projekte:
 - [**scrcpy**](https://github.com/Genymobile/scrcpy) von Genymobile/Romain Vimont (Apache-2.0) –
   der Server auf dem Android-Handy, der Bild und Ton schickt
 - [**Android SDK Platform-Tools**](https://developer.android.com/tools/releases/platform-tools) – `adb`
-- [**FFmpeg**](https://ffmpeg.org) – Ton-Dekodierung (AAC-ELD, AAC, ALAC)
+- [**FFmpeg**](https://ffmpeg.org) (LGPL-2.1) – Ton-Dekodierung (AAC-ELD, AAC, ALAC); als schlanke Version
+  mit nur diesen Decodern fest eingebaut (`bridge/ffmpeg-mini.sh`, Quelle: Tag `n7.1.1` auf GitHub)
 - mDNS-Teil von UxPlay (kgbook, LGPL-2.1) – als angepasste Kopie in `bridge/mdnsd` (alle Netzwerkkarten, USB zuerst)
 - [**OpenSSL**](https://www.openssl.org) und [llhttp](https://github.com/nodejs/llhttp) – über UxPlay
 - [**windows-rs**](https://github.com/microsoft/windows-rs) – Rust-Zugriff auf die Windows-APIs

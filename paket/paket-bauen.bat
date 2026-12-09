@@ -12,7 +12,7 @@ set BASH=C:\msys64\usr\bin\bash.exe
 
 echo.
 echo [1/5] AirPlay-Dienst bauen ...
-"%BASH%" -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-openssl >/dev/null && cd bridge && cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DUXPLAY_DIR=$HOME/UxPlay >/dev/null && ninja -C build -j 4"
+"%BASH%" -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-openssl >/dev/null && cd bridge && bash ffmpeg-mini.sh && cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DUXPLAY_DIR=$HOME/UxPlay -DFFMPEG_MINI=$HOME/ffmpeg-mini >/dev/null && ninja -C build -j 4"
 if errorlevel 1 goto fehler
 
 echo.

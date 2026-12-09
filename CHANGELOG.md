@@ -6,6 +6,8 @@
   Schrift: SF Pro, falls auf dem PC installiert, sonst Segoe UI Variable
 - **Englisch:** App und Setup gibt es jetzt auf Deutsch und Englisch. Die Sprache wird automatisch aus
   dem Setup bzw. der Windows-Sprache übernommen und lässt sich in den Einstellungen ändern
+- **Setup viel kleiner:** FFmpeg wird nur noch mit den Ton-Decodern (AAC/ALAC) fest eingebaut statt mit
+  rund 70 DLLs aus MSYS2
 - Auflösung „Maximal“ wieder entfernt: iOS schickt trotzdem höchstens 2160 Zeilen (getestet mit iPhone 16 Pro Max),
   sie war also gleich „Auto“
 
