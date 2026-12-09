@@ -1,6 +1,6 @@
 # Änderungen
 
-## Nächste Version
+## 1.3.0 (09.12.2026)
 - **Neues Aussehen im Apple-Stil:** Einstellungen wie bei iOS (Abschnitte, Karten, Segment-Auswahl, Schalter),
   Seitenleiste als Glas-Kapsel mit Ampel-Knöpfen (Schließen, Minimieren, Vollbild), runde Symbole.
   Schrift: SF Pro, falls auf dem PC installiert, sonst Segoe UI Variable
