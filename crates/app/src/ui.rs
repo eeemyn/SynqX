@@ -1,0 +1,1158 @@
+//! Layout und Zeichnen: schwebendes iPhone + gläserne Seitenleiste.
+
+use std::cell::RefCell;
+
+use windows::core::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows_numerics::Matrix3x2;
+
+use crate::modelle::{Anzeige, Farbe, Geo, Modell};
+
+const MARGIN: f32 = 28.0; // Platz für den Schatten (DIP)
+const GAP: f32 = 12.0; // Abstand Handy <-> Leiste
+const BAR_W: f32 = 44.0; // Breite der Seitenleiste
+const SLOT: f32 = 40.0; // Höhe eines Knopfs
+const BAR_PAD: f32 = 8.0;
+
+/// Bauform des iPhones (aus der Modellkennung, z. B. "iPhone18,1").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Noch kein iPhone verbunden: schlichter Umriss
+    Generic,
+    DynamicIsland,
+    Notch,
+    HomeButton,
+}
+
+impl Style {
+    pub fn from_model(model: &str) -> Self {
+        let Some(rest) = model.strip_prefix("iPhone") else { return Style::Generic };
+        let mut it = rest.split(',');
+        let major: u32 = it.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+        let minor: u32 = it.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+        match (major, minor) {
+            // iPhone 8 / 8 Plus, SE (2. + 3. Gen.)
+            (10, 1) | (10, 2) | (10, 4) | (10, 5) | (12, 8) | (14, 6) => Style::HomeButton,
+            // iPhone 16e
+            (17, 5) => Style::Notch,
+            (m, _) if m >= 15 => Style::DynamicIsland,
+            (m, _) if m >= 10 => Style::Notch,
+            _ => Style::HomeButton,
+        }
+    }
+
+    /// Maße ohne bekanntes Modell (Anteile der Gehäusebreite)
+    fn fallback_geo(self) -> Geo {
+        match self {
+            Style::HomeButton => Geo { side: 0.06, chin: 0.17, body_r: 0.16, screen_r: 0.0, rim: 0.008 },
+            _ => Geo { side: 0.032, chin: 0.0, body_r: 0.165, screen_r: (0.165 - 0.032) / 0.936, rim: 0.0144 },
+        }
+    }
+}
+
+/// Gehäuseform passend zum Bildschirm-Seitenverhältnis des iPhones.
+#[derive(Clone, Copy, Debug)]
+pub struct Shape {
+    pub style: Style,
+    /// Bildschirm Höhe/Breite im Hochformat
+    pub aspect: f32,
+    /// erkanntes Modell (exakte Maße und Farben)
+    pub model: Option<&'static Modell>,
+    /// faltbares iPhone aufgeklappt (Innenbildschirm)
+    pub inner: bool,
+    /// gewählte Gehäusefarbe
+    pub color: Option<Farbe>,
+}
+
+impl Shape {
+    pub const DEFAULT: Shape = Shape { style: Style::Generic, aspect: 2.167, model: None, inner: false, color: None };
+
+    /// Bildschirm des Modells in der aktuellen Lage (zu- oder aufgeklappt)
+    pub fn display(&self) -> Option<Anzeige> {
+        let m = self.model?;
+        Some(if self.inner { m.innen.unwrap_or(m.aussen) } else { m.aussen })
+    }
+
+    pub fn geo(&self) -> Geo {
+        self.display().map(|d| d.geo()).unwrap_or_else(|| self.style.fallback_geo())
+    }
+
+    /// Gehäuse Höhe/Breite
+    pub fn ratio(&self) -> f32 {
+        let g = self.geo();
+        (1.0 - 2.0 * g.side) * self.aspect + 2.0 * g.side + 2.0 * g.chin
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Minimize,
+    Close,
+    Fullscreen,
+    Pause,
+    Rotate,
+    Volume,
+    Settings,
+    Disconnect,
+    Collapse,
+}
+
+const BUTTONS: [Button; 9] = [
+    Button::Minimize,
+    Button::Close,
+    Button::Fullscreen,
+    Button::Pause,
+    Button::Rotate,
+    Button::Volume,
+    Button::Settings,
+    Button::Disconnect,
+    Button::Collapse,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Client,
+    Caption,
+    /// Größe ändern an Kante/Ecke: Bits 1 = links, 2 = rechts, 4 = oben, 8 = unten
+    Resize(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub w: f32,
+    pub h: f32,
+    pub scale: f32,
+    pub fullscreen: bool,
+    pub landscape: bool,
+    pub collapsed: bool,
+    pub cx: f32,
+    pub cy: f32,
+    /// Gehäusemaße im Hochformat.
+    pub phone_w: f32,
+    pub phone_h: f32,
+    pub shape: Shape,
+    pub bar: D2D_RECT_F,
+    /// Einstellungsmenü offen
+    pub menu: bool,
+}
+
+fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: l, top: t, right: r, bottom: b }
+}
+
+fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+impl Layout {
+    pub fn window_size(scale: f32, phone_w: f32, ratio: f32, landscape: bool) -> (f32, f32) {
+        let m = MARGIN * scale;
+        let bar = (GAP + BAR_W) * scale;
+        let ph = phone_w * ratio;
+        if landscape {
+            (2.0 * m + ph + bar, 2.0 * m + phone_w)
+        } else {
+            (2.0 * m + phone_w + bar, 2.0 * m + ph)
+        }
+    }
+
+    pub fn phone_w_from_window(scale: f32, w: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
+        let m = MARGIN * scale;
+        let bar = (GAP + BAR_W) * scale;
+        let avail_w = w - 2.0 * m - bar;
+        let avail_h = h - 2.0 * m;
+        let pw = if landscape {
+            (avail_w / ratio).min(avail_h)
+        } else {
+            avail_w.min(avail_h / ratio)
+        };
+        pw.max(60.0 * scale)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        w: f32,
+        h: f32,
+        scale: f32,
+        phone_w: f32,
+        shape: Shape,
+        landscape: bool,
+        fullscreen: bool,
+        collapsed: bool,
+    ) -> Self {
+        let m = MARGIN * scale;
+        let (cx, cy) = if fullscreen {
+            (w / 2.0, h / 2.0)
+        } else {
+            let right = w - m - (GAP + BAR_W) * scale;
+            ((m + right) / 2.0, h / 2.0)
+        };
+        let bar_h = BUTTONS.len() as f32 * SLOT * scale + 2.0 * BAR_PAD * scale + 2.0 * 6.0 * scale;
+        let bar_x = if fullscreen { w - (BAR_W + 16.0) * scale } else { w - m - BAR_W * scale };
+        let bar = if collapsed {
+            let hh = 64.0 * scale;
+            rect(bar_x, cy - hh / 2.0, bar_x + 12.0 * scale, cy + hh / 2.0)
+        } else {
+            rect(bar_x, cy - bar_h / 2.0, bar_x + BAR_W * scale, cy + bar_h / 2.0)
+        };
+        Self {
+            w,
+            h,
+            scale,
+            fullscreen,
+            landscape,
+            collapsed,
+            cx,
+            cy,
+            phone_w,
+            phone_h: phone_w * shape.ratio(),
+            shape,
+            bar,
+            menu: false,
+        }
+    }
+
+    /// Achsenparalleles Rechteck des Handys in der aktuellen Lage.
+    fn phone_box(&self) -> D2D_RECT_F {
+        let (hw, hh) = if self.landscape {
+            (self.phone_h / 2.0, self.phone_w / 2.0)
+        } else {
+            (self.phone_w / 2.0, self.phone_h / 2.0)
+        };
+        rect(self.cx - hw, self.cy - hh, self.cx + hw, self.cy + hh)
+    }
+
+    pub fn button_rect(&self, b: Button) -> Option<D2D_RECT_F> {
+        if self.collapsed {
+            return (b == Button::Collapse).then_some(self.bar);
+        }
+        let s = self.scale;
+        let i = BUTTONS.iter().position(|x| *x == b)? as f32;
+        // Gruppen: [Min, Schließen] | [Vollbild .. Trennen] | [Einklappen]
+        let gap = if i >= 2.0 { 6.0 * s } else { 0.0 } + if i >= 8.0 { 6.0 * s } else { 0.0 };
+        let top = self.bar.top + BAR_PAD * s + i * SLOT * s + gap;
+        Some(rect(self.bar.left, top, self.bar.right, top + SLOT * s))
+    }
+
+    pub fn button_at(&self, x: f32, y: f32) -> Option<Button> {
+        BUTTONS
+            .iter()
+            .copied()
+            .find(|b| self.button_rect(*b).is_some_and(|r| inside(&r, x, y)))
+    }
+
+    pub fn near_bar(&self, (x, _y): (f32, f32)) -> bool {
+        x > self.w - 140.0 * self.scale
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> Hit {
+        let pad = 4.0 * self.scale;
+        let b = self.bar;
+        if inside(&rect(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad), x, y) {
+            return Hit::Client;
+        }
+        if self.menu && inside(&self.menu_panel().0, x, y) {
+            return Hit::Client;
+        }
+        if self.fullscreen {
+            return Hit::Client;
+        }
+        let p = self.phone_box();
+        // An allen Kanten und Ecken des Handys ziehen: Größe ändern (Form bleibt erhalten)
+        let out = 10.0 * self.scale; // außerhalb des Gehäuses
+        let inn = 5.0 * self.scale; // auf dem Gehäuserand
+        let corner = 22.0 * self.scale;
+        if x >= p.left - out && x <= p.right + out && y >= p.top - out && y <= p.bottom + out {
+            let near = |v: f32, edge: f32, grip: f32| v >= edge - out.max(grip) && v <= edge + inn.max(grip);
+            let near_hi = |v: f32, edge: f32, grip: f32| v >= edge - inn.max(grip) && v <= edge + out.max(grip);
+            let mut e = 0u8;
+            let (cl, cr, ct, cb) = (
+                near(x, p.left, 0.0),
+                near_hi(x, p.right, 0.0),
+                near(y, p.top, 0.0),
+                near_hi(y, p.bottom, 0.0),
+            );
+            // Ecken großzügiger greifen
+            let (gl, gr, gt, gb) = (
+                near(x, p.left, corner),
+                near_hi(x, p.right, corner),
+                near(y, p.top, corner),
+                near_hi(y, p.bottom, corner),
+            );
+            if (gl || gr) && (gt || gb) && (cl || cr || ct || cb) {
+                e |= if gl { 1 } else { 2 };
+                e |= if gt { 4 } else { 8 };
+            } else if gr && gb {
+                e = 2 | 8; // alte Griff-Ecke unten rechts
+            } else {
+                if cl { e |= 1 }
+                if cr { e |= 2 }
+                if ct { e |= 4 }
+                if cb { e |= 8 }
+            }
+            if e != 0 {
+                return Hit::Resize(e);
+            }
+        }
+        if inside(&p, x, y) {
+            return Hit::Caption;
+        }
+        Hit::Client
+    }
+}
+
+pub struct DrawState<'a> {
+    pub angle: f32,
+    /// Winkel der Querlage (-90 = gegen den Uhrzeigersinn, 90 = mit)
+    pub turn: f32,
+    pub landscape: bool,
+    pub paused: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub bar_alpha: f32,
+    pub hovered: Option<Button>,
+    /// Drehen-Knopf aktiv (nur im Foto-/Video-Modus von iOS)
+    pub can_rotate: bool,
+    /// Hinweistext neben einem Knopf (Knopf, Deckkraft 0..1)
+    pub tooltip: Option<(Button, f32)>,
+    pub fullscreen_on: bool,
+    /// aktuelles Videobild (BGRA) mit Breite/Höhe
+    pub video: Option<(&'a ID2D1Bitmap1, u32, u32)>,
+    /// sichtbarer Bildausschnitt (x, y, b, h) ohne schwarze Ränder, z. B. bei Fotos
+    pub crop: Option<[f32; 4]>,
+    /// Text auf dem Warte-Bildschirm: (Überschrift, Zeilen)
+    pub message: (String, String),
+    /// PIN groß anzeigen
+    pub pin: Option<String>,
+    /// Einstellungsmenü
+    pub menu: Option<&'a MenuState>,
+}
+
+fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+fn hex(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    color(
+        ((rgb >> 16) & 0xFF) as f32 / 255.0,
+        ((rgb >> 8) & 0xFF) as f32 / 255.0,
+        (rgb & 0xFF) as f32 / 255.0,
+        a,
+    )
+}
+
+/// Farbe heller (k > 1) oder dunkler (k < 1)
+fn shade(rgb: u32, k: f32) -> D2D1_COLOR_F {
+    let c = hex(rgb, 1.0);
+    let f = |v: f32| if k >= 1.0 { v + (1.0 - v) * (k - 1.0) } else { v * k };
+    color(f(c.r).min(1.0), f(c.g).min(1.0), f(c.b).min(1.0), 1.0)
+}
+
+fn pt(x: f32, y: f32) -> windows_numerics::Vector2 {
+    windows_numerics::Vector2 { X: x, Y: y }
+}
+
+fn rotation(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    let (s, c) = deg.to_radians().sin_cos();
+    Matrix3x2 {
+        M11: c,
+        M12: s,
+        M21: -s,
+        M22: c,
+        M31: cx - c * cx + s * cy,
+        M32: cy - s * cx - c * cy,
+    }
+}
+
+fn rrect(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect: rect(l, t, r, b), radiusX: radius, radiusY: radius }
+}
+
+thread_local! {
+    static FONTS: RefCell<Option<(i32, IDWriteTextFormat, IDWriteTextFormat)>> = const { RefCell::new(None) };
+}
+
+unsafe fn fonts(dw: &IDWriteFactory, base: f32) -> Result<(IDWriteTextFormat, IDWriteTextFormat)> {
+    let key = (base * 10.0) as i32;
+    if let Some((k, a, b)) = FONTS.with(|f| f.borrow().clone()) {
+        if k == key {
+            return Ok((a, b));
+        }
+    }
+    let mk = |size: f32, weight: DWRITE_FONT_WEIGHT| -> Result<IDWriteTextFormat> {
+        let f = dw.CreateTextFormat(
+            w!("Segoe UI Variable Display"),
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("de-de"),
+        )?;
+        f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+        Ok(f)
+    };
+    let title = mk(base * 1.35, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+    let body = mk(base, DWRITE_FONT_WEIGHT_NORMAL)?;
+    FONTS.with(|f| *f.borrow_mut() = Some((key, title.clone(), body.clone())));
+    Ok((title, body))
+}
+
+pub unsafe fn draw(
+    dc: &ID2D1DeviceContext,
+    dw: &IDWriteFactory,
+    l: &Layout,
+    st: &DrawState,
+) -> Result<()> {
+    let s = l.scale;
+    dc.SetTransform(&Matrix3x2::identity());
+    if l.fullscreen {
+        dc.Clear(Some(&color(0.0, 0.0, 0.0, 1.0)));
+    } else {
+        dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+    }
+
+    let brush = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 1.0), None)?;
+    let target = if st.landscape { st.turn } else { 0.0 };
+    let style = l.shape.style;
+
+    // ---- Maße ----
+    let (pw, ph) = (l.phone_w, l.phone_h);
+    let g = l.shape.geo();
+    let side = pw * g.side;
+    let chin = pw * g.chin;
+    let body_r = pw * g.body_r;
+    // Gehäusefarbe (gewählt oder neutral dunkel)
+    let farbe = l.shape.color;
+    let rim_c = farbe.map(|f| f.rand).unwrap_or(if style == Style::Generic { 0x2a2c30 } else { 0x1c1d20 });
+    let front_c = farbe.map(|f| f.front).unwrap_or(0x000000);
+    let (sw, sh, screen_r) = if l.fullscreen {
+        // Bildschirm füllt den Monitor (Seitenverhältnis bleibt)
+        let (aw, ah) = if st.landscape { (l.shape.aspect, 1.0) } else { (1.0, l.shape.aspect) };
+        let k = (l.w / aw).min(l.h / ah);
+        let (cw, ch) = (aw * k, ah * k);
+        if st.landscape { (ch, cw, 0.0) } else { (cw, ch, 0.0) }
+    } else {
+        let sw = pw - 2.0 * side;
+        (sw, ph - 2.0 * side - 2.0 * chin, sw * g.screen_r)
+    };
+
+    if !l.fullscreen {
+        dc.SetTransform(&rotation(st.angle, l.cx, l.cy));
+        let (x0, y0, x1, y1) = (l.cx - pw / 2.0, l.cy - ph / 2.0, l.cx + pw / 2.0, l.cy + ph / 2.0);
+
+        // Weicher Schatten
+        for i in 0..14 {
+            let e = i as f32 * 1.7 * s;
+            let a = 0.05 * (1.0 - i as f32 / 14.0).powi(2);
+            brush.SetColor(&color(0.0, 0.0, 0.0, a));
+            dc.FillRoundedRectangle(&rrect(x0 - e, y0 - e + 6.0 * s, x1 + e, y1 + e + 6.0 * s, body_r + e), &brush);
+        }
+
+        // Seitentasten (in Gehäusefarbe, etwas dunkler)
+        if style != Style::Generic {
+            brush.SetColor(&shade(rim_c, 0.82));
+            let kw = 3.2 * s;
+            for (yy, hh) in [(0.17, 0.045), (0.25, 0.075), (0.34, 0.075)] {
+                dc.FillRoundedRectangle(&rrect(x0 - kw, y0 + ph * yy, x0 + 1.0, y0 + ph * (yy + hh), kw / 2.0), &brush);
+            }
+            dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.27, x1 + kw, y0 + ph * 0.38, kw / 2.0), &brush);
+            let kamera = l.shape.model.map(|m| m.kamera_taste).unwrap_or(style == Style::DynamicIsland);
+            if kamera {
+                dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.58, x1 + kw, y0 + ph * 0.64, kw / 2.0), &brush);
+            }
+        }
+
+        // Gehäuse: Metallkante in Gehäusefarbe, Glasfront darüber
+        brush.SetColor(&hex(rim_c, 1.0));
+        dc.FillRoundedRectangle(&rrect(x0, y0, x1, y1, body_r), &brush);
+        brush.SetColor(&shade(rim_c, 1.35));
+        dc.DrawRoundedRectangle(&rrect(x0 + 0.6 * s, y0 + 0.6 * s, x1 - 0.6 * s, y1 - 0.6 * s, body_r), &brush, 1.2 * s, None);
+        let e = (pw * g.rim).max(1.5 * s).min(side * 0.6);
+        brush.SetColor(&hex(front_c, 1.0));
+        dc.FillRoundedRectangle(&rrect(x0 + e, y0 + e, x1 - e, y1 - e, body_r - e), &brush);
+        if l.shape.inner {
+            // Scharnier des faltbaren iPhones: kleine Kerben links und rechts in der Mitte
+            brush.SetColor(&shade(rim_c, 0.6));
+            let my = l.cy;
+            dc.FillRectangle(&rect(x0, my - 0.6 * s, x0 + e, my + 0.6 * s), &brush);
+            dc.FillRectangle(&rect(x1 - e, my - 0.6 * s, x1, my + 0.6 * s), &brush);
+        }
+        if style == Style::HomeButton {
+            // Home-Button, Lautsprecher, Kamera
+            let hell = front_c != 0x000000;
+            brush.SetColor(&hex(if hell { 0xc9c9c7 } else { 0x3a3c40 }, 1.0));
+            let r = chin * 0.33;
+            let cy = y1 - chin / 2.0 - side * 0.5;
+            dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(l.cx, cy), radiusX: r, radiusY: r }, &brush, 1.6 * s, None);
+            let ty = y0 + chin / 2.0 + side * 0.5;
+            dc.FillRoundedRectangle(&rrect(l.cx - pw * 0.08, ty - 1.6 * s, l.cx + pw * 0.08, ty + 1.6 * s, 1.6 * s), &brush);
+            dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx - pw * 0.15, ty), radiusX: 2.6 * s, radiusY: 2.6 * s }, &brush);
+        }
+    }
+
+    // Inhalt: in Ziel-Lage zeichnen, um (angle - target) gedreht → immer deckungsgleich mit dem Rahmen.
+    let (cw, ch) = if st.landscape { (sh, sw) } else { (sw, sh) };
+    dc.SetTransform(&rotation(st.angle - target, l.cx, l.cy));
+    let content = rrect(l.cx - cw / 2.0, l.cy - ch / 2.0, l.cx + cw / 2.0, l.cy + ch / 2.0, screen_r);
+
+    if let Some((bitmap, vw, vh)) = st.video {
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
+        let vb = dc.CreateBitmapBrush(bitmap, Some(&props), None)?;
+        // Seitenverhältnis beibehalten (z. B. Querformat-Foto im Hochformat): Rest schwarz
+        let [sx, sy, sw0, sh0] = st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
+        let k = (cw / sw0).min(ch / sh0);
+        let (fw, fh) = (sw0 * k, sh0 * k);
+        let fx = l.cx - fw / 2.0;
+        let fy = l.cy - fh / 2.0;
+        vb.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: fx - sx * k, M32: fy - sy * k });
+        if (fw - cw).abs() < 2.0 && (fh - ch).abs() < 2.0 {
+            dc.FillRoundedRectangle(&content, &vb);
+        } else {
+            brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
+            dc.FillRoundedRectangle(&content, &brush);
+            dc.FillRectangle(&rect(fx, fy, fx + fw, fy + fh), &vb);
+        }
+        // Menü offen: Bild dahinter weichzeichnen (Milchglas wie bei iOS)
+        if st.menu.is_some() {
+            blur_video(dc, bitmap, &content, k, fx - sx * k, fy - sy * k, rotation(st.angle - target, l.cx, l.cy))?;
+        }
+    } else {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x2b1f5c, 1.0) },
+            D2D1_GRADIENT_STOP { position: 0.55, color: hex(0x15306b, 1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x0b5d7a, 1.0) },
+        ];
+        let rt: &ID2D1RenderTarget = dc;
+        let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let grad = dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: pt(content.rect.left, content.rect.top),
+                endPoint: pt(content.rect.right, content.rect.bottom),
+            },
+            None,
+            &coll,
+        )?;
+        dc.FillRoundedRectangle(&content, &grad);
+
+        let base = (cw.min(ch) * 0.05).clamp(9.0 * s, 26.0 * s);
+        let (title, body) = fonts(dw, base)?;
+        let w2 = cw * 0.42;
+        if let Some(pin) = &st.pin {
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
+            let t: Vec<u16> = "Diese PIN am iPhone eingeben".encode_utf16().collect();
+            let r = rect(l.cx - w2, l.cy - ch * 0.14, l.cx + w2, l.cy - ch * 0.06);
+            dc.DrawText(&t, &body, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let (big, _) = fonts(dw, base * 2.6)?;
+            brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+            let spaced: String = pin.chars().flat_map(|c| [c, ' ']).collect::<String>().trim_end().to_string();
+            let t: Vec<u16> = spaced.encode_utf16().collect();
+            let r = rect(l.cx - w2, l.cy - ch * 0.05, l.cx + w2, l.cy + ch * 0.08);
+            dc.DrawText(&t, &big, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        } else {
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+            let t1: Vec<u16> = st.message.0.encode_utf16().collect();
+            let tr = rect(l.cx - w2, l.cy - ch * 0.12, l.cx + w2, l.cy - ch * 0.02);
+            dc.DrawText(&t1, &title, &tr, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.7));
+            let t2: Vec<u16> = st.message.1.encode_utf16().collect();
+            let br = rect(l.cx - w2, l.cy, l.cx + w2, l.cy + ch * 0.22);
+            dc.DrawText(&t2, &body, &br, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    if st.paused {
+        brush.SetColor(&color(0.0, 0.0, 0.0, 0.45));
+        dc.FillRoundedRectangle(&content, &brush);
+        let u = cw.min(ch) * 0.07;
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.9));
+        dc.FillRoundedRectangle(&rrect(l.cx - u * 0.9, l.cy - u, l.cx - u * 0.3, l.cy + u, u * 0.15), &brush);
+        dc.FillRoundedRectangle(&rrect(l.cx + u * 0.3, l.cy - u, l.cx + u * 0.9, l.cy + u, u * 0.15), &brush);
+    }
+
+    // Dynamic Island / Notch (gehört zum Rahmen)
+    if !l.fullscreen {
+        dc.SetTransform(&rotation(st.angle, l.cx, l.cy));
+        let top = l.cy - sh / 2.0;
+        brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
+        match style {
+            Style::DynamicIsland if st.video.is_none() => {
+                // echte Größe (ca. 20,5 × 6 mm), unabhängig von der Gehäusebreite
+                let mm = l.shape.display().map(|d| pw / d.w).unwrap_or(pw / 71.5);
+                let iw = mm * 20.5;
+                let ih = mm * 6.2;
+                let t = top + mm * 2.4;
+                dc.FillRoundedRectangle(&rrect(l.cx - iw / 2.0, t, l.cx + iw / 2.0, t + ih, ih / 2.0), &brush);
+                if l.shape.inner {
+                    // Falz in der Mitte des Innenbildschirms andeuten
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.07));
+                    dc.FillRectangle(&rect(l.cx - sw / 2.0, l.cy - 0.5 * s, l.cx + sw / 2.0, l.cy + 0.5 * s), &brush);
+                }
+            }
+            Style::Notch => {
+                let nw = sw * 0.47;
+                let nh = sw * 0.075;
+                let r = nh * 0.45;
+                // oben bündig, unten abgerundet
+                dc.FillRectangle(&rect(l.cx - nw / 2.0, top - 1.0, l.cx + nw / 2.0, top + r), &brush);
+                dc.FillRoundedRectangle(&rrect(l.cx - nw / 2.0, top, l.cx + nw / 2.0, top + nh, r), &brush);
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Einstellungsmenü ----
+    dc.SetTransform(&Matrix3x2::identity());
+    if let Some(m) = st.menu {
+        draw_menu(dc, dw, &brush, l, m)?;
+    }
+
+    // ---- Seitenleiste ----
+    draw_bar(dc, &brush, l, st)?;
+    draw_tooltip(dc, dw, &brush, l, st)?;
+    Ok(())
+}
+
+unsafe fn line(dc: &ID2D1DeviceContext, b: &ID2D1SolidColorBrush, x0: f32, y0: f32, x1: f32, y1: f32, w: f32) {
+    dc.DrawLine(pt(x0, y0), pt(x1, y1), b, w, None);
+}
+
+unsafe fn arc(dc: &ID2D1DeviceContext, b: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, w: f32) {
+    let n = 14;
+    let mut prev = (cx + r * a0.to_radians().cos(), cy + r * a0.to_radians().sin());
+    for i in 1..=n {
+        let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+        let p = (cx + r * a.cos(), cy + r * a.sin());
+        line(dc, b, prev.0, prev.1, p.0, p.1, w);
+        prev = p;
+    }
+}
+
+unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &Layout, st: &DrawState) -> Result<()> {
+    let s = l.scale;
+    let a = st.bar_alpha;
+    if a < 0.01 {
+        return Ok(());
+    }
+    let b = l.bar;
+
+    if l.collapsed {
+        let a = a.max(0.35);
+        brush.SetColor(&color(0.08, 0.08, 0.1, 0.45 * a));
+        dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, 6.0 * s), brush);
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.7 * a));
+        let cx = (b.left + b.right) / 2.0;
+        let cy = (b.top + b.bottom) / 2.0;
+        line(dc, brush, cx + 1.5 * s, cy - 5.0 * s, cx - 1.5 * s, cy, 1.4 * s);
+        line(dc, brush, cx - 1.5 * s, cy, cx + 1.5 * s, cy + 5.0 * s, 1.4 * s);
+        return Ok(());
+    }
+
+    // Glas: halbtransparent dunkel, feine helle Kante
+    brush.SetColor(&color(0.09, 0.09, 0.11, 0.38 * a));
+    dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, 14.0 * s), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.16 * a));
+    dc.DrawRoundedRectangle(&rrect(b.left + 0.5, b.top + 0.5, b.right - 0.5, b.bottom - 0.5, 14.0 * s), brush, 1.0, None);
+
+    // Trennlinien
+    if let (Some(r1), Some(r2)) = (l.button_rect(Button::Close), l.button_rect(Button::Collapse)) {
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.12 * a));
+        let y = r1.bottom + 3.0 * s;
+        line(dc, brush, b.left + 12.0 * s, y, b.right - 12.0 * s, y, 1.0);
+        let y = r2.top - 3.0 * s;
+        line(dc, brush, b.left + 12.0 * s, y, b.right - 12.0 * s, y, 1.0);
+    }
+
+    let w = 1.5 * s;
+    for btn in BUTTONS {
+        let Some(r) = l.button_rect(btn) else { continue };
+        let cx = (r.left + r.right) / 2.0;
+        let cy = (r.top + r.bottom) / 2.0;
+        let u = 7.5 * s;
+        let hov = st.hovered == Some(btn);
+        if hov {
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.12 * a));
+            dc.FillRoundedRectangle(&rrect(cx - 15.0 * s, cy - 15.0 * s, cx + 15.0 * s, cy + 15.0 * s, 9.0 * s), brush);
+        }
+        let off = btn == Button::Rotate && !st.can_rotate;
+        let ia = if off { 0.3 } else if hov { 1.0 } else { 0.82 } * a;
+        brush.SetColor(&color(1.0, 1.0, 1.0, ia));
+        match btn {
+            Button::Minimize => line(dc, brush, cx - u * 0.8, cy, cx + u * 0.8, cy, w),
+            Button::Close => {
+                let k = u * 0.7;
+                line(dc, brush, cx - k, cy - k, cx + k, cy + k, w);
+                line(dc, brush, cx + k, cy - k, cx - k, cy + k, w);
+            }
+            Button::Fullscreen => {
+                let k = u * 0.85;
+                let c = u * 0.45;
+                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let (x, y) = (cx + sx * k, cy + sy * k);
+                    line(dc, brush, x, y, x - sx * c, y, w);
+                    line(dc, brush, x, y, x, y - sy * c, w);
+                }
+            }
+            Button::Pause => {
+                if st.paused {
+                    // Play-Dreieck
+                    let k = u * 0.75;
+                    line(dc, brush, cx - k * 0.6, cy - k, cx - k * 0.6, cy + k, w);
+                    line(dc, brush, cx - k * 0.6, cy - k, cx + k, cy, w);
+                    line(dc, brush, cx - k * 0.6, cy + k, cx + k, cy, w);
+                } else {
+                    line(dc, brush, cx - u * 0.35, cy - u * 0.75, cx - u * 0.35, cy + u * 0.75, w);
+                    line(dc, brush, cx + u * 0.35, cy - u * 0.75, cx + u * 0.35, cy + u * 0.75, w);
+                }
+            }
+            Button::Volume => {
+                let x = cx - u * 0.55;
+                // Lautsprecher
+                line(dc, brush, x - u * 0.45, cy - u * 0.3, x - u * 0.45, cy + u * 0.3, w);
+                line(dc, brush, x - u * 0.45, cy - u * 0.3, x - u * 0.1, cy - u * 0.3, w);
+                line(dc, brush, x - u * 0.45, cy + u * 0.3, x - u * 0.1, cy + u * 0.3, w);
+                line(dc, brush, x - u * 0.1, cy - u * 0.3, x + u * 0.35, cy - u * 0.75, w);
+                line(dc, brush, x - u * 0.1, cy + u * 0.3, x + u * 0.35, cy + u * 0.75, w);
+                line(dc, brush, x + u * 0.35, cy - u * 0.75, x + u * 0.35, cy + u * 0.75, w);
+                if st.muted || st.volume <= 0.0 {
+                    let k = u * 0.3;
+                    let (mx, my) = (x + u * 1.05, cy);
+                    line(dc, brush, mx - k, my - k, mx + k, my + k, w);
+                    line(dc, brush, mx + k, my - k, mx - k, my + k, w);
+                } else {
+                    if st.volume > 0.05 {
+                        arc(dc, brush, x + u * 0.35, cy, u * 0.45, -45.0, 45.0, w);
+                    }
+                    if st.volume > 0.5 {
+                        arc(dc, brush, x + u * 0.35, cy, u * 0.85, -45.0, 45.0, w);
+                    }
+                }
+                // Pegel als feiner Balken unten
+                let bw = 18.0 * s;
+                let by = r.bottom - 5.0 * s;
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.18 * a));
+                line(dc, brush, cx - bw / 2.0, by, cx + bw / 2.0, by, 2.0 * s);
+                brush.SetColor(&color(1.0, 1.0, 1.0, ia));
+                line(dc, brush, cx - bw / 2.0, by, cx - bw / 2.0 + bw * st.volume, by, 2.0 * s);
+            }
+            Button::Settings => {
+                // Drei Schieberegler
+                let k = u * 0.95;
+                let r = u * 0.26;
+                for (dy, kx) in [(-0.62f32, 0.35f32), (0.0, -0.4), (0.62, 0.1)] {
+                    let y = cy + dy * u;
+                    let x = cx + kx * u;
+                    line(dc, brush, cx - k, y, x - r, y, w);
+                    line(dc, brush, x + r, y, cx + k, y, w);
+                    arc(dc, brush, x, y, r, 0.0, 360.0, w);
+                }
+            }
+            Button::Rotate => {
+                // Pfeil im Kreis (Drehen)
+                arc(dc, brush, cx, cy, u * 0.75, -60.0, 210.0, w);
+                let a = (-60.0f32).to_radians();
+                let (ex, ey) = (cx + u * 0.75 * a.cos(), cy + u * 0.75 * a.sin());
+                line(dc, brush, ex, ey, ex - u * 0.5, ey - u * 0.05, w);
+                line(dc, brush, ex, ey, ex + u * 0.05, ey + u * 0.5, w);
+            }
+            Button::Disconnect => {
+                arc(dc, brush, cx, cy + u * 0.1, u * 0.8, -55.0, 235.0, w);
+                line(dc, brush, cx, cy - u * 0.95, cx, cy - u * 0.05, w);
+            }
+            Button::Collapse => {
+                let k = u * 0.5;
+                line(dc, brush, cx - k * 0.5, cy - k, cx + k * 0.5, cy, w);
+                line(dc, brush, cx + k * 0.5, cy, cx - k * 0.5, cy + k, w);
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Einstellungsmenü (liegt als Glas-Karte über dem Handy-Bildschirm)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuHit {
+    Close,
+    Name,
+    /// Auswahl: (Zeile, Option)
+    Choice(u8, u8),
+    /// Gehäusefarbe (Index in der Farbliste des Modells)
+    Color(u8),
+    Forget,
+    OpenFile,
+}
+
+/// Zeilen mit Auswahlknöpfen
+pub const MENU_ROWS: [(&str, &[&str]); 6] = [
+    ("Auflösung", &["Auto", "1080p", "1440p"]),
+    ("Bildrate (max.)", &["60", "120"]),
+    ("Glättung gegen WLAN-Ruckler", &["Aus", "Leicht", "Stark"]),
+    ("Drehrichtung", &["Links", "Rechts"]),
+    ("Fotos & Videos", &["Hochkant lassen", "Passend drehen"]),
+    ("PIN beim ersten Verbinden", &["An", "Aus"]),
+];
+
+pub struct MenuState {
+    pub name: String,
+    pub editing: bool,
+    /// gewählte Option je Zeile (255 = keine)
+    pub chosen: [u8; 6],
+    pub note: String,
+    pub hovered: Option<MenuHit>,
+}
+
+/// Bausteine des Menüs (Höhe in DIP)
+#[derive(Clone, Copy)]
+enum Block {
+    Name,
+    Colors,
+    Row(u8),
+    Forget,
+    File,
+}
+
+impl Block {
+    fn height(self) -> f32 {
+        match self {
+            Block::Name => 58.0,
+            Block::Colors => 62.0,
+            Block::Row(_) => 56.0,
+            Block::Forget => 40.0,
+            Block::File => 22.0,
+        }
+    }
+}
+
+const MENU_PAD: f32 = 16.0;
+const MENU_HEAD: f32 = 40.0;
+const COL_W: f32 = 270.0;
+const ONE_COL: [Block; 10] = [
+    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Forget, Block::File,
+];
+
+struct MenuGeo {
+    panel: D2D_RECT_F,
+    u: f32,
+    labels: Vec<(&'static str, D2D_RECT_F)>,
+    hits: Vec<(MenuHit, D2D_RECT_F)>,
+}
+
+impl Layout {
+    fn menu_area(&self) -> D2D_RECT_F {
+        if self.fullscreen {
+            rect(0.0, 0.0, self.w, self.h)
+        } else {
+            let p = self.phone_box();
+            let i = self.phone_w * 0.07;
+            rect(p.left + i, p.top + i, p.right - i, p.bottom - i)
+        }
+    }
+
+    fn menu_geo(&self) -> MenuGeo {
+        let area = self.menu_area();
+        let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+        let colh = |bs: &[Block]| bs.iter().map(|b| b.height()).sum::<f32>();
+        // eine Spalte (hochkant) oder zwei Spalten (quer) – was größer dargestellt werden kann
+        let one = (MENU_PAD * 2.0 + COL_W, MENU_PAD * 2.0 + MENU_HEAD + colh(&ONE_COL));
+        let (c1, c2) = ONE_COL.split_at(5);
+        let two = (MENU_PAD * 3.0 + COL_W * 2.0, MENU_PAD * 2.0 + MENU_HEAD + colh(c1).max(colh(c2)));
+        let fit = |(w, h): (f32, f32)| self.scale.min(aw / w).min(ah / h).max(0.3);
+        let (cols, (w, h), u) = if fit(two) > fit(one) * 1.05 { (2, two, fit(two)) } else { (1, one, fit(one)) };
+        let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+        let panel = rect(cx - w * u / 2.0, cy - h * u / 2.0, cx + w * u / 2.0, cy + h * u / 2.0);
+
+        let pad = MENU_PAD * u;
+        let mut labels = vec![];
+        let mut hits = vec![(MenuHit::Close, rect(panel.right - pad - 28.0 * u, panel.top + pad, panel.right - pad, panel.top + pad + 28.0 * u))];
+        let columns: Vec<&[Block]> = if cols == 2 { vec![c1, c2] } else { vec![&ONE_COL[..]] };
+        for (ci, blocks) in columns.into_iter().enumerate() {
+            let l = panel.left + pad + ci as f32 * (COL_W * u + pad);
+            let r = l + COL_W * u;
+            let mut y = panel.top + pad + MENU_HEAD * u;
+            for b in blocks {
+                match *b {
+                    Block::Name => {
+                        labels.push(("Name in der AirPlay-Liste", rect(l, y, r, y + 18.0 * u)));
+                        hits.push((MenuHit::Name, rect(l, y + 20.0 * u, r, y + 50.0 * u)));
+                    }
+                    Block::Colors => {
+                        labels.push(("Gehäusefarbe", rect(l, y, r, y + 18.0 * u)));
+                        match self.shape.model {
+                            Some(m) => {
+                                let d = 28.0 * u;
+                                let g = 10.0 * u;
+                                for j in 0..m.farben.len() {
+                                    let x = l + 2.0 * u + j as f32 * (d + g);
+                                    hits.push((MenuHit::Color(j as u8), rect(x, y + 22.0 * u, x + d, y + 22.0 * u + d)));
+                                }
+                            }
+                            None => labels.push(("Passend zum iPhone, sobald es verbunden ist", rect(l, y + 24.0 * u, r, y + 46.0 * u))),
+                        }
+                    }
+                    Block::Row(i) => {
+                        let (name, opts) = MENU_ROWS[i as usize];
+                        labels.push((name, rect(l, y, r, y + 18.0 * u)));
+                        let n = opts.len() as f32;
+                        let g = 4.0 * u;
+                        let bw = (r - l - g * (n - 1.0)) / n;
+                        for j in 0..opts.len() {
+                            let x = l + j as f32 * (bw + g);
+                            hits.push((MenuHit::Choice(i, j as u8), rect(x, y + 20.0 * u, x + bw, y + 48.0 * u)));
+                        }
+                    }
+                    Block::Forget => hits.push((MenuHit::Forget, rect(l, y + 4.0 * u, r, y + 32.0 * u))),
+                    Block::File => hits.push((MenuHit::OpenFile, rect(l, y, r, y + 20.0 * u))),
+                }
+                y += b.height() * u;
+            }
+        }
+        MenuGeo { panel, u, labels, hits }
+    }
+
+    /// Rechteck des Menüs und Maßstab (Pixel pro DIP)
+    pub fn menu_panel(&self) -> (D2D_RECT_F, f32) {
+        let g = self.menu_geo();
+        (g.panel, g.u)
+    }
+
+    pub fn menu_items(&self) -> Vec<(MenuHit, D2D_RECT_F)> {
+        self.menu_geo().hits
+    }
+
+    pub fn menu_at(&self, x: f32, y: f32) -> Option<MenuHit> {
+        self.menu_items().into_iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| h)
+    }
+}
+
+thread_local! {
+    static MENU_FONTS: RefCell<Vec<(i32, bool, IDWriteTextFormat)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Linksbündige (oder zentrierte) Schrift fürs Menü, zwischengespeichert
+unsafe fn menu_font(dw: &IDWriteFactory, size: f32, bold: bool, center: bool) -> Result<IDWriteTextFormat> {
+    let key = (size * 10.0) as i32 * 2 + center as i32;
+    if let Some(f) = MENU_FONTS.with(|m| m.borrow().iter().find(|(k, b, _)| *k == key && *b == bold).map(|x| x.2.clone())) {
+        return Ok(f);
+    }
+    let f = dw.CreateTextFormat(
+        w!("Segoe UI Variable Text"),
+        None,
+        if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        size,
+        w!("de-de"),
+    )?;
+    f.SetTextAlignment(if center { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
+    f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+    MENU_FONTS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 16 {
+            m.clear();
+        }
+        m.push((key, bold, f.clone()));
+    });
+    Ok(f)
+}
+
+unsafe fn text(dc: &ID2D1DeviceContext, f: &IDWriteTextFormat, s: &str, r: D2D_RECT_F, b: &ID2D1SolidColorBrush) {
+    let t: Vec<u16> = s.encode_utf16().collect();
+    dc.DrawText(&t, f, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+}
+
+unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, m: &MenuState) -> Result<()> {
+    let (p, u) = l.menu_panel();
+    let pad = MENU_PAD * u;
+    // Abdunkeln + Glas-Karte
+    brush.SetColor(&color(0.0, 0.0, 0.0, 0.25));
+    dc.FillRoundedRectangle(&rrect(p.left - 4.0 * u, p.top - 4.0 * u, p.right + 4.0 * u, p.bottom + 4.0 * u, 22.0 * u), brush);
+    brush.SetColor(&color(0.10, 0.10, 0.12, 0.93));
+    dc.FillRoundedRectangle(&rrect(p.left, p.top, p.right, p.bottom, 18.0 * u), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+    dc.DrawRoundedRectangle(&rrect(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5, 18.0 * u), brush, 1.0, None);
+
+    let title = menu_font(dw, 17.0 * u, true, false)?;
+    let label = menu_font(dw, 11.5 * u, false, false)?;
+    let body = menu_font(dw, 13.0 * u, false, false)?;
+    let center = menu_font(dw, 13.0 * u, false, true)?;
+    let small = menu_font(dw, 11.0 * u, false, true)?;
+
+    let geo = l.menu_geo();
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+    text(dc, &title, "Einstellungen", rect(p.left + pad, p.top + pad, p.right - pad - 30.0 * u, p.top + pad + 28.0 * u), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.55));
+    for (t, r) in &geo.labels {
+        text(dc, &label, t, *r, brush);
+    }
+
+    for &(hit, r) in &geo.hits {
+        let hov = m.hovered == Some(hit);
+        match hit {
+            MenuHit::Close => {
+                if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.12));
+                    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
+                }
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
+                let (cx, cy, k) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, 5.0 * u);
+                line(dc, brush, cx - k, cy - k, cx + k, cy + k, 1.5 * u);
+                line(dc, brush, cx + k, cy - k, cx - k, cy + k, 1.5 * u);
+            }
+            MenuHit::Name => {
+                brush.SetColor(&color(1.0, 1.0, 1.0, if hov || m.editing { 0.12 } else { 0.07 }));
+                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
+                if m.editing {
+                    brush.SetColor(&hex(0x3d8bff, 1.0));
+                    dc.DrawRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush, 1.5 * u, None);
+                }
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
+                let t = if m.editing { format!("{}|", m.name) } else { m.name.clone() };
+                text(dc, &body, &t, rect(r.left + 10.0 * u, r.top, r.right - 10.0 * u, r.bottom), brush);
+            }
+            MenuHit::Choice(i, j) => {
+                let on = m.chosen[i as usize] == j;
+                if on {
+                    brush.SetColor(&hex(0x3d8bff, 1.0));
+                } else {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, if hov { 0.14 } else { 0.07 }));
+                }
+                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, if on { 1.0 } else { 0.85 }));
+                text(dc, &center, MENU_ROWS[i as usize].1[j as usize], r, brush);
+            }
+            MenuHit::Color(j) => {
+                let Some(f) = l.shape.model.and_then(|m| m.farben.get(j as usize)) else { continue };
+                let on = l.shape.color.is_some_and(|c| c == *f);
+                let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+                let rad = (r.right - r.left) / 2.0;
+                if on || hov {
+                    brush.SetColor(&if on { hex(0x3d8bff, 1.0) } else { color(1.0, 1.0, 1.0, 0.4) });
+                    dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: rad, radiusY: rad }, brush, 2.0 * u, None);
+                }
+                brush.SetColor(&hex(f.rand, 1.0));
+                let ir = rad - 4.0 * u;
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: ir, radiusY: ir }, brush);
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.25));
+                dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: ir, radiusY: ir }, brush, 1.0, None);
+                if on {
+                    // Modell und Farbname rechts neben der Überschrift
+                    let name = format!("{} · {}", l.shape.model.map(|m| m.name).unwrap_or(""), f.name);
+                    let right = menu_font(dw, 11.5 * u, false, false)?;
+                    right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
+                    let lr = geo.labels.iter().find(|(t, _)| *t == "Gehäusefarbe").map(|x| x.1).unwrap_or(r);
+                    text(dc, &right, &name, lr, brush);
+                    right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                }
+            }
+            MenuHit::Forget => {
+                brush.SetColor(&color(1.0, 0.35, 0.35, if hov { 0.22 } else { 0.12 }));
+                dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 8.0 * u), brush);
+                brush.SetColor(&color(1.0, 0.6, 0.6, 1.0));
+                text(dc, &center, "Gekoppelte iPhones vergessen", r, brush);
+            }
+            MenuHit::OpenFile => {
+                brush.SetColor(&color(1.0, 1.0, 1.0, if hov { 0.8 } else { 0.45 }));
+                let t = if m.note.is_empty() { "Einstellungsdatei öffnen" } else { m.note.as_str() };
+                text(dc, &small, t, r, brush);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Kurzer Hinweis, was ein Knopf macht (links neben der Leiste)
+unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, st: &DrawState) -> Result<()> {
+    let Some((btn, a)) = st.tooltip else { return Ok(()) };
+    let a = a * st.bar_alpha;
+    if a < 0.02 {
+        return Ok(());
+    }
+    let Some(r) = l.button_rect(btn) else { return Ok(()) };
+    let t = match btn {
+        Button::Minimize => "Minimieren",
+        Button::Close => "Beenden",
+        Button::Fullscreen if st.fullscreen_on => "Vollbild beenden (Esc)",
+        Button::Fullscreen => "Vollbild (F11)",
+        Button::Pause if st.paused => "Fortsetzen (Leertaste)",
+        Button::Pause => "Pause (Leertaste)",
+        Button::Rotate if st.can_rotate => "Drehen",
+        Button::Rotate => "Drehen (nur bei Fotos/Videos)",
+        Button::Volume if st.muted => "Ton an · Mausrad: Lautstärke",
+        Button::Volume => "Ton aus · Mausrad: Lautstärke",
+        Button::Settings => "Einstellungen",
+        Button::Disconnect => "Verbindung trennen",
+        Button::Collapse if l.collapsed => "Leiste ausklappen",
+        Button::Collapse => "Leiste einklappen",
+    };
+    let s = l.scale;
+    let f = menu_font(dw, 12.0 * s, false, false)?;
+    let w16: Vec<u16> = t.encode_utf16().collect();
+    let layout = dw.CreateTextLayout(&w16, &f, 1000.0 * s, 40.0 * s)?;
+    let mut m = DWRITE_TEXT_METRICS::default();
+    layout.GetMetrics(&mut m)?;
+    let (pw, ph) = (m.width + 20.0 * s, 26.0 * s);
+    let cy = (r.top + r.bottom) / 2.0;
+    let right = l.bar.left - 8.0 * s;
+    let bx = rect(right - pw, cy - ph / 2.0, right, cy + ph / 2.0);
+    brush.SetColor(&color(0.08, 0.08, 0.1, 0.9 * a));
+    dc.FillRoundedRectangle(&rrect(bx.left, bx.top, bx.right, bx.bottom, 8.0 * s), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.14 * a));
+    dc.DrawRoundedRectangle(&rrect(bx.left + 0.5, bx.top + 0.5, bx.right - 0.5, bx.bottom - 0.5, 8.0 * s), brush, 1.0, None);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.95 * a));
+    dc.DrawTextLayout(pt(bx.left + 10.0 * s, cy - m.height / 2.0), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    Ok(())
+}
+
+/// Videobild weichgezeichnet in den Bildschirmbereich zeichnen
+unsafe fn blur_video(
+    dc: &ID2D1DeviceContext,
+    bitmap: &ID2D1Bitmap1,
+    content: &D2D1_ROUNDED_RECT,
+    k: f32,
+    ox: f32,
+    oy: f32,
+    rot: Matrix3x2,
+) -> Result<()> {
+    let fx = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+    fx.SetInput(0, bitmap, true);
+    let sd: f32 = 14.0 / k.max(0.05); // ca. 14 Bildschirmpunkte Unschärfe
+    fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sd.to_le_bytes())?;
+    fx.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes())?;
+    fx.SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32).to_le_bytes())?;
+    let factory = dc.GetFactory()?;
+    let geo = factory.CreateRoundedRectangleGeometry(content)?;
+    let params = D2D1_LAYER_PARAMETERS1 {
+        contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+        geometricMask: std::mem::ManuallyDrop::new(Some(geo.cast()?)),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: 1.0,
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+    };
+    dc.PushLayer(&params, None);
+    let scale = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: ox, M32: oy };
+    dc.SetTransform(&(scale * rot));
+    let out = fx.GetOutput()?;
+    dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    dc.SetTransform(&rot);
+    dc.PopLayer();
+    // Kurz abdunkeln, damit die Schrift im Menü gut lesbar ist
+    let b = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.25), None)?;
+    dc.FillRoundedRectangle(content, &b);
+    let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+    Ok(())
+}

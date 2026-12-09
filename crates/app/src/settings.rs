@@ -1,0 +1,198 @@
+//! Einstellungen und Datenordner (%APPDATA%\iPhoneSpiegel).
+//!
+//! `einstellungen.txt` (wird beim ersten Start angelegt):
+//!   name=iPhoneSpiegel        Name, der am iPhone in der Liste erscheint
+//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, damit das iPhone
+//!                             hochkant und quer in hoher Auflösung sendet)
+//!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
+//!   pin=an                    beim ersten Verbinden PIN abfragen (an/aus)
+//!   drehrichtung=rechts       Richtung, in die sich der Rahmen bei Querformat dreht (links/rechts)
+//!   glaettung=leicht          kleiner Puffer gegen WLAN-Schwankungen (aus/leicht/stark)
+//!   fotos_drehen=an           Fotos/Videos im Querformat quer anzeigen (an/aus)
+//!   protokoll=normal          „ausführlich“ schreibt alles vom AirPlay-Dienst mit (Fehlersuche)
+//!   fenster=x,y,breite        zuletzt benutzte Fensterposition (wird automatisch gespeichert)
+//!   modell=iPhone18,1         zuletzt verbundenes iPhone (Rahmen passt schon beim Start)
+//!   farbe_iphone18,1=Silber   gewählte Gehäusefarbe je Modell (im Menü wählbar)
+
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub dir: PathBuf,
+    pub name: String,
+    pub size: (u32, u32),
+    pub fps: u32,
+    pub pin: bool,
+    /// Querlage: -90 (links herum) oder 90 (rechts herum)
+    pub turn: f32,
+    /// Glättung: 0 = aus, 1 = leicht, 2 = stark
+    pub smooth: u8,
+    /// Fotos/Videos im Querformat auch quer anzeigen
+    pub media_rotate: bool,
+    /// Fensterposition und Handybreite (x, y, Breite in Pixeln)
+    pub window: Option<(i32, i32, f32)>,
+    /// ausführliches Protokoll des AirPlay-Dienstes (zur Fehlersuche)
+    pub debug_log: bool,
+    /// Lautstärke der App (0..1), wird beim Beenden gespeichert
+    pub volume: f32,
+    /// zuletzt verbundenes iPhone (Modellkennung, z. B. "iPhone18,1")
+    pub last_model: Option<String>,
+    /// Gehäusefarbe je Modellkennung (Kennung klein geschrieben, Farbname)
+    pub colors: Vec<(String, String)>,
+}
+
+/// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
+pub const AUTO_SIZE: (u32, u32) = (2160, 2160);
+
+const DEFAULT: &str = "# Einstellungen für iPhoneSpiegel (nach Änderung App neu starten)\n\
+name=iPhoneSpiegel\n\
+aufloesung=auto\n\
+fps=120\n\
+pin=an\n\
+drehrichtung=rechts\n\
+glaettung=leicht\n\
+fotos_drehen=an\n";
+
+impl Settings {
+    pub fn load() -> Self {
+        let dir = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("iPhoneSpiegel");
+        let _ = fs::create_dir_all(&dir);
+        // Protokolle klein halten: über 5 MB → in .alt.log verschieben
+        for name in ["airplay.log", "app.log"] {
+            let f = dir.join(name);
+            if fs::metadata(&f).map(|m| m.len() > 5 << 20).unwrap_or(false) {
+                let _ = fs::rename(&f, dir.join(name.replace(".log", ".alt.log")));
+            }
+        }
+        let file = dir.join("einstellungen.txt");
+        if !file.exists() {
+            let _ = fs::write(&file, DEFAULT);
+        }
+        let mut text = fs::read_to_string(&file).unwrap_or_else(|_| DEFAULT.to_string());
+        // Alte Standardwerte (vor 09.12.2026) auf die neuen umstellen
+        if text.contains("aufloesung=1920x1080") && text.contains("fps=60") && !text.contains("drehrichtung") {
+            text = text
+                .replace("aufloesung=1920x1080", "aufloesung=auto")
+                .replace("fps=60", "fps=120");
+            text.push_str("drehrichtung=rechts\n");
+            let _ = fs::write(&file, &text);
+        }
+        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new() };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            match k.trim().to_lowercase().as_str() {
+                "name" if !v.is_empty() => s.name = v.chars().take(40).collect(),
+                "aufloesung" if v.eq_ignore_ascii_case("auto") => s.size = AUTO_SIZE,
+                "aufloesung" => {
+                    if let Some((w, h)) = v.split_once(['x', 'X']) {
+                        if let (Ok(w), Ok(h)) = (w.trim().parse(), h.trim().parse()) {
+                            s.size = (w, h);
+                        }
+                    }
+                }
+                "fps" => s.fps = v.parse().unwrap_or(60).clamp(15, 120),
+                "pin" => s.pin = !matches!(v.to_lowercase().as_str(), "aus" | "off" | "nein" | "0"),
+                "drehrichtung" => {
+                    s.turn = if matches!(v.to_lowercase().as_str(), "links" | "left") { -90.0 } else { 90.0 }
+                }
+                "glaettung" => {
+                    s.smooth = match v.to_lowercase().as_str() {
+                        "aus" | "0" => 0,
+                        "stark" | "2" => 2,
+                        _ => 1,
+                    }
+                }
+                "lautstaerke" => s.volume = v.parse::<f32>().map(|x| x / 100.0).unwrap_or(0.8).clamp(0.0, 1.0),
+                "protokoll" => s.debug_log = v.to_lowercase().starts_with("ausf"),
+                "modell" if v.starts_with("iPhone") => s.last_model = Some(v.to_string()),
+                k if k.starts_with("farbe_") && !v.is_empty() => s.colors.push((k["farbe_".len()..].to_string(), v.to_string())),
+                "fotos_drehen" => s.media_rotate = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
+                "fenster" => {
+                    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if p.len() == 3 && p[2] > 50.0 {
+                        s.window = Some((p[0] as i32, p[1] as i32, p[2]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// Alle Werte in `einstellungen.txt` schreiben (vom Einstellungsmenü aus)
+    pub fn save(&self) {
+        let size = if self.size == AUTO_SIZE { "auto".to_string() } else { format!("{}x{}", self.size.0, self.size.1) };
+        let text = format!(
+            "# Einstellungen für iPhoneSpiegel (werden auch im Menü in der App geändert)\n\
+             name={}\naufloesung={}\nfps={}\npin={}\ndrehrichtung={}\nglaettung={}\nfotos_drehen={}\nlautstaerke={}\n{}",
+            self.name,
+            size,
+            self.fps,
+            if self.pin { "an" } else { "aus" },
+            if self.turn < 0.0 { "links" } else { "rechts" },
+            ["aus", "leicht", "stark"][self.smooth.min(2) as usize],
+            if self.media_rotate { "an" } else { "aus" },
+            (self.volume * 100.0).round() as i32,
+            self.window.map(|(x, y, w)| format!("fenster={x},{y},{w:.0}\n")).unwrap_or_default()
+        );
+        let mut text = if self.debug_log { text + "protokoll=ausführlich\n" } else { text };
+        if let Some(m) = &self.last_model {
+            text += &format!("modell={m}\n");
+        }
+        for (id, name) in &self.colors {
+            text += &format!("farbe_{id}={name}\n");
+        }
+        let _ = fs::write(self.dir.join("einstellungen.txt"), text);
+    }
+
+    /// Ausgewählte Optionen für das Menü (Reihenfolge wie `ui::MENU_ROWS`)
+    pub fn menu_choices(&self) -> [u8; 6] {
+        let res = match self.size {
+            AUTO_SIZE => 0,
+            (1920, 1080) => 1,
+            (2560, 1440) => 2,
+            _ => 255,
+        };
+        let fps = if self.fps >= 120 { 1 } else if self.fps == 60 { 0 } else { 255 };
+        [
+            res,
+            fps,
+            self.smooth.min(2),
+            if self.turn < 0.0 { 0 } else { 1 },
+            self.media_rotate as u8,
+            if self.pin { 0 } else { 1 },
+        ]
+    }
+
+    /// gespeicherte Gehäusefarbe für ein Modell
+    pub fn color_for(&self, id: &str) -> Option<&str> {
+        let id = id.to_lowercase();
+        self.colors.iter().find(|(k, _)| *k == id).map(|(_, v)| v.as_str())
+    }
+
+    pub fn set_color(&mut self, id: &str, name: &str) {
+        let id = id.to_lowercase();
+        self.colors.retain(|(k, _)| *k != id);
+        self.colors.push((id, name.to_string()));
+    }
+
+    pub fn log(&self, msg: &str) {
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("app.log")) {
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "[{t}] {msg}");
+        }
+    }
+}

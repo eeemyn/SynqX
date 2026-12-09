@@ -1,0 +1,22 @@
+﻿iPhoneSpiegel 1.0.0
+===================
+
+Zeigt dein iPhone auf dem PC an (per AirPlay über WLAN).
+
+Verbinden
+1. iPhone und PC müssen im selben Heimnetz sein.
+2. iPhone: Kontrollzentrum öffnen → Bildschirmsynchronisierung → „iPhoneSpiegel“.
+3. Beim ersten Mal die PIN eingeben, die im App-Fenster steht.
+
+Wenn das iPhone „iPhoneSpiegel“ nicht findet
+- Windows-Einstellungen → Netzwerk und Internet → dein Netzwerk → Netzwerkprofil „Privat“.
+  (In „öffentlichen“ Netzen ist der Empfang aus Sicherheitsgründen gesperrt.)
+
+Bedienung
+- Handy ziehen = Fenster verschieben, Ecke unten rechts = Größe ändern
+- Doppelklick oder F11 = Vollbild, Esc = zurück, Leertaste = Pause
+- Schieberegler-Symbol = Einstellungen, Tray-Symbol unten rechts = Anzeigen/Beenden
+
+Lizenz
+iPhoneSpiegel nutzt UxPlay (GPL-3.0) und FFmpeg. Der vollständige Quellcode liegt
+im Installationsordner (Quellcode-*.zip). Lizenztext: LICENSE.txt

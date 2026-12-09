@@ -1,0 +1,5 @@
+target/
+paket/dist/
+paket/Ausgabe/
+bridge/build/
+*.log

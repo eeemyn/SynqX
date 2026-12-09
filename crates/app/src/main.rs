@@ -1,0 +1,1779 @@
+//! iPhoneSpiegel – spiegelt das iPhone per AirPlay auf den Windows-PC.
+//!
+//! Ein rahmenloses, transparentes Fenster zeigt ein schwebendes iPhone (Rahmen passend
+//! zum erkannten Modell) mit gläserner, minimalistischer Seitenleiste rechts.
+//! Das Bild kommt von `airplay-bridge.exe` (UxPlay-Protokollkern), wird auf der
+//! Grafikkarte dekodiert und ohne Umweg über DirectComposition angezeigt.
+//!
+//! Bedienung:
+//!   Leertaste  Pause an/aus
+//!   F11 / Doppelklick aufs Handy   Vollbild an/aus,  Esc  Vollbild/Menü verlassen
+//!   Mausrad über dem Lautsprecher  Lautstärke,  Klick darauf  stumm
+//!   Schieberegler-Symbol  Einstellungsmenü;  Tray-Symbol  Anzeigen/Einstellungen/Beenden
+
+#![windows_subsystem = "windows"]
+
+mod modelle;
+mod settings;
+mod ui;
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    TIMER_ALL_ACCESS,
+};
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use settings::Settings;
+use ui::{Button, Layout, Shape, Style};
+
+/// Eingaben, die die Fensterprozedur sammelt und die Hauptschleife abarbeitet.
+/// So wird der App-Zustand nie innerhalb der Fensterprozedur verändert
+/// (SetWindowPos ruft die Prozedur verschachtelt auf).
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    MouseMove(f32, f32),
+    MouseLeave,
+    Click(f32, f32),
+    Wheel(f32, f32, i16),
+    Key(u16),
+    Char(u16),
+    DoubleClickPhone,
+    Resized,
+    DpiChanged(u32, RECT),
+    Close,
+    TrayShow,
+    TraySettings,
+}
+
+thread_local! {
+    static INPUTS: RefCell<Vec<Input>> = const { RefCell::new(Vec::new()) };
+    /// Aktuelles Layout (Kopie) für Hit-Tests und Seitenverhältnis in der Fensterprozedur.
+    static LAYOUT: Cell<Option<Layout>> = const { Cell::new(None) };
+    static TRACKING: Cell<bool> = const { Cell::new(false) };
+}
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Monotone Uhr in Nanosekunden (QueryPerformanceCounter, wie in airplay-bridge)
+fn qpc_ns() -> u64 {
+    let (mut c, mut f) = (0i64, 0i64);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut c);
+        let _ = QueryPerformanceFrequency(&mut f);
+    }
+    let f = f.max(1) as u64;
+    let c = c.max(0) as u64;
+    (c / f) * 1_000_000_000 + (c % f) * 1_000_000_000 / f
+}
+
+/// App-Symbol zur Laufzeit zeichnen: kleines iPhone mit Farbverlauf und Dynamic Island
+unsafe fn make_icon(size: i32) -> HICON {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let Ok(color) = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else { return HICON::default() };
+    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+    let s = size as f32;
+    // Abstand zu einem abgerundeten Rechteck (negativ = innen)
+    let sdf = |x: f32, y: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32| {
+        let qx = (x - cx).abs() - (hw - r);
+        let qy = (y - cy).abs() - (hh - r);
+        let ox = qx.max(0.0);
+        let oy = qy.max(0.0);
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    };
+    let (cx, cy, hw, hh, r) = (s / 2.0, s / 2.0, s * 0.27, s * 0.46, s * 0.12);
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d_body = sdf(fx, fy, cx, cy, hw, hh, r);
+            let d_screen = sdf(fx, fy, cx, cy, hw - s * 0.045, hh - s * 0.045, r * 0.75);
+            let d_island = sdf(fx, fy, cx, cy - hh + s * 0.1, s * 0.08, s * 0.03, s * 0.03);
+            let a_body = (0.5 - d_body).clamp(0.0, 1.0);
+            let a_screen = (0.5 - d_screen).clamp(0.0, 1.0);
+            let a_island = (0.5 - d_island).clamp(0.0, 1.0);
+            // Rahmen hellgrau, Bildschirm Verlauf lila → petrol, Island schwarz
+            let t = (fy / s).clamp(0.0, 1.0);
+            let scr = [0x2b as f32 * (1.0 - t) + 0x0b as f32 * t, 0x1f as f32 * (1.0 - t) + 0x5d as f32 * t, 0x5c as f32 * (1.0 - t) + 0x7a as f32 * t];
+            let frame = [0xd8 as f32, 0xda as f32, 0xde as f32];
+            let mut c = [0f32; 3];
+            for i in 0..3 {
+                c[i] = frame[i] * (1.0 - a_screen) + scr[i] * a_screen;
+                c[i] *= 1.0 - a_island;
+            }
+            let a = a_body;
+            // vormultipliziertes BGRA
+            px[(y * size + x) as usize] = ((a * 255.0) as u32) << 24
+                | ((c[0] * a) as u32) << 16
+                | ((c[1] * a) as u32) << 8
+                | (c[2] * a) as u32;
+        }
+    }
+    let mask = CreateBitmap(size, size, 1, 1, None);
+    let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let icon = CreateIconIndirect(&info).unwrap_or_default();
+    let _ = DeleteObject(color.into());
+    let _ = DeleteObject(mask.into());
+    icon
+}
+
+/// App-Symbol aus der .exe (Ressource 1, Emins Icon). Ersatz: zur Laufzeit gezeichnetes Symbol.
+unsafe fn app_icon(size: i32) -> HICON {
+    if let Ok(inst) = GetModuleHandleW(None) {
+        if let Ok(h) = LoadImageW(Some(inst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+            return HICON(h.0);
+        }
+    }
+    make_icon(size)
+}
+
+const WM_TRAY: u32 = WM_APP + 1;
+const TRAY_SHOW: usize = 1;
+const TRAY_SETTINGS: usize = 2;
+const TRAY_QUIT: usize = 3;
+
+fn push(i: Input) {
+    INPUTS.with(|q| q.borrow_mut().push(i));
+}
+
+fn main() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        decoder::startup()?;
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = w!("iPhoneSpiegelWindow");
+        let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        // Startgröße wird nach dem Erzeugen anhand der DPI gesetzt.
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
+            class,
+            w!("iPhoneSpiegel"),
+            WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            400,
+            800,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+
+        let mut app = App::new(hwnd)?;
+        app.place_initial()?;
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        app.tray(true);
+        // Fenster-/Taskleisten-Symbol
+        let big = app_icon(GetSystemMetrics(SM_CXICON).max(32));
+        let small = app_icon(GetSystemMetrics(SM_CXSMICON).max(16));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
+        app.start_bridge();
+        app.run()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Grafik
+// ---------------------------------------------------------------------------
+
+struct Gfx {
+    d3d: ID3D11Device,
+    swapchain: IDXGISwapChain1,
+    dc: ID2D1DeviceContext,
+    _dcomp: IDCompositionDevice,
+    _target: Option<IDCompositionTarget>,
+    _visual: IDCompositionVisual,
+    dwrite: IDWriteFactory,
+    width: u32,
+    height: u32,
+}
+
+impl Gfx {
+    unsafe fn new(hwnd: HWND, width: u32, height: u32) -> Result<Self> {
+        let mut d3d: Option<ID3D11Device> = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d3d),
+            None,
+            None,
+        )?;
+        let d3d = d3d.unwrap();
+        let dxgi_device: IDXGIDevice = d3d.cast()?;
+        if let Ok(d1) = d3d.cast::<IDXGIDevice1>() {
+            // höchstens 1 Bild in der Warteschlange → geringe Verzögerung
+            let _ = d1.SetMaximumFrameLatency(1);
+        }
+        let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width.max(1),
+            Height: height.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            ..Default::default()
+        };
+        let swapchain = factory.CreateSwapChainForComposition(&dxgi_device, &desc, None)?;
+
+        let d2d_factory: ID2D1Factory1 =
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let d2d_device = d2d_factory.CreateDevice(&dxgi_device)?;
+        let dc = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
+        let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+        let visual = dcomp.CreateVisual()?;
+        visual.SetContent(&swapchain)?;
+        target.SetRoot(&visual)?;
+        dcomp.Commit()?;
+
+        let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+
+        let gfx = Self {
+            d3d,
+            swapchain,
+            dc,
+            _dcomp: dcomp,
+            _target: Some(target),
+            _visual: visual,
+            dwrite,
+            width: width.max(1),
+            height: height.max(1),
+        };
+        gfx.bind_target()?;
+        Ok(gfx)
+    }
+
+    unsafe fn bind_target(&self) -> Result<()> {
+        let surface: IDXGISurface = self.swapchain.GetBuffer(0)?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let bitmap = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        self.dc.SetTarget(&bitmap);
+        Ok(())
+    }
+
+    unsafe fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        let (width, height) = (width.max(1), height.max(1));
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+        self.dc.SetTarget(None);
+        self.swapchain.ResizeBuffers(
+            0,
+            width,
+            height,
+            DXGI_FORMAT_UNKNOWN,
+            DXGI_SWAP_CHAIN_FLAG(0),
+        )?;
+        self.width = width;
+        self.height = height;
+        self.bind_target()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App-Zustand
+// ---------------------------------------------------------------------------
+
+struct Anim {
+    from: f32,
+    to: f32,
+    start: Instant,
+    dur: f32,
+}
+
+impl Anim {
+    fn value(&self) -> (f32, bool) {
+        let t = (self.start.elapsed().as_secs_f32() / self.dur).min(1.0);
+        // easeInOutCubic
+        let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+        (self.from + (self.to - self.from) * e, t >= 1.0)
+    }
+}
+
+pub struct App {
+    hwnd: HWND,
+    gfx: Gfx,
+    scale: f32,
+    /// Breite des Handy-Körpers im Hochformat, in Pixeln.
+    phone_w: f32,
+    landscape: bool,
+    angle: f32,
+    /// zuletzt gesehene Bildgröße (für das Log)
+    last_size: (u32, u32),
+    /// Foto-/Video-Modus von iOS: sichtbarer Ausschnitt ohne schwarze Ränder
+    crop: Option<[f32; 4]>,
+    /// offenes Einstellungsmenü
+    menu: Option<ui::MenuState>,
+    /// Netz-Statistik: Ankunftszeit des letzten Videopakets (ns) und größte Lücke (ms)
+    net_last: u64,
+    /// Zeitpunkt der Verbindungsanfrage (für „erstes Bild nach … ms“)
+    connect_at: Option<Instant>,
+    net_gap: f32,
+    crop_at: Option<Instant>,
+    /// iOS zeigt ein Foto/Video formatfüllend (Haltung unbekannt)
+    media_mode: bool,
+    /// im Foto-Modus von Hand gedreht: nicht automatisch zurückdrehen
+    manual_rot: bool,
+    /// Knopf unter der Maus und seit wann (für den Hinweistext)
+    tip: Option<(Button, Instant)>,
+    /// in dieser Verbindung kam schon Ton ohne Bild
+    audio_session: bool,
+    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// Statistik fürs Log: Bilder und größte Lücke
+    stat_start: Instant,
+    stat_frames: u32,
+    stat_gap: f32,
+    stat_last: Option<Instant>,
+    rot_anim: Option<Anim>,
+    paused: bool,
+    fullscreen: bool,
+    saved_rect: RECT,
+    collapsed: bool,
+    volume: f32,
+    muted: bool,
+    hover: bool,
+    mouse: (f32, f32),
+    bar_alpha: f32,
+    last_frame: Instant,
+    running: bool,
+    // ---- Verbindung ----
+    settings: Settings,
+    shape: Shape,
+    /// (Generation, Ereignis): Ereignisse eines alten, beendeten Dienstes werden ignoriert
+    events: Receiver<(u32, airplay::Event)>,
+    event_tx: std::sync::mpsc::Sender<(u32, airplay::Event)>,
+    generation: u32,
+    wake: HANDLE,
+    /// genauer Wecker für die gleichmäßige Bildausgabe
+    timer: HANDLE,
+    /// letzter Ton vom iPhone (QPC-ns)
+    audio_at: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Bilder, die auf ihren Anzeigezeitpunkt warten: (Aufnahme-ns, Ankunft-ns, Daten)
+    vq: VecDeque<(u64, u64, Vec<u8>)>,
+    /// Laufzeit-Messungen (Ankunft, Ankunft − Aufnahme) der letzten 2 s
+    offs: VecDeque<(u64, i64)>,
+    bridge: Option<airplay::Bridge>,
+    restart_at: Option<Instant>,
+    player: audio::Player,
+    decoder: Option<decoder::Decoder>,
+    video: Option<Video>,
+    pin: Option<(String, Instant)>,
+    client_name: Option<String>,
+    connected: bool,
+    problem: Option<String>,
+    dirty: bool,
+}
+
+struct Video {
+    bitmap: ID2D1Bitmap1,
+    texture: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+}
+
+impl App {
+    unsafe fn new(hwnd: HWND) -> Result<Self> {
+        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let gfx = Gfx::new(hwnd, 400, 800)?;
+        let settings = Settings::load();
+        settings.log("Start");
+        {
+            // Bildwiederholrate des Hauptmonitors (wichtig für gleichmäßiges Scrollen)
+            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+            if EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
+                settings.log(&format!("Monitor: {}x{} mit {} Hz", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency));
+            }
+        }
+        let (event_tx, events) = channel();
+        let wake = CreateEventW(None, false, false, None)?;
+        let timer = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .or_else(|_| CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0))?;
+        let player = audio::Player::start();
+        let settings_volume = settings.volume;
+        // zuletzt verbundenes iPhone: Rahmen gleich beim Start passend zeichnen
+        let start_shape = settings.last_model.clone().map(|id| model_shape(&id, &settings, Shape::DEFAULT.aspect)).unwrap_or(Shape::DEFAULT);
+        player.set_volume(settings.volume);
+        Ok(Self {
+            hwnd,
+            gfx,
+            scale,
+            phone_w: 300.0 * scale,
+            landscape: false,
+            angle: 0.0,
+            last_size: (0, 0),
+            crop: None,
+            menu: None,
+            net_last: 0,
+            connect_at: None,
+            net_gap: 0.0,
+            crop_at: None,
+            media_mode: false,
+            manual_rot: false,
+            tip: None,
+            audio_session: false,
+            staging: None,
+            stat_start: Instant::now(),
+            stat_frames: 0,
+            stat_gap: 0.0,
+            stat_last: None,
+            rot_anim: None,
+            paused: false,
+            fullscreen: false,
+            saved_rect: RECT::default(),
+            collapsed: false,
+            volume: settings_volume,
+            muted: false,
+            hover: false,
+            mouse: (-1.0, -1.0),
+            bar_alpha: 1.0,
+            last_frame: Instant::now(),
+            running: true,
+            settings,
+            shape: start_shape,
+            events,
+            event_tx,
+            generation: 0,
+            wake,
+            timer,
+            audio_at: Default::default(),
+            vq: VecDeque::new(),
+            offs: VecDeque::new(),
+            bridge: None,
+            restart_at: None,
+            player,
+            decoder: None,
+            video: None,
+            pin: None,
+            client_name: None,
+            connected: false,
+            problem: None,
+            dirty: true,
+        })
+    }
+
+    fn layout(&self) -> Layout {
+        let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
+        let mut l = Layout::new(w, h, self.scale, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
+        l.menu = self.menu.is_some();
+        l
+    }
+
+    /// Fenstergröße für ein Format (ohne Animation).
+    fn window_size_for(&self, landscape: bool) -> (i32, i32) {
+        let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), landscape);
+        (w.round() as i32, h.round() as i32)
+    }
+
+    unsafe fn place_initial(&mut self) -> Result<()> {
+        // Handyhöhe ca. 75 % der Arbeitsfläche.
+        let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let work = mi.rcWork;
+        let work_h = (work.bottom - work.top) as f32;
+        self.phone_w = (work_h * 0.75) / self.shape.ratio();
+        let (mut w, mut h) = self.window_size_for(false);
+        let mut x = work.left + ((work.right - work.left) - w) / 2;
+        let mut y = work.top + ((work.bottom - work.top) - h) / 2;
+        // Zuletzt benutzte Position/Größe, falls sie noch auf einem Monitor liegt
+        if let Some((sx, sy, pw)) = self.settings.window {
+            let phone_w = pw.clamp(120.0, 2000.0);
+            let old = self.phone_w;
+            self.phone_w = phone_w;
+            let (nw, nh) = self.window_size_for(false);
+            let center = POINT { x: sx + nw / 2, y: sy + nh / 2 };
+            if !MonitorFromPoint(center, MONITOR_DEFAULTTONULL).is_invalid() {
+                (x, y, w, h) = (sx, sy, nw, nh);
+            } else {
+                self.phone_w = old;
+            }
+        }
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        Ok(())
+    }
+
+    unsafe fn apply_pending_resize(&mut self) -> Result<()> {
+        let mut rc = RECT::default();
+        GetClientRect(self.hwnd, &mut rc)?;
+        self.gfx.resize((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32)?;
+        LAYOUT.with(|l| l.set(Some(self.layout())));
+        Ok(())
+    }
+
+    /// Grafik nach Treiber-Neustart, Standby o. Ä. neu aufbauen
+    unsafe fn recover_graphics(&mut self) {
+        self.settings.log("Grafik wird neu aufgebaut");
+        self.gfx._target = None; // Fenster für die neue Darstellung freigeben
+        let (w, h) = (self.gfx.width, self.gfx.height);
+        match Gfx::new(self.hwnd, w, h) {
+            Ok(g) => {
+                self.gfx = g;
+                self.decoder = None;
+                self.video = None;
+                self.staging = None;
+                self.dirty = true;
+                // Ohne Schlüsselbild kann der neue Decoder nicht weitermachen: Verbindung neu aufbauen
+                if self.connected {
+                    self.bridge = None;
+                    self.on_disconnected();
+                    self.start_bridge();
+                }
+            }
+            Err(e) => self.settings.log(&format!("Grafik-Neuaufbau fehlgeschlagen: {e}")),
+        }
+    }
+
+    /// Ein Durchlauf der Hauptschleife
+    unsafe fn step(&mut self) -> Result<()> {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                self.running = false;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if !self.running {
+            return Ok(());
+        }
+        let inputs: Vec<Input> = INPUTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        for i in inputs {
+            self.handle(i)?;
+            self.dirty = true;
+        }
+        let new_frame = self.process_events()?;
+        // Nach dem Trennen wieder hochkant
+        if !self.connected && self.video.is_none() && self.landscape && self.rot_anim.is_none() {
+            self.toggle_rotation()?;
+        }
+        if let Some(t) = self.restart_at {
+            if Instant::now() >= t {
+                self.restart_at = None;
+                self.start_bridge();
+            }
+        }
+
+        if IsIconic(self.hwnd).as_bool() {
+            // Minimiert: nichts zeichnen, nur auf Nachrichten/Videodaten warten.
+            self.wait(INFINITE);
+            return Ok(());
+        }
+
+        let busy = self.update()?;
+        if busy || self.dirty || new_frame {
+            self.render(new_frame)?;
+            self.dirty = false;
+        }
+        if !busy {
+            // Nichts animiert: schlafen bis Eingabe oder neues Bild vom iPhone.
+            let timeout = if self.restart_at.is_some() {
+                250
+            } else if self.pin.is_some() || (self.connected && self.video.is_none()) {
+                1000 // Warte-Bildschirm regelmäßig auffrischen (PIN, „nur Ton“)
+            } else {
+                INFINITE
+            };
+            self.wait(timeout);
+        }
+        Ok(())
+    }
+
+    unsafe fn run(&mut self) -> Result<()> {
+        let mut errors: Vec<Instant> = vec![];
+        while self.running {
+            if let Err(e) = self.step() {
+                // Fehler nicht die ganze App beenden lassen: protokollieren und weitermachen
+                self.settings.log(&format!("Fehler: {e}"));
+                let code = e.code();
+                if code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET || code == D2DERR_RECREATE_TARGET {
+                    self.recover_graphics();
+                }
+                errors.retain(|t| t.elapsed() < Duration::from_secs(5));
+                errors.push(Instant::now());
+                if errors.len() > 20 {
+                    // Fehler-Schleife: kurz durchatmen statt die CPU zu belasten
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+        self.save_window();
+        self.tray(false);
+        Ok(())
+    }
+
+    /// Fensterposition und Handygröße für den nächsten Start merken (immer hochkant gespeichert)
+    unsafe fn save_window(&mut self) {
+        // Bei Vollbild/minimiert bleibt die letzte normale Position gespeichert
+        let mut rc = RECT::default();
+        if !self.fullscreen && !IsIconic(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut rc).is_ok() {
+            // auf Hochformat umrechnen, Mittelpunkt bleibt
+            let (w, h) = self.window_size_for(false);
+            let cx = (rc.left + rc.right) / 2;
+            let cy = (rc.top + rc.bottom) / 2;
+            self.settings.window = Some((cx - w / 2, cy - h / 2, self.phone_w));
+        }
+        self.settings.volume = self.volume;
+        self.settings.save();
+    }
+
+    /// Tray-Symbol hinzufügen oder entfernen
+    unsafe fn tray(&self, add: bool) {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: app_icon(GetSystemMetrics(SM_CXSMICON).max(16)),
+            ..Default::default()
+        };
+        let tip: Vec<u16> = "iPhoneSpiegel".encode_utf16().collect();
+        nid.szTip[..tip.len()].copy_from_slice(&tip);
+        let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &nid);
+    }
+
+    /// Fenster aus dem Tray wieder anzeigen
+    unsafe fn show_from_tray(&mut self) {
+        let _ = ShowWindow(self.hwnd, if IsIconic(self.hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let _ = SetForegroundWindow(self.hwnd);
+        self.dirty = true;
+    }
+
+    /// Animationen fortschreiben. Gibt zurück, ob noch etwas läuft.
+    unsafe fn update(&mut self) -> Result<bool> {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        let mut busy = false;
+        // Hinweistext einblenden (nach 0,5 s)
+        if self.tip.is_some_and(|(_, t)| t.elapsed().as_secs_f32() < 0.7) {
+            busy = true;
+        }
+
+        if let Some(anim) = &self.rot_anim {
+            let (v, done) = anim.value();
+            self.angle = v;
+            if done {
+                self.rot_anim = None;
+                if !self.fullscreen {
+                    // Endgröße des Fensters setzen, Mittelpunkt bleibt.
+                    let (w, h) = self.window_size_for(self.landscape);
+                    self.resize_window_centered(w, h)?;
+                }
+            } else {
+                busy = true;
+            }
+        }
+
+        let target = if self.hover || self.fullscreen && self.layout().near_bar(self.mouse) {
+            1.0
+        } else if self.fullscreen {
+            0.0
+        } else {
+            0.18
+        };
+        let diff = target - self.bar_alpha;
+        if diff.abs() > 0.005 {
+            self.bar_alpha += diff * (1.0 - (-dt * 10.0).exp());
+            busy = true;
+        } else {
+            self.bar_alpha = target;
+        }
+        Ok(busy)
+    }
+
+    unsafe fn resize_window_centered(&mut self, w: i32, h: i32) -> Result<()> {
+        let mut rc = RECT::default();
+        GetWindowRect(self.hwnd, &mut rc)?;
+        let cx = (rc.left + rc.right) / 2;
+        let cy = (rc.top + rc.bottom) / 2;
+        SetWindowPos(
+            self.hwnd,
+            None,
+            cx - w / 2,
+            cy - h / 2,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
+        )?;
+        self.apply_pending_resize()?;
+        // Sofort neu zeichnen, damit das Handy beim Verschieben des Fensters nicht kurz springt
+        self.render(false)
+    }
+
+    unsafe fn toggle_rotation(&mut self) -> Result<()> {
+        self.landscape = !self.landscape;
+        let to = if self.landscape { self.settings.turn } else { 0.0 };
+        self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
+        if !self.fullscreen {
+            // Während der Drehung: Fenster groß genug für beide Lagen.
+            let (pw, ph) = self.window_size_for(false);
+            let (lw, lh) = self.window_size_for(true);
+            self.resize_window_centered(pw.max(lw), ph.max(lh))?;
+        }
+        Ok(())
+    }
+
+    unsafe fn toggle_fullscreen(&mut self) -> Result<()> {
+        if self.fullscreen {
+            self.fullscreen = false;
+            let r = self.saved_rect;
+            SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER)?;
+        } else {
+            GetWindowRect(self.hwnd, &mut self.saved_rect)?;
+            let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            let r = mi.rcMonitor;
+            self.fullscreen = true;
+            SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER)?;
+        }
+        self.apply_pending_resize()
+    }
+
+    unsafe fn handle(&mut self, input: Input) -> Result<()> {
+        match input {
+            Input::MouseMove(x, y) => {
+                self.mouse = (x, y);
+                self.hover = true;
+                let l = self.layout();
+                if let Some(m) = self.menu.as_mut() {
+                    m.hovered = l.menu_at(x, y);
+                }
+                let b = l.button_at(x, y);
+                if b != self.tip.map(|(b, _)| b) {
+                    self.tip = b.map(|b| (b, Instant::now()));
+                }
+            }
+            Input::MouseLeave => {
+                self.tip = None;
+                self.hover = false;
+                self.mouse = (-1.0, -1.0);
+            }
+            Input::Click(x, y) => {
+                self.tip = None;
+                let l = self.layout();
+                if let Some(b) = l.button_at(x, y) {
+                    self.press(b)?;
+                } else if self.menu.is_some() {
+                    match l.menu_at(x, y) {
+                        Some(h) => self.menu_press(h)?,
+                        None => {
+                            // Klick neben das Namensfeld beendet die Eingabe
+                            self.finish_name_edit(true);
+                        }
+                    }
+                }
+            }
+            Input::Char(c) => {
+                if let Some(m) = self.menu.as_mut().filter(|m| m.editing) {
+                    match c {
+                        8 => {
+                            m.name.pop();
+                        }
+                        13 => self.finish_name_edit(true),
+                        27 => self.finish_name_edit(false),
+                        c if c >= 32 => {
+                            if let Some(ch) = char::from_u32(c as u32) {
+                                if m.name.chars().count() < 40 && ch != ',' {
+                                    m.name.push(ch);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Input::Key(_) if self.menu.as_ref().is_some_and(|m| m.editing) => {}
+            Input::Key(vk) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
+            Input::Wheel(x, y, delta) if !self.fullscreen && GetKeyState(VK_CONTROL.0 as i32) < 0 => {
+                // Strg + Mausrad: Fenster samt Handy größer/kleiner
+                let _ = (x, y);
+                let k = 1.06f32.powf(delta as f32 / 120.0);
+                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(mon, &mut mi);
+                let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32 - 56.0 * self.scale;
+                let max_pw = if self.landscape { max_h } else { max_h / self.shape.ratio() };
+                self.phone_w = (self.phone_w * k).clamp(90.0 * self.scale, max_pw.max(90.0 * self.scale));
+                let (w, h) = self.window_size_for(self.landscape);
+                self.resize_window_centered(w, h)?;
+            }
+            Input::Wheel(x, y, delta) => {
+                if self.layout().button_at(x, y) == Some(Button::Volume) {
+                    self.volume = (self.volume + delta as f32 / 120.0 * 0.05).clamp(0.0, 1.0);
+                    self.muted = false;
+                    self.apply_volume();
+                }
+            }
+            Input::Key(vk) => match VIRTUAL_KEY(vk) {
+                VK_SPACE => self.paused = !self.paused,
+                VK_F11 => self.toggle_fullscreen()?,
+                VK_ESCAPE if self.fullscreen => self.toggle_fullscreen()?,
+                _ => {}
+            },
+            Input::DoubleClickPhone => self.toggle_fullscreen()?,
+            Input::Resized => {
+                if !self.fullscreen && self.rot_anim.is_none() {
+                    // Größe vom Benutzer geändert: Handybreite aus Fenstergröße ableiten.
+                    let mut rc = RECT::default();
+                    GetClientRect(self.hwnd, &mut rc)?;
+                    self.phone_w = Layout::phone_w_from_window(
+                        self.scale,
+                        (rc.right - rc.left) as f32,
+                        (rc.bottom - rc.top) as f32,
+                        self.shape.ratio(),
+                        self.landscape,
+                    );
+                }
+                self.apply_pending_resize()?;
+            }
+            Input::DpiChanged(dpi, r) => {
+                let old = self.scale;
+                self.scale = dpi as f32 / 96.0;
+                self.phone_w *= self.scale / old;
+                SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)?;
+                self.apply_pending_resize()?;
+            }
+            Input::Close => self.running = false,
+            Input::TrayShow => self.show_from_tray(),
+            Input::TraySettings => {
+                self.show_from_tray();
+                if self.menu.is_none() {
+                    self.press(Button::Settings)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Klick im Einstellungsmenü
+    unsafe fn menu_press(&mut self, h: ui::MenuHit) -> Result<()> {
+        use ui::MenuHit::*;
+        match h {
+            Close => {
+                self.finish_name_edit(true);
+                self.menu = None;
+            }
+            Name => {
+                if let Some(m) = self.menu.as_mut() {
+                    m.editing = true;
+                }
+            }
+            Choice(row, opt) => {
+                self.finish_name_edit(true);
+                let mut restart = true;
+                match (row, opt) {
+                    (0, 0) => self.settings.size = settings::AUTO_SIZE,
+                    (0, 1) => self.settings.size = (1920, 1080),
+                    (0, 2) => self.settings.size = (2560, 1440),
+                    (1, 0) => self.settings.fps = 60,
+                    (1, _) => self.settings.fps = 120,
+                    (2, o) => {
+                        restart = false;
+                        self.settings.smooth = o;
+                    }
+                    (4, o) => {
+                        restart = false;
+                        self.settings.media_rotate = o == 1;
+                        self.last_size = (0, 0);
+                    }
+                    (3, o) => {
+                        restart = false;
+                        self.settings.turn = if o == 0 { -90.0 } else { 90.0 };
+                        if self.landscape {
+                            // sofort in die neue Richtung drehen
+                            let to = self.settings.turn;
+                            self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
+                        }
+                    }
+                    (5, o) => self.settings.pin = o == 0,
+                    _ => restart = false,
+                }
+                self.apply_settings(restart);
+            }
+            Color(j) => {
+                self.finish_name_edit(true);
+                if let Some(f) = self.shape.model.and_then(|m| m.farben.get(j as usize)).copied() {
+                    if let Some(id) = self.settings.last_model.clone() {
+                        self.settings.set_color(&id, f.name);
+                    }
+                    self.set_shape(Shape { color: Some(f), ..self.shape })?;
+                    self.apply_settings(false);
+                }
+            }
+            Forget => {
+                let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
+                self.settings.log("gekoppelte iPhones vergessen");
+                if let Some(m) = self.menu.as_mut() {
+                    m.note = "Erledigt: beim nächsten Verbinden wieder PIN".into();
+                }
+            }
+            OpenFile => {
+                let file = self.settings.dir.join("einstellungen.txt");
+                let _ = std::process::Command::new("notepad.exe").arg(file).spawn();
+            }
+        }
+        Ok(())
+    }
+
+    /// Namenseingabe beenden (übernehmen oder verwerfen)
+    fn finish_name_edit(&mut self, keep: bool) {
+        let Some(m) = self.menu.as_mut().filter(|m| m.editing) else { return };
+        m.editing = false;
+        let name = m.name.trim().to_string();
+        if keep && !name.is_empty() && name != self.settings.name {
+            self.settings.name = name;
+            self.apply_settings(true);
+        } else {
+            m.name = self.settings.name.clone();
+        }
+    }
+
+    /// Einstellungen speichern; Änderungen am AirPlay-Dienst brauchen einen Neustart des Dienstes.
+    fn apply_settings(&mut self, restart_bridge: bool) {
+        self.settings.save();
+        let note = if restart_bridge && self.connected {
+            "Gespeichert. Bitte am iPhone neu verbinden."
+        } else {
+            "Gespeichert"
+        };
+        if let Some(m) = self.menu.as_mut() {
+            m.chosen = self.settings.menu_choices();
+            m.name = self.settings.name.clone();
+            m.note = note.into();
+        }
+        if restart_bridge {
+            self.bridge = None;
+            self.on_disconnected();
+            self.start_bridge();
+        }
+    }
+
+    unsafe fn press(&mut self, b: Button) -> Result<()> {
+        match b {
+            Button::Minimize => {
+                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            }
+            Button::Close => self.running = false,
+            Button::Fullscreen => self.toggle_fullscreen()?,
+            Button::Pause => self.paused = !self.paused,
+            Button::Volume => {
+                self.muted = !self.muted;
+                self.apply_volume();
+            }
+            Button::Settings => {
+                self.menu = if self.menu.is_some() {
+                    None
+                } else {
+                    Some(ui::MenuState {
+                        name: self.settings.name.clone(),
+                        editing: false,
+                        chosen: self.settings.menu_choices(),
+                        note: String::new(),
+                        hovered: None,
+                    })
+                };
+            }
+            Button::Disconnect => {
+                // Verbindung trennen: Dienst neu starten
+                self.bridge = None;
+                self.on_disconnected();
+                self.start_bridge();
+            }
+            Button::Collapse => self.collapsed = !self.collapsed,
+            Button::Rotate => {
+                // Nur im Foto-/Video-Modus: iOS verrät dort nicht, wie das Handy gehalten wird
+                if self.media_mode && self.rot_anim.is_none() {
+                    self.manual_rot = true;
+                    self.toggle_rotation()?;
+                }
+            }
+        }
+        LAYOUT.with(|l| l.set(Some(self.layout())));
+        Ok(())
+    }
+
+    unsafe fn render(&mut self, new_frame: bool) -> Result<()> {
+        let layout = self.layout();
+        let last_audio = self.audio_at.load(std::sync::atomic::Ordering::Relaxed);
+        let audio_now = self.connected && qpc_ns().saturating_sub(last_audio) < 2_000_000_000;
+        if audio_now && self.video.is_none() {
+            self.audio_session = true;
+        }
+        let name = &self.settings.name;
+        let message = if let Some(p) = &self.problem {
+            ("Problem".to_string(), p.clone())
+        } else if self.connected {
+            let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+            if audio_now {
+                (format!("Ton von {who}"), "Es wird nur Ton übertragen".to_string())
+            } else if self.audio_session {
+                (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".to_string())
+            } else {
+                (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
+            }
+        } else if self.bridge.is_some() {
+            (
+                "Warte auf iPhone …".to_string(),
+                format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}"),
+            )
+        } else {
+            ("Starte …".to_string(), String::new())
+        };
+        let state = ui::DrawState {
+            angle: self.angle,
+            turn: self.settings.turn,
+            landscape: self.landscape,
+            paused: self.paused,
+            volume: if self.muted { 0.0 } else { self.volume },
+            muted: self.muted,
+            bar_alpha: self.bar_alpha,
+            hovered: layout.button_at(self.mouse.0, self.mouse.1),
+            can_rotate: self.media_mode,
+            tooltip: self.tip.map(|(b, t)| (b, ((t.elapsed().as_secs_f32() - 0.5) / 0.15).clamp(0.0, 1.0))),
+            fullscreen_on: self.fullscreen,
+            video: self.video.as_ref().map(|v| (&v.bitmap, v.width, v.height)),
+            crop: self.crop,
+            menu: self.menu.as_ref(),
+            message,
+            pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
+        };
+        let dc = &self.gfx.dc;
+        dc.BeginDraw();
+        ui::draw(dc, &self.gfx.dwrite, &layout, &state)?;
+        dc.EndDraw(None, None)?;
+        // Neues Videobild: sofort abgeben, nicht auf V-Sync warten
+        let sync = if new_frame { 0 } else { 1 };
+        self.gfx.swapchain.Present(sync, DXGI_PRESENT(0)).ok()?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Verbindung zum iPhone
+    // -----------------------------------------------------------------------
+
+    fn start_bridge(&mut self) {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        let Some(path) = airplay::find_bridge(&exe_dir) else {
+            self.problem = Some(
+                "AirPlay-Dienst (airplay-bridge.exe) nicht gefunden.\nBitte bridge\\bauen.bat ausführen.".into(),
+            );
+            self.settings.log("airplay-bridge.exe nicht gefunden");
+            return;
+        };
+        let mut dll_dirs = vec![];
+        let msys = std::path::PathBuf::from(r"C:\msys64\ucrt64\bin");
+        if msys.exists() {
+            dll_dirs.push(msys);
+        }
+        let opts = airplay::Options {
+            bridge: path,
+            name: self.settings.name.clone(),
+            data_dir: self.settings.dir.clone(),
+            pin: self.settings.pin,
+            size: self.settings.size,
+            fps: self.settings.fps,
+            debug: self.settings.debug_log,
+            dll_dirs,
+        };
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.settings.dir.join("airplay.log"))
+            .ok();
+        self.generation += 1;
+        let gen = self.generation;
+        let tx = self.event_tx.clone();
+        let wake = self.wake.0 as isize;
+        let player = self.player.clone();
+        let audio_at = self.audio_at.clone();
+        let result = airplay::Bridge::start(
+            &opts,
+            log,
+            move |ev| {
+                let _ = tx.send((gen, ev));
+                unsafe {
+                    let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+                }
+            },
+            move |pcm| {
+                // Ton ohne Bild (z. B. Musik per AirPlay): Anzeige einmal aufwecken
+                let now = qpc_ns();
+                let before = audio_at.swap(now, std::sync::atomic::Ordering::Relaxed);
+                if now.saturating_sub(before) > 2_000_000_000 {
+                    unsafe {
+                        let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+                    }
+                }
+                player.push(pcm)
+            },
+        );
+        match result {
+            Ok(b) => {
+                self.bridge = Some(b);
+                self.problem = None;
+                self.settings.log("AirPlay-Dienst gestartet");
+            }
+            Err(e) => {
+                self.problem = Some(format!("AirPlay-Dienst startet nicht: {e}"));
+                self.settings.log(&format!("Start fehlgeschlagen: {e}"));
+            }
+        }
+        self.dirty = true;
+    }
+
+    unsafe fn wait(&self, timeout: u32) {
+        // Nächstes gepuffertes Bild: genauen Wecker stellen
+        if let Some(due) = self.next_due() {
+            let now = qpc_ns();
+            if due <= now {
+                return;
+            }
+            let rel = -(((due - now) / 100) as i64).max(1); // 100-ns-Einheiten, negativ = relativ
+            let _ = SetWaitableTimer(self.timer, &rel, 0, None, None, false);
+            let _ = MsgWaitForMultipleObjects(Some(&[self.wake, self.timer]), false, timeout, QS_ALLINPUT);
+            return;
+        }
+        let _ = MsgWaitForMultipleObjects(Some(&[self.wake]), false, timeout, QS_ALLINPUT);
+    }
+
+    fn apply_volume(&self) {
+        self.player.set_volume(if self.muted { 0.0 } else { self.volume });
+    }
+
+    fn on_disconnected(&mut self) {
+        // PIN bleibt stehen: das iPhone baut für die Eingabe eine neue Verbindung auf
+        self.vq.clear();
+        self.offs.clear();
+        self.decoder = None;
+        self.video = None;
+        self.crop = None;
+        self.last_size = (0, 0);
+        self.media_mode = false;
+        self.manual_rot = false;
+        self.connected = false;
+        self.audio_session = false;
+        self.client_name = None;
+        self.player.flush();
+        self.dirty = true;
+    }
+
+    /// Puffer in Nanosekunden je nach Glättungs-Einstellung
+    fn smooth_ns(&self) -> u64 {
+        match self.settings.smooth {
+            0 => 0,
+            1 => 17_000_000,
+            _ => 40_000_000,
+        }
+    }
+
+    /// Anzeigezeitpunkt eines Bildes: Aufnahmezeit + schnellste gemessene Laufzeit + Puffer
+    fn play_time(&self, remote: u64, arrival: u64) -> u64 {
+        let d = self.smooth_ns();
+        if d == 0 || remote == 0 {
+            return arrival;
+        }
+        let Some(base) = self.offs.iter().map(|(_, o)| *o).min() else { return arrival };
+        (remote as i64 + base).max(0) as u64 + d
+    }
+
+    /// Alle fälligen Bilder dekodieren (in Reihenfolge), das letzte zurückgeben
+    unsafe fn drain_video(&mut self) -> Option<decoder::Frame> {
+        let now = qpc_ns();
+        let mut latest = None;
+        while let Some((remote, arrival, _)) = self.vq.front() {
+            let due = self.play_time(*remote, *arrival) <= now || self.vq.len() > 8;
+            if !due {
+                break;
+            }
+            let (_, _, data) = self.vq.pop_front().unwrap();
+            if let Some(f) = self.decode_packet(&data) {
+                latest = Some(f);
+            }
+        }
+        latest
+    }
+
+    /// Wann das nächste Bild fällig ist (ns, QPC-Uhr)
+    fn next_due(&self) -> Option<u64> {
+        self.vq.front().map(|(r, a, _)| self.play_time(*r, *a))
+    }
+
+    unsafe fn decode_packet(&mut self, data: &[u8]) -> Option<decoder::Frame> {
+        if self.decoder.is_none() {
+            match decoder::Decoder::new_h264(&self.gfx.d3d) {
+                Ok(d) => {
+                    self.settings.log(&format!("Decoder bereit (Grafikkarte: {})", if d.hardware() { "ja" } else { "nein" }));
+                    self.decoder = Some(d);
+                }
+                Err(e) => {
+                    self.problem = Some(format!("Video-Decoder: {e}"));
+                    return None;
+                }
+            }
+        }
+        let dec = self.decoder.as_mut()?;
+        match dec.decode(data) {
+            Ok(Some(f)) => {
+                self.count_frame();
+                Some(f)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                self.settings.log(&format!("Dekodierfehler: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Ereignisse vom iPhone abarbeiten. Gibt zurück, ob ein neues Bild da ist.
+    unsafe fn process_events(&mut self) -> Result<bool> {
+        let mut latest: Option<decoder::Frame> = None;
+        while let Ok((gen, ev)) = self.events.try_recv() {
+            if gen != self.generation {
+                continue;
+            }
+            self.dirty = true;
+            match ev {
+                airplay::Event::Ready(_) => self.problem = None,
+                airplay::Event::Connected => self.connected = true,
+                airplay::Event::Disconnected => self.on_disconnected(),
+                airplay::Event::Reset => {
+                    self.vq.clear();
+                    self.offs.clear();
+                    self.decoder = None;
+                    self.video = None;
+                }
+                airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
+                airplay::Event::Client { model, name, .. } => {
+                    self.settings.log(&format!("iPhone: {name} ({model})"));
+                    self.client_name = Some(name);
+                    self.connect_at = Some(Instant::now());
+                    // Decoder schon jetzt anlegen, nicht erst beim ersten Bild (spart Zeit beim Verbinden)
+                    if self.decoder.is_none() {
+                        if let Ok(d) = decoder::Decoder::new_h264(&self.gfx.d3d) {
+                            self.decoder = Some(d);
+                        }
+                    }
+                    let shape = model_shape(&model, &self.settings, self.shape.aspect);
+                    match shape.model {
+                        Some(m) => self.settings.log(&format!("Modell erkannt: {} ({})", m.name, shape.color.map(|f| f.name).unwrap_or("-"))),
+                        None => self.settings.log(&format!("Modell {model} nicht in der Liste, Rahmen nach Bauform")),
+                    }
+                    if self.settings.last_model.as_deref() != Some(model.as_str()) {
+                        self.settings.last_model = Some(model.clone());
+                        self.settings.save();
+                    }
+                    self.set_shape(shape)?;
+                }
+                airplay::Event::Codec { h265, .. } => {
+                    if h265 {
+                        self.problem = Some("H.265 wird noch nicht unterstützt".into());
+                    }
+                    self.decoder = None;
+                }
+                airplay::Event::Video { data, arrival_ns, remote_ns } => {
+                    if self.net_last != 0 && arrival_ns > self.net_last {
+                        self.net_gap = self.net_gap.max((arrival_ns - self.net_last) as f32 / 1e6);
+                    }
+                    self.net_last = arrival_ns;
+                    // Falls die Uhren nicht zusammenpassen: Empfangszeit hier in der App nehmen
+                    let now = qpc_ns();
+                    let arrival = if now.abs_diff(arrival_ns) > 2_000_000_000 { now } else { arrival_ns };
+                    if remote_ns != 0 {
+                        self.offs.push_back((arrival, arrival as i64 - remote_ns as i64));
+                        while self.offs.front().is_some_and(|(t, _)| arrival.saturating_sub(*t) > 2_000_000_000) {
+                            self.offs.pop_front();
+                        }
+                    }
+                    self.vq.push_back((remote_ns, arrival, data));
+                }
+                airplay::Event::Volume(v) => {
+                    self.volume = v;
+                    self.muted = v <= 0.0;
+                    self.apply_volume();
+                }
+                airplay::Event::Exited(why) => {
+                    self.settings.log(&format!("AirPlay-Dienst beendet: {why}"));
+                    if self.running {
+                        self.bridge = None;
+                        self.on_disconnected();
+                        self.problem = Some("AirPlay-Dienst neu starten …".into());
+                        self.restart_at = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                }
+            }
+        }
+        // PIN nach 2 Minuten ausblenden
+        if matches!(&self.pin, Some((_, t)) if t.elapsed() > Duration::from_secs(120)) {
+            self.pin = None;
+            self.dirty = true;
+        }
+        if let Some(f) = self.drain_video() {
+            latest = Some(f);
+        }
+        let Some(frame) = latest else { return Ok(false) };
+        if let Some(t) = self.connect_at.take() {
+            self.settings.log(&format!("Erstes Bild {} ms nach der Verbindungsanfrage", t.elapsed().as_millis()));
+        }
+        self.pin = None;
+        self.connected = true;
+        self.show_frame(frame)?;
+        Ok(!self.paused)
+    }
+
+    unsafe fn show_frame(&mut self, f: decoder::Frame) -> Result<()> {
+        if self.paused && self.video.is_some() {
+            return Ok(()); // Pause: letztes Bild stehen lassen
+        }
+        let reuse = matches!(&self.video, Some(v) if v.texture == f.texture);
+        if !reuse {
+            let surface: IDXGISurface = f.texture.cast()?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            let bitmap = self.gfx.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.video = Some(Video { bitmap, texture: f.texture.clone(), width: f.width, height: f.height });
+        }
+        // Lage und Form aus dem Bild ableiten.
+        // Nur ein Hochformat-Bild verrät die echte Bildschirmform des iPhones. Ein Querformat-Bild
+        // zählt nur dann als „Handy gedreht“, wenn es dieselbe Form hat. Andere Querformate
+        // (z. B. Fotos/Videos, die iOS formatfüllend schickt) werden ohne Drehen eingepasst.
+        let landscape = f.width > f.height;
+        let aspect = f.width.max(f.height) as f32 / f.width.min(f.height).max(1) as f32;
+        if self.last_size != (f.width, f.height) {
+            self.last_size = (f.width, f.height);
+            self.settings.log(&format!("Bildgröße {}x{} (Form {:.3}, Rahmen {:.3})", f.width, f.height, aspect, self.shape.aspect));
+        }
+        let faltbar = self.shape.model.and_then(|m| m.innen.map(|i| (m.aussen.aspect(), i.aspect())));
+        if let Some((ao, ai)) = faltbar {
+            // Faltbares iPhone: am Bildformat erkennen, ob es zu- oder aufgeklappt ist
+            let inner = (aspect - ai).abs() < (aspect - ao).abs();
+            let soll = if inner { ai } else { ao };
+            if (aspect - soll).abs() < 0.03 && (inner != self.shape.inner || (aspect - self.shape.aspect).abs() > 0.005) {
+                self.settings.log(if inner { "iPhone aufgeklappt" } else { "iPhone zugeklappt" });
+                self.set_shape(Shape { inner, aspect, ..self.shape })?;
+            }
+        } else if !landscape && aspect > 1.6 && (aspect - self.shape.aspect).abs() > 0.01 {
+            self.set_shape(Shape { aspect, ..self.shape })?;
+        }
+        let tol = if faltbar.is_some() { 0.02 } else { 0.06 };
+        let phone_shape = (aspect - self.shape.aspect).abs() < tol;
+        if phone_shape != !self.media_mode {
+            self.dirty = true;
+        }
+        self.media_mode = !phone_shape;
+        if phone_shape {
+            self.manual_rot = false;
+            self.crop = None;
+            self.crop_at = None;
+            let rotated = landscape;
+            if rotated != self.landscape && self.rot_anim.is_none() {
+                self.toggle_rotation()?; // automatische Dreh-Animation
+            }
+        } else {
+            // Foto-/Video-Modus: nicht drehen, schwarze Ränder abschneiden und groß anzeigen
+            let due = self.crop_at.is_none_or(|t| t.elapsed() > Duration::from_millis(300));
+            if due {
+                self.crop_at = Some(Instant::now());
+                let tex = f.texture.clone();
+                match self.detect_crop(&tex, f.width, f.height) {
+                    Ok(c) => self.crop = c,
+                    Err(e) => self.settings.log(&format!("Ausschnitt-Erkennung: {e}")),
+                }
+            }
+            // Das iPhone verrät in diesem Modus nicht, wie es gehalten wird. Darum richtet sich
+            // der Rahmen nach dem Inhalt: Querformat-Foto → quer, Hochformat-Foto → hochkant.
+            if self.settings.media_rotate && !self.manual_rot && self.rot_anim.is_none() {
+                if let Some([_, _, cw, ch]) = self.crop {
+                    let r = cw / ch.max(1.0);
+                    let want = if r > 1.15 { Some(true) } else if r < 0.87 { Some(false) } else { None };
+                    if let Some(want) = want {
+                        if want != self.landscape {
+                            self.toggle_rotation()?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn count_frame(&mut self) {
+        let now = Instant::now();
+        if let Some(prev) = self.stat_last {
+            self.stat_gap = self.stat_gap.max(now.duration_since(prev).as_secs_f32() * 1000.0);
+        }
+        self.stat_last = Some(now);
+        self.stat_frames += 1;
+        let el = self.stat_start.elapsed().as_secs_f32();
+        if el >= 10.0 {
+            self.settings.log(&format!(
+                "Bildrate {:.0}/s, größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms)",
+                self.stat_frames as f32 / el,
+                self.stat_gap,
+                self.net_gap
+            ));
+            self.net_gap = 0.0;
+            self.stat_start = now;
+            self.stat_frames = 0;
+            self.stat_gap = 0.0;
+        }
+    }
+
+    /// Sucht im Bild den Bereich ohne schwarze Ränder (Foto-Modus von iOS).
+    unsafe fn detect_crop(&mut self, tex: &ID3D11Texture2D, w: u32, h: u32) -> Result<Option<[f32; 4]>> {
+        let ctx = self.gfx.d3d.GetImmediateContext()?;
+        if !matches!(&self.staging, Some((_, sw, sh)) if *sw == w && *sh == h) {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            let mut st = None;
+            self.gfx.d3d.CreateTexture2D(&desc, None, Some(&mut st))?;
+            self.staging = st.map(|t| (t, w, h));
+        }
+        let Some((staging, _, _)) = &self.staging else { return Ok(None) };
+        ctx.CopyResource(staging, tex);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        let base = m.pData as *const u8;
+        for y in (0..h).step_by(3) {
+            let row = base.add((y * m.RowPitch) as usize);
+            for x in (0..w).step_by(3) {
+                let p = row.add((x * 4) as usize);
+                if *p > 18 || *p.add(1) > 18 || *p.add(2) > 18 {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        ctx.Unmap(staging, 0);
+        if x0 == u32::MAX || x1 <= x0 + 16 || y1 <= y0 + 16 {
+            return Ok(self.crop); // (fast) schwarz: Ausschnitt beibehalten
+        }
+        let c = [x0 as f32, y0 as f32, (x1 + 3).min(w) as f32 - x0 as f32, (y1 + 3).min(h) as f32 - y0 as f32];
+        // kleine Schwankungen ignorieren, damit das Bild nicht zittert
+        if let Some(old) = self.crop {
+            if old.iter().zip(c.iter()).all(|(a, b)| (a - b).abs() < 8.0) {
+                return Ok(Some(old));
+            }
+        }
+        Ok(Some(c))
+    }
+
+    /// Neue Gehäuseform: Handyhöhe bleibt gleich, Fenster passt sich an.
+    unsafe fn set_shape(&mut self, shape: Shape) -> Result<()> {
+        let same_model = shape.model.map(|m| m.name) == self.shape.model.map(|m| m.name);
+        if shape.style == self.shape.style && same_model && shape.inner == self.shape.inner && (shape.aspect - self.shape.aspect).abs() < 0.001 {
+            // nur die Farbe hat sich geändert: kein neues Fenstermaß nötig
+            self.shape = shape;
+            self.dirty = true;
+            LAYOUT.with(|l| l.set(Some(self.layout())));
+            return Ok(());
+        }
+        let old_h = self.phone_w * self.shape.ratio();
+        self.shape = shape;
+        self.phone_w = old_h / shape.ratio();
+        if !self.fullscreen && self.rot_anim.is_none() {
+            let (w, h) = self.window_size_for(self.landscape);
+            self.resize_window_centered(w, h)?;
+        } else {
+            LAYOUT.with(|l| l.set(Some(self.layout())));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fensterprozedur
+// ---------------------------------------------------------------------------
+
+fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    (x, y)
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0),
+            WM_NCHITTEST => {
+                let (sx, sy) = lparam_xy(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let hit = LAYOUT.with(|l| l.get()).map(|l| l.hit_test(pt.x as f32, pt.y as f32));
+                LRESULT(match hit {
+                    Some(ui::Hit::Caption) => HTCAPTION,
+                    Some(ui::Hit::Resize(e)) => match e {
+                        1 => HTLEFT,
+                        2 => HTRIGHT,
+                        4 => HTTOP,
+                        8 => HTBOTTOM,
+                        5 => HTTOPLEFT,
+                        6 => HTTOPRIGHT,
+                        9 => HTBOTTOMLEFT,
+                        _ => HTBOTTOMRIGHT,
+                    },
+                    _ => HTCLIENT,
+                } as isize)
+            }
+            WM_NCLBUTTONDBLCLK => {
+                push(Input::DoubleClickPhone);
+                LRESULT(0)
+            }
+            WM_SIZING => {
+                // Beim Ziehen an jeder Kante/Ecke die Handyform festhalten: Fenster passt sich an.
+                if let Some(l) = LAYOUT.with(|l| l.get()) {
+                    if !l.fullscreen {
+                        let r = &mut *(lparam.0 as *mut RECT);
+                        let edge = wparam.0 as u32;
+                        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+                        let ratio = l.shape.ratio();
+                        let pw = if edge == WMSZ_TOP || edge == WMSZ_BOTTOM {
+                            Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
+                        } else {
+                            Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
+                        };
+                        let (nw, nh) = Layout::window_size(l.scale, pw, ratio, l.landscape);
+                        let (nw, nh) = (nw.round() as i32, nh.round() as i32);
+                        if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+                            r.left = r.right - nw;
+                        } else {
+                            r.right = r.left + nw;
+                        }
+                        if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+                            r.top = r.bottom - nh;
+                        } else {
+                            r.bottom = r.top + nh;
+                        }
+                    }
+                }
+                LRESULT(1)
+            }
+            WM_SIZE => {
+                let w = (lparam.0 & 0xFFFF) as u32;
+                let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
+                if wparam.0 as u32 != SIZE_MINIMIZED {
+                    let _ = (w, h);
+                    push(Input::Resized);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                if !TRACKING.with(|t| t.get()) {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    TRACKING.with(|t| t.set(true));
+                }
+                let (x, y) = lparam_xy(lparam);
+                push(Input::MouseMove(x as f32, y as f32));
+                LRESULT(0)
+            }
+            WM_NCMOUSEMOVE => {
+                // Über dem Handy (HTCAPTION) kommen Nicht-Client-Nachrichten.
+                let (sx, sy) = lparam_xy(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | TME_NONCLIENT,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+                push(Input::MouseMove(pt.x as f32, pt.y as f32));
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+                TRACKING.with(|t| t.set(false));
+                // Prüfen, ob die Maus wirklich draußen ist (Wechsel Client <-> Nicht-Client).
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                if WindowFromPoint(pt) != hwnd {
+                    push(Input::MouseLeave);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_xy(lparam);
+                push(Input::Click(x as f32, y as f32));
+                LRESULT(0)
+            }
+            WM_LBUTTONDBLCLK => {
+                let (x, y) = lparam_xy(lparam);
+                let on_phone = LAYOUT
+                    .with(|l| l.get())
+                    .map(|l| l.fullscreen && !l.menu && l.button_at(x as f32, y as f32).is_none())
+                    .unwrap_or(false);
+                if on_phone {
+                    push(Input::DoubleClickPhone);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let (sx, sy) = lparam_xy(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+                push(Input::Wheel(pt.x as f32, pt.y as f32, delta));
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                push(Input::Key(wparam.0 as u16));
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                push(Input::Char(wparam.0 as u16));
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let dpi = (wparam.0 & 0xFFFF) as u32;
+                let r = *(lparam.0 as *const RECT);
+                push(Input::DpiChanged(dpi, r));
+                LRESULT(0)
+            }
+            WM_GETMINMAXINFO => {
+                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                mmi.ptMinTrackSize = POINT { x: 160, y: 200 };
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                push(Input::Close);
+                LRESULT(0)
+            }
+            WM_TRAY => {
+                match (lparam.0 & 0xFFFF) as u32 {
+                    WM_LBUTTONUP => push(Input::TrayShow),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => {
+                        if let Ok(menu) = CreatePopupMenu() {
+                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SHOW, w!("Anzeigen"));
+                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SETTINGS, w!("Einstellungen"));
+                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                            let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT, w!("Beenden"));
+                            let mut p = POINT::default();
+                            let _ = GetCursorPos(&mut p);
+                            let _ = SetForegroundWindow(hwnd);
+                            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), hwnd, None);
+                            let _ = DestroyMenu(menu);
+                            match cmd.0 as usize {
+                                TRAY_SHOW => push(Input::TrayShow),
+                                TRAY_SETTINGS => push(Input::TraySettings),
+                                TRAY_QUIT => push(Input::Close),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+
+/// Rahmen für eine Modellkennung: exakte Maße und gespeicherte Farbe, sonst Bauform aus der Kennung.
+fn model_shape(id: &str, settings: &Settings, aspect: f32) -> Shape {
+    match modelle::finden(id) {
+        Some(m) => {
+            let color = settings
+                .color_for(id)
+                .and_then(|name| m.farben.iter().find(|f| f.name == name))
+                .or(m.farben.first())
+                .copied();
+            Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color }
+        }
+        None => Shape { style: Style::from_model(id), aspect, model: None, inner: false, color: None },
+    }
+}
