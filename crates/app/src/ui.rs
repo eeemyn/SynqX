@@ -814,7 +814,7 @@ pub unsafe fn draw(
 
     if let Some((n, mods)) = st.pair_qr {
         // Android kabellos koppeln: QR-Code mit kurzer Anleitung über dem Bildschirm
-        brush.SetColor(&color(0.0, 0.0, 0.0, 0.9));
+        brush.SetColor(&color(0.0, 0.0, 0.0, 0.97));
         dc.FillRoundedRectangle(&content, &brush);
         // Hochkant: QR oben, Text darunter. Quer: QR links, Text rechts daneben.
         let wide = cw > ch * 1.1;
@@ -1633,7 +1633,7 @@ unsafe fn draw_menu_inner(
     brush.SetColor(&color(0.0, 0.0, 0.0, 0.22));
     dc.FillRoundedRectangle(&rrect(p.left - 5.0 * u, p.top - 3.0 * u, p.right + 5.0 * u, p.bottom + 8.0 * u, 28.0 * u), brush);
     // fast deckend (wie das dicke Material bei iOS), damit nichts vom Handy-Bildschirm durchscheint
-    brush.SetColor(&color(0.11, 0.11, 0.13, 0.96));
+    brush.SetColor(&color(0.11, 0.11, 0.13, 0.985));
     dc.FillRoundedRectangle(&rrect(p.left, p.top, p.right, p.bottom, 24.0 * u), brush);
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
     dc.DrawRoundedRectangle(&rrect(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5, 24.0 * u), brush, 1.0, None);

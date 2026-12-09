@@ -1,5 +1,9 @@
 # Änderungen
 
+## Nächste Version
+- Einstellungen und Android-Koppeln fast deckend: der Warte-Text scheint nicht mehr durch
+- README: Bilder „Tastenkürzel“ und „Android koppeln“ neu aufgenommen
+
 ## 1.3.2 (09.12.2026)
 - Android kabellos koppeln: × reagiert beim ersten Klick (vorher galt das Display als Fläche zum Fenster-Ziehen)
   und leuchtet beim Drüberfahren auf; Abbrechen wird im Log vermerkt
