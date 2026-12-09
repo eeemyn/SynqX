@@ -10,6 +10,10 @@
 - Updates are found under both the new and the old repository name.
 - New: **Fit to screen** (Ctrl + F or in the settings) makes the phone as big as the screen allows.
 - Waiting screen and accent color now use the SynqX colors (indigo → violet).
+- Fixed: closing the window or “Quit” in the tray now ends the app immediately (before, it sometimes kept running
+  in the background until the next mouse movement).
+- Shortcuts (Ctrl + F, Ctrl + 0, Ctrl + ,) also work when Ctrl is released very quickly.
+- Long words in the waiting text shrink instead of sticking out over the screen edge; the settings panel is fully opaque.
 - README in English and German, new logo.
 
 **Deutsch**
@@ -21,6 +25,10 @@
 - Updates werden unter dem neuen und dem alten Repo-Namen gefunden.
 - Neu: **An Bildschirm anpassen** (Strg + F oder in den Einstellungen) macht das Handy so groß wie der Bildschirm erlaubt.
 - Warte-Bildschirm und Akzentfarbe in den SynqX-Farben (Indigo → Violett).
+- Behoben: Fenster schließen bzw. „Beenden“ im Tray beendet die App sofort (vorher lief sie manchmal im
+  Hintergrund weiter, bis die Maus bewegt wurde).
+- Tastenkürzel (Strg + F, Strg + 0, Strg + ,) greifen auch, wenn Strg sehr schnell losgelassen wird.
+- Lange Wörter im Warte-Text werden verkleinert statt über den Displayrand zu ragen; Einstellungen sind ganz deckend.
 
 ## 1.3.3 (09.12.2026)
 - **Ton bei wackligem WLAN:** anpassender Ton-Puffer. Reißt der Ton ab, wird der Puffer größer (bis 300 ms)

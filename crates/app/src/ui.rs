@@ -781,24 +781,17 @@ pub unsafe fn draw(
         let w2 = cw * 0.42;
         if let Some(pin) = &st.pin {
             brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
-            let t: Vec<u16> = tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone").encode_utf16().collect();
-            let r = rect(l.cx - w2, l.cy - ch * 0.14, l.cx + w2, l.cy - ch * 0.06);
-            dc.DrawText(&t, &body, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let t = tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone");
+            fit_text(dc, dw, &body, t, rect(l.cx - w2, l.cy - ch * 0.14, l.cx + w2, l.cy - ch * 0.06), &brush)?;
             let (big, _) = fonts(dw, base * 2.6)?;
             brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
             let spaced: String = pin.chars().flat_map(|c| [c, ' ']).collect::<String>().trim_end().to_string();
-            let t: Vec<u16> = spaced.encode_utf16().collect();
-            let r = rect(l.cx - w2, l.cy - ch * 0.05, l.cx + w2, l.cy + ch * 0.08);
-            dc.DrawText(&t, &big, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            fit_text(dc, dw, &big, &spaced, rect(l.cx - w2, l.cy - ch * 0.05, l.cx + w2, l.cy + ch * 0.08), &brush)?;
         } else {
             brush.SetColor(&color(1.0, 1.0, 1.0, 0.95));
-            let t1: Vec<u16> = st.message.0.encode_utf16().collect();
-            let tr = rect(l.cx - w2, l.cy - ch * 0.12, l.cx + w2, l.cy - ch * 0.02);
-            dc.DrawText(&t1, &title, &tr, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            fit_text(dc, dw, &title, &st.message.0, rect(l.cx - w2, l.cy - ch * 0.12, l.cx + w2, l.cy - ch * 0.02), &brush)?;
             brush.SetColor(&color(1.0, 1.0, 1.0, 0.7));
-            let t2: Vec<u16> = st.message.1.encode_utf16().collect();
-            let br = rect(l.cx - w2, l.cy, l.cx + w2, l.cy + ch * 0.22);
-            dc.DrawText(&t2, &body, &br, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            fit_text(dc, dw, &body, &st.message.1, rect(l.cx - w2, l.cy, l.cx + w2, l.cy + ch * 0.22), &brush)?;
         }
         // Update-Hinweis als Knopf
         if let (Some(t), Some(r)) = (&st.update, l.update_rect()) {
@@ -1597,6 +1590,31 @@ unsafe fn menu_font(dw: &IDWriteFactory, size: f32, bold: bool, center: bool) ->
     Ok(f)
 }
 
+/// Text zentriert in `r` zeichnen; zu lange Wörter oder Zeilen verkleinern die Schrift,
+/// damit nichts über den Rand (Handy-Bildschirm) hinausragt.
+unsafe fn fit_text(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, f: &IDWriteTextFormat, s: &str, r: D2D_RECT_F, b: &ID2D1SolidColorBrush) -> Result<()> {
+    if s.is_empty() {
+        return Ok(());
+    }
+    let t: Vec<u16> = s.encode_utf16().collect();
+    let (w, h) = ((r.right - r.left).max(1.0), (r.bottom - r.top).max(1.0));
+    let lay = dw.CreateTextLayout(&t, f, w, h)?;
+    let range = DWRITE_TEXT_RANGE { startPosition: 0, length: t.len() as u32 };
+    let mut size = f.GetFontSize();
+    let min = size * 0.4;
+    loop {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        lay.GetMetrics(&mut m)?;
+        if (m.width.max(m.widthIncludingTrailingWhitespace) <= w + 0.5 && m.height <= h + 0.5) || size <= min {
+            break;
+        }
+        size *= 0.92;
+        lay.SetFontSize(size, range)?;
+    }
+    dc.DrawTextLayout(pt(r.left, r.top), &lay, b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    Ok(())
+}
+
 unsafe fn text(dc: &ID2D1DeviceContext, f: &IDWriteTextFormat, s: &str, r: D2D_RECT_F, b: &ID2D1SolidColorBrush) {
     let t: Vec<u16> = s.encode_utf16().collect();
     dc.DrawText(&t, f, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
@@ -1639,7 +1657,7 @@ unsafe fn draw_menu_inner(
     brush.SetColor(&color(0.0, 0.0, 0.0, 0.22));
     dc.FillRoundedRectangle(&rrect(p.left - 5.0 * u, p.top - 3.0 * u, p.right + 5.0 * u, p.bottom + 8.0 * u, 28.0 * u), brush);
     // fast deckend (wie das dicke Material bei iOS), damit nichts vom Handy-Bildschirm durchscheint
-    brush.SetColor(&color(0.11, 0.11, 0.13, 0.985));
+    brush.SetColor(&color(0.11, 0.11, 0.13, 1.0));
     dc.FillRoundedRectangle(&rrect(p.left, p.top, p.right, p.bottom, 24.0 * u), brush);
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
     dc.DrawRoundedRectangle(&rrect(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5, 24.0 * u), brush, 1.0, None);

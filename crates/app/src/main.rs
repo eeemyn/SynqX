@@ -62,8 +62,10 @@ enum Input {
     /// Maustaste gedrückt (für die Drück-Animation der Knöpfe)
     Down(f32, f32),
     Click(f32, f32),
-    Wheel(f32, f32, i16),
-    Key(u16),
+    /// Mausrad, und ob Strg dabei gehalten war
+    Wheel(f32, f32, i16, bool),
+    /// Taste, und ob Strg beim Drücken gehalten war
+    Key(u16, bool),
     Char(u16),
     DoubleClickPhone,
     Resized,
@@ -942,6 +944,10 @@ impl App {
             self.handle(i)?;
             self.dirty = true;
         }
+        // Fenster geschlossen / Beenden: sofort raus, nicht erst zeichnen und warten
+        if !self.running {
+            return Ok(());
+        }
         let new_frame = self.process_events()?;
         // Während gespiegelt wird: kein Standby, kein Bildschirmschoner
         let want_awake = self.video.is_some();
@@ -1278,15 +1284,15 @@ impl App {
                     }
                 }
             }
-            Input::Key(_) if self.menu.as_ref().is_some_and(|m| m.editing) => {}
-            Input::Key(vk) if self.menu.as_ref().is_some_and(|m| m.page == 1) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
+            Input::Key(..) if self.menu.as_ref().is_some_and(|m| m.editing) => {}
+            Input::Key(vk, _) if self.menu.as_ref().is_some_and(|m| m.page == 1) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
                 if let Some(m) = self.menu.as_mut() {
                     m.page = 0;
                 }
             }
-            Input::Key(vk) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
-            Input::Key(vk) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
-            Input::Wheel(x, y, delta) if !self.fullscreen && GetKeyState(VK_CONTROL.0 as i32) < 0 => {
+            Input::Key(vk, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
+            Input::Key(vk, _) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
+            Input::Wheel(x, y, delta, true) if !self.fullscreen => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
                 let k = 1.06f32.powf(delta as f32 / 120.0);
@@ -1300,21 +1306,21 @@ impl App {
                 self.resize_window_centered(w, h)?;
                 self.save_window();
             }
-            Input::Wheel(x, y, delta) => {
+            Input::Wheel(x, y, delta, _) => {
                 if self.layout().button_at(x, y) == Some(Button::Volume) {
                     self.volume = (self.volume + delta as f32 / 120.0 * 0.05).clamp(0.0, 1.0);
                     self.muted = false;
                     self.apply_volume();
                 }
             }
-            Input::Key(vk) if GetKeyState(VK_CONTROL.0 as i32) < 0 => match VIRTUAL_KEY(vk) {
+            Input::Key(vk, true) => match VIRTUAL_KEY(vk) {
                 // Strg + 0: Fenstergröße zurücksetzen, Strg + F: an Bildschirm anpassen, Strg + Komma: Einstellungen
                 VK_0 | VK_NUMPAD0 => self.reset_size()?,
                 VK_F => self.fit_screen()?,
                 VK_OEM_COMMA => self.press(Button::Settings)?,
                 _ => {}
             },
-            Input::Key(vk) => match VIRTUAL_KEY(vk) {
+            Input::Key(vk, false) => match VIRTUAL_KEY(vk) {
                 VK_M => {
                     self.muted = !self.muted;
                     self.apply_volume();
@@ -2630,11 +2636,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let mut pt = POINT { x: sx, y: sy };
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
-                push(Input::Wheel(pt.x as f32, pt.y as f32, delta));
+                push(Input::Wheel(pt.x as f32, pt.y as f32, delta, wparam.0 & 0x0008 != 0));
                 LRESULT(0)
             }
             WM_KEYDOWN => {
-                push(Input::Key(wparam.0 as u16));
+                push(Input::Key(wparam.0 as u16, GetKeyState(VK_CONTROL.0 as i32) < 0));
                 LRESULT(0)
             }
             WM_CHAR => {
