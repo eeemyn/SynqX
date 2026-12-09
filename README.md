@@ -15,6 +15,8 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 - **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max, inklusive des faltbaren
   iPhone Duo (zu- und aufgeklappt). Gehäusefarbe im Menü wählbar.
 - **Dreht automatisch** mit, wenn du das iPhone drehst; Fotos und Videos werden formatfüllend gezeigt.
+- **iPhone per USB-Kabel** (Test): Persönlichen Hotspot einschalten und Kabel anstecken, dann läuft
+  AirPlay über das Kabel statt übers WLAN. Die USB-Verbindung hat automatisch Vorrang.
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
 - Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
 - Kein Standby während des Spiegelns; Hinweis, wenn das Netzwerk auf „Öffentlich“ steht.
@@ -27,6 +29,12 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
    `iPhoneSpiegel-Setup-x.y.z.exe` herunterladen und starten.
 2. iPhone und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
 3. iPhone: Kontrollzentrum → **Bildschirmsynchronisierung** → **iPhoneSpiegel** → PIN aus dem App-Fenster eingeben.
+
+### iPhone per USB-Kabel
+1. Am PC die App **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (bringt den USB-Treiber mit).
+2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
+3. Windows: das neue Netzwerk („iPhone“) auf **Privat** stellen. Dann wie gewohnt über die
+   Bildschirmsynchronisierung verbinden – die App antwortet jetzt über das Kabel.
 
 ### Android-Handy
 1. Am Handy einmalig die **Entwickleroptionen** freischalten: Einstellungen → Über das Telefon →
@@ -93,6 +101,7 @@ iPhoneSpiegel steht auf den Schultern dieser Projekte:
   der Server auf dem Android-Handy, der Bild und Ton schickt
 - [**Android SDK Platform-Tools**](https://developer.android.com/tools/releases/platform-tools) – `adb`
 - [**FFmpeg**](https://ffmpeg.org) – Ton-Dekodierung (AAC-ELD, AAC, ALAC)
+- mDNS-Teil von UxPlay (kgbook, LGPL-2.1) – als angepasste Kopie in `bridge/mdnsd` (alle Netzwerkkarten, USB zuerst)
 - [**OpenSSL**](https://www.openssl.org) und [llhttp](https://github.com/nodejs/llhttp) – über UxPlay
 - [**windows-rs**](https://github.com/microsoft/windows-rs) – Rust-Zugriff auf die Windows-APIs
 - [**MSYS2**](https://www.msys2.org) – Werkzeuge zum Bauen des AirPlay-Dienstes

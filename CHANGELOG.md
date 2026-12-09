@@ -1,6 +1,8 @@
 # Änderungen
 
 ## 1.2.0 (09.12.2026)
+- **iPhone per USB-Kabel (Test):** Persönlicher Hotspot an, Kabel dran – die App meldet sich jetzt auf
+  allen Netzwerkkarten an und bevorzugt die USB-Verbindung (weniger Ruckeln als WLAN)
 - **Android per USB (Test):** Android-Handy mit eingeschaltetem USB-Debugging anstecken, es wird
   automatisch gespiegelt (Bild, ab Android 11 auch Ton). Nutzt den scrcpy-Server, ohne Steuerung
 - **Android kabellos (Test):** Einmal per QR-Code aus dem Menü koppeln (Kabelloses Debugging,
