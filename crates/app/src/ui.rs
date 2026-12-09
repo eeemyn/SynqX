@@ -150,6 +150,8 @@ pub struct Layout {
     pub bar_closed: D2D_RECT_F,
     /// Einstellungsmenü offen
     pub menu: bool,
+    /// Seite im Menü: 0 = Einstellungen, 1 = Tastenkürzel
+    pub menu_page: u8,
     /// Update-Hinweis anzeigen (nur auf dem Warte-Bildschirm, ohne Videobild)
     pub update: bool,
 }
@@ -227,6 +229,7 @@ impl Layout {
             bar_open,
             bar_closed,
             menu: false,
+            menu_page: 0,
             update: false,
         }
     }
@@ -1111,6 +1114,11 @@ pub enum MenuHit {
     Forget,
     PairAndroid,
     OpenFile,
+    /// Fenstergröße zurücksetzen
+    ResetSize,
+    /// Seite „Tastenkürzel“ öffnen / zurück
+    Shortcuts,
+    Back,
 }
 
 /// Zeilen mit Auswahlknöpfen (Deutsch / Englisch)
@@ -1153,6 +1161,8 @@ pub struct MenuState {
     pub chosen: [u8; 9],
     pub note: String,
     pub hovered: Option<MenuHit>,
+    /// 0 = Einstellungen, 1 = Tastenkürzel
+    pub page: u8,
 }
 
 /// Bausteine des Menüs (Höhe in DIP). Aufbau wie die iOS-Einstellungen:
@@ -1169,6 +1179,8 @@ enum Block {
     Pair,
     Forget,
     File,
+    ResetSize,
+    Shortcuts,
 }
 
 impl Block {
@@ -1179,7 +1191,7 @@ impl Block {
             Block::Colors => 78.0,
             Block::Seg(_) => 72.0,
             Block::Toggle(_) => 44.0,
-            Block::Pair | Block::Forget => 44.0,
+            Block::Pair | Block::Forget | Block::ResetSize | Block::Shortcuts => 44.0,
             Block::File => 36.0,
         }
     }
@@ -1195,6 +1207,7 @@ fn header_text(t: &'static str) -> &'static str {
         "Gerät" => tr("Gerät", "Device"),
         "Bild" => tr("Bild", "Picture"),
         "Verhalten" => tr("Verhalten", "Behavior"),
+        "Fenster" => tr("Fenster", "Window"),
         _ => tr("Verbindungen", "Connections"),
     }
 }
@@ -1212,7 +1225,7 @@ const MENU_PAD: f32 = 18.0;
 const MENU_HEAD: f32 = 46.0;
 const COL_W: f32 = 300.0;
 const ROW_IN: f32 = 14.0; // Innenabstand links/rechts in den Karten
-const MENU_BLOCKS: [Block; 19] = [
+const MENU_BLOCKS: [Block; 22] = [
     Block::Header("Gerät"),
     Block::Name,
     Block::Colors,
@@ -1227,6 +1240,9 @@ const MENU_BLOCKS: [Block; 19] = [
     Block::Toggle(5),
     Block::Toggle(6),
     Block::Seg(8),
+    Block::Header("Fenster"),
+    Block::ResetSize,
+    Block::Shortcuts,
     Block::Header("Verbindungen"),
     Block::Pair,
     Block::Forget,
@@ -1249,6 +1265,23 @@ struct MenuGeo {
     /// Hintergrund der Segment-Auswahl (Zeile, Rechteck)
     tracks: Vec<(u8, D2D_RECT_F)>,
     hits: Vec<(MenuHit, D2D_RECT_F)>,
+    /// Tastenkürzel (Taste, Rechteck rechts in der Zeile), nur auf Seite 1
+    keys: Vec<(&'static str, D2D_RECT_F)>,
+    page: u8,
+}
+
+/// Tastenkürzel: (was es macht, Taste)
+pub fn shortcuts() -> [(&'static str, &'static str); 8] {
+    [
+        (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space")),
+        (tr("Vollbild", "Full screen"), tr("F11 · Doppelklick", "F11 · Double-click")),
+        (tr("Vollbild / Menü verlassen", "Exit full screen / menu"), "Esc"),
+        (tr("Größer / kleiner", "Bigger / smaller"), tr("Strg + Mausrad", "Ctrl + Wheel")),
+        (tr("Fenstergröße zurücksetzen", "Reset window size"), tr("Strg + 0", "Ctrl + 0")),
+        (tr("Einstellungen", "Settings"), tr("Strg + ,", "Ctrl + ,")),
+        (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊")),
+        (tr("Ton an / aus", "Mute / unmute"), "M"),
+    ]
 }
 
 impl Layout {
@@ -1262,7 +1295,42 @@ impl Layout {
         }
     }
 
+    /// Seite „Tastenkürzel“
+    fn keys_geo(&self) -> MenuGeo {
+        let area = self.menu_area();
+        let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+        let list = shortcuts();
+        let row = 44.0;
+        let (w, h) = (MENU_PAD * 2.0 + COL_W, MENU_PAD * 2.0 + MENU_HEAD + 8.0 + row * list.len() as f32);
+        let u = self.scale.min(aw / w).min(ah / h).max(0.3);
+        let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+        let panel = rect(cx - w * u / 2.0, cy - h * u / 2.0, cx + w * u / 2.0, cy + h * u / 2.0);
+        let pad = MENU_PAD * u;
+        let mut g = MenuGeo { panel, u, headers: vec![], rows: vec![], cards: vec![], seps: vec![], tracks: vec![], hits: vec![], keys: vec![], page: 1 };
+        let cb = 28.0 * u;
+        let head_cy = panel.top + pad + 16.0 * u;
+        g.hits.push((MenuHit::Close, rect(panel.right - pad - cb, head_cy - cb / 2.0, panel.right - pad, head_cy + cb / 2.0)));
+        g.hits.push((MenuHit::Back, rect(panel.left + pad - 4.0 * u, head_cy - 16.0 * u, panel.right - pad - cb - 8.0 * u, head_cy + 16.0 * u)));
+        let (l, r) = (panel.left + pad, panel.right - pad);
+        let (cl, cr) = (l + ROW_IN * u, r - ROW_IN * u);
+        let top = panel.top + pad + (MENU_HEAD + 8.0) * u;
+        let mut y = top;
+        for (i, (what, key)) in list.iter().enumerate() {
+            if i > 0 {
+                g.seps.push((y, cl, r));
+            }
+            g.rows.push((what, rect(cl, y, cr - 120.0 * u, y + row * u)));
+            g.keys.push((key, rect(cr - 150.0 * u, y + 10.0 * u, cr, y + (row - 10.0) * u)));
+            y += row * u;
+        }
+        g.cards.push(rect(l, top, r, y));
+        g
+    }
+
     fn menu_geo(&self) -> MenuGeo {
+        if self.menu_page == 1 {
+            return self.keys_geo();
+        }
         let blocks = &MENU_BLOCKS[..MENU_BLOCKS.len() - 1]; // letzter Eintrag nur Platzhalter
         let area = self.menu_area();
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
@@ -1277,7 +1345,7 @@ impl Layout {
         let panel = rect(cx - w * u / 2.0, cy - h * u / 2.0, cx + w * u / 2.0, cy + h * u / 2.0);
 
         let pad = MENU_PAD * u;
-        let mut g = MenuGeo { panel, u, headers: vec![], rows: vec![], cards: vec![], seps: vec![], tracks: vec![], hits: vec![] };
+        let mut g = MenuGeo { panel, u, headers: vec![], rows: vec![], cards: vec![], seps: vec![], tracks: vec![], hits: vec![], keys: vec![], page: 0 };
         let cb = 28.0 * u;
         let head_cy = panel.top + pad + 16.0 * u;
         g.hits.push((MenuHit::Close, rect(panel.right - pad - cb, head_cy - cb / 2.0, panel.right - pad, head_cy + cb / 2.0)));
@@ -1339,6 +1407,11 @@ impl Layout {
                         g.hits.push((MenuHit::Toggle(i), rect(l, y, r, y + bh)));
                     }
                     Block::Pair => g.hits.push((MenuHit::PairAndroid, rect(l, y, r, y + bh))),
+                    Block::ResetSize => g.hits.push((MenuHit::ResetSize, rect(l, y, r, y + bh))),
+                    Block::Shortcuts => {
+                        g.rows.push((tr("Tastenkürzel", "Keyboard shortcuts"), rect(cl, y, cr, y + bh)));
+                        g.hits.push((MenuHit::Shortcuts, rect(l, y, r, y + bh)));
+                    }
                     Block::Forget => g.hits.push((MenuHit::Forget, rect(l, y, r, y + bh))),
                     Block::File => g.hits.push((MenuHit::OpenFile, rect(l, y + 10.0 * u, r, y + 30.0 * u))),
                 }
@@ -1484,7 +1557,25 @@ unsafe fn draw_menu_inner(
 
     let head_cy = p.top + pad + 16.0 * u;
     brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-    text(dc, &title, tr("Einstellungen", "Settings"), rect(p.left + pad + 2.0 * u, head_cy - 16.0 * u, p.right - pad - 36.0 * u, head_cy + 16.0 * u), brush);
+    if geo.page == 0 {
+        text(dc, &title, tr("Einstellungen", "Settings"), rect(p.left + pad + 2.0 * u, head_cy - 16.0 * u, p.right - pad - 36.0 * u, head_cy + 16.0 * u), brush);
+    }
+    // Tastenkürzel: Tasten als kleine graue Kapseln rechts
+    if !geo.keys.is_empty() {
+        let kf = menu_font(dw, 12.5 * u, true, true)?;
+        for (k, r) in &geo.keys {
+            let w16: Vec<u16> = k.encode_utf16().collect();
+            let lay = dw.CreateTextLayout(&w16, &kf, 1000.0, 100.0)?;
+            let mut mt = DWRITE_TEXT_METRICS::default();
+            lay.GetMetrics(&mut mt)?;
+            let kw = (mt.widthIncludingTrailingWhitespace + 18.0 * u).min(r.right - r.left);
+            let kr = rect(r.right - kw, r.top, r.right, r.bottom);
+            brush.SetColor(&color(0.46, 0.46, 0.5, 0.3));
+            dc.FillRoundedRectangle(&rrect(kr.left, kr.top, kr.right, kr.bottom, 7.0 * u), brush);
+            brush.SetColor(&color(1.0, 1.0, 1.0, 0.92));
+            text(dc, &kf, k, kr, brush);
+        }
+    }
 
     // Karten
     for c in &geo.cards {
@@ -1609,6 +1700,36 @@ unsafe fn draw_menu_inner(
                     }
                     right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
                 }
+            }
+            MenuHit::Back => {
+                // „‹ Tastenkürzel“: blauer Pfeil zurück, Titel daneben
+                let k = 7.0 * u;
+                brush.SetColor(&hex(BLUE, if hov { 0.75 } else { 1.0 }));
+                let x = r.left + 10.0 * u;
+                line(dc, brush, x + k * 0.6, cy - k, x - k * 0.4, cy, 2.4 * u);
+                line(dc, brush, x - k * 0.4, cy, x + k * 0.6, cy + k, 2.4 * u);
+                brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+                text(dc, &title, tr("Tastenkürzel", "Shortcuts"), rect(x + 14.0 * u, r.top, r.right, r.bottom), brush);
+            }
+            MenuHit::Shortcuts => {
+                if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
+                }
+                // Pfeil nach rechts wie bei iOS-Navigationszeilen
+                brush.SetColor(&color(0.92, 0.92, 0.96, 0.4));
+                let x = r.right - ROW_IN * u - 4.0 * u;
+                let k = 5.0 * u;
+                line(dc, brush, x - k * 0.6, cy - k, x + k * 0.4, cy, 2.0 * u);
+                line(dc, brush, x + k * 0.4, cy, x - k * 0.6, cy + k, 2.0 * u);
+            }
+            MenuHit::ResetSize => {
+                if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
+                }
+                brush.SetColor(&hex(BLUE, 1.0));
+                text(dc, &body, tr("Fenstergröße zurücksetzen", "Reset window size"), rect(r.left + ROW_IN * u, r.top, r.right - ROW_IN * u, r.bottom), brush);
             }
             MenuHit::PairAndroid | MenuHit::Forget => {
                 if hov {

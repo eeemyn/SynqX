@@ -58,6 +58,9 @@ solange „Kabelloses Debugging“ an ist.
 | Handy ziehen | Fenster verschieben |
 | Kante oder Ecke des Handys ziehen | Größe ändern (Form bleibt erhalten) |
 | Strg + Mausrad über dem Handy | größer / kleiner |
+| Strg + 0 | Fenstergröße zurücksetzen (auch in den Einstellungen) |
+| Strg + , | Einstellungen |
+| M | Ton an / aus |
 | Leertaste | Pause |
 | F11 oder Doppelklick aufs Handy | Vollbild, Esc beendet |
 | Mausrad über dem Lautsprecher-Symbol | Lautstärke, Klick = stumm |
@@ -170,6 +173,9 @@ app settings → **Pair Android wirelessly** → on the phone: Developer options
 | Drag the phone | Move window |
 | Drag an edge or corner | Resize (keeps the shape) |
 | Ctrl + mouse wheel | Bigger / smaller |
+| Ctrl + 0 | Reset window size (also in the settings) |
+| Ctrl + , | Settings |
+| M | Mute / unmute |
 | Space | Pause |
 | F11 or double-click | Full screen, Esc to exit |
 | Mouse wheel over the speaker icon | Volume, click = mute |

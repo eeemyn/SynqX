@@ -170,6 +170,8 @@ impl Drop for Watcher {
 fn adb(path: &Path) -> Command {
     let mut c = Command::new(path);
     c.stdin(Stdio::null());
+    // eingebautes mDNS von adb einschalten (findet gekoppelte Handys im WLAN zuverlässig, ohne Bonjour)
+    c.env("ADB_MDNS_OPENSCREEN", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -407,7 +409,8 @@ fn session(opts: &Options, now_ns: Clock, serial: &str, shared: &Shared, emit: &
             }
         });
     }
-    let result = stream(now_ns, serial, port, shared, emit, pcm, &mut child);
+    let pretty = pretty_name(&tools.adb, serial);
+    let result = stream(now_ns, serial, port, shared, emit, pcm, &mut child, pretty);
     if let Ok(mut cur) = shared.current.lock() {
         *cur = None;
     }
@@ -418,6 +421,32 @@ fn session(opts: &Options, now_ns: Clock, serial: &str, shared: &Shared, emit: &
         emit(Event::Disconnected);
     }
     Ok(())
+}
+
+/// Verkaufsname des Handys (z. B. „Xiaomi 14“ statt „23127PN0CG“), sonst Hersteller + Modell
+fn pretty_name(adb_path: &Path, serial: &str) -> Option<String> {
+    let out = adb(adb_path)
+        .args(["-s", serial, "shell", "getprop ro.product.marketname; getprop ro.product.vendor.marketname; getprop ro.config.marketing_name; getprop ro.product.manufacturer; getprop ro.product.model"])
+        .output()
+        .ok()?;
+    pick_name(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn pick_name(text: &str) -> Option<String> {
+    let l: Vec<&str> = text.lines().map(|s| s.trim()).collect();
+    let get = |i: usize| l.get(i).copied().filter(|s| !s.is_empty());
+    if let Some(n) = get(0).or(get(1)).or(get(2)) {
+        return Some(n.to_string());
+    }
+    let model = get(4)?;
+    match get(3) {
+        Some(m) if !model.to_lowercase().starts_with(&m.to_lowercase()) => {
+            let mut c = m.chars();
+            let m = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+            Some(format!("{m} {model}"))
+        }
+        _ => Some(model.to_string()),
+    }
 }
 
 /// beendet den Server-Prozess auf jeden Fall
@@ -439,6 +468,7 @@ fn stream(
     emit: &Emit,
     pcm: &Pcm,
     child: &mut ServerProcess,
+    pretty: Option<String>,
 ) -> io::Result<bool> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     // Der Server braucht kurz zum Starten: bis zu 10 s lang versuchen
@@ -479,7 +509,7 @@ fn stream(
     video.set_read_timeout(None)?;
     emit(Event::Client {
         model: "Android".into(),
-        name: if name.is_empty() { "Android-Handy".into() } else { name },
+        name: pretty.unwrap_or(if name.is_empty() { tr("Android-Handy", "Android phone").into() } else { name }),
         device_id: serial.to_string(),
     });
 
@@ -595,6 +625,15 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handyname() {
+        assert_eq!(pick_name("Xiaomi 14\n\n\nXiaomi\n23127PN0CG\n").as_deref(), Some("Xiaomi 14"));
+        assert_eq!(pick_name("\n\n\nsamsung\nSM-S918B\n").as_deref(), Some("Samsung SM-S918B"));
+        assert_eq!(pick_name("\n\n\nGoogle\nPixel 8\n").as_deref(), Some("Google Pixel 8"));
+        assert_eq!(pick_name("\n\n\nOnePlus\nOnePlus 12\n").as_deref(), Some("OnePlus 12"));
+        assert_eq!(pick_name(""), None);
+    }
 
     #[test]
     fn geraete_liste() {

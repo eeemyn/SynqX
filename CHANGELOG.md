@@ -8,6 +8,10 @@
   Pause ⇄ Play überblendet, Ein-/Ausklappen als fließende Kapsel, Hinweise gleiten herein. Einstellungen
   öffnen und schließen wie ein iOS-Blatt, Schalter und Segment-Auswahl gleiten. Das Handy erscheint beim
   Start mit leichtem Aufzoomen, das erste Bild blendet weich ein
+- **Fenstergröße zurücksetzen** in den Einstellungen und per Strg + 0; neue Seite „Tastenkürzel“ in den
+  Einstellungen; Strg + , öffnet die Einstellungen, M schaltet den Ton an/aus
+- **Android:** Bildgröße wie beim iPhone (max. 2160, passt zum Windows-Decoder auch bei sehr hochauflösenden
+  Handys), Verkaufsname des Handys statt Modellnummer, zuverlässigeres Finden im WLAN
 - **Englisch:** App und Setup gibt es jetzt auf Deutsch und Englisch. Die Sprache wird automatisch aus
   dem Setup bzw. der Windows-Sprache übernommen und lässt sich in den Einstellungen ändern
 - **Setup viel kleiner:** FFmpeg wird nur noch mit den Ton-Decodern (AAC/ALAC) fest eingebaut statt mit

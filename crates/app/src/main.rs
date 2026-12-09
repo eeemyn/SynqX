@@ -745,6 +745,7 @@ impl App {
         let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
         let mut l = Layout::new(w, h, self.scale, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
+        l.menu_page = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.page).unwrap_or(0);
         l.update = self.video.is_none() && self.update_text().is_some();
         l
     }
@@ -753,6 +754,28 @@ impl App {
     fn window_size_for(&self, landscape: bool) -> (i32, i32) {
         let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), landscape);
         (w.round() as i32, h.round() as i32)
+    }
+
+    /// Fenstergröße zurücksetzen: Handy ca. 75 % der Bildschirmhöhe, mittig auf dem aktuellen Monitor
+    unsafe fn reset_size(&mut self) -> Result<()> {
+        if self.fullscreen {
+            self.toggle_fullscreen()?;
+        }
+        let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let work = mi.rcWork;
+        let (ww, wh) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
+        self.phone_w = if self.landscape { (ww * 0.7).min(wh * 0.75 * self.shape.ratio()) / self.shape.ratio() } else { (wh * 0.75) / self.shape.ratio() };
+        let (w, h) = self.window_size_for(self.landscape);
+        let x = work.left + ((work.right - work.left) - w) / 2;
+        let y = work.top + ((work.bottom - work.top) - h) / 2;
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        self.save_window();
+        self.settings.log("Fenstergröße zurückgesetzt");
+        self.dirty = true;
+        Ok(())
     }
 
     unsafe fn place_initial(&mut self) -> Result<()> {
@@ -1181,6 +1204,11 @@ impl App {
                 }
             }
             Input::Key(_) if self.menu.as_ref().is_some_and(|m| m.editing) => {}
+            Input::Key(vk) if self.menu.as_ref().is_some_and(|m| m.page == 1) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
+                if let Some(m) = self.menu.as_mut() {
+                    m.page = 0;
+                }
+            }
             Input::Key(vk) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
             Input::Key(vk) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => {
                 self.pair_qr = None;
@@ -1209,7 +1237,17 @@ impl App {
                     self.apply_volume();
                 }
             }
+            Input::Key(vk) if GetKeyState(VK_CONTROL.0 as i32) < 0 => match VIRTUAL_KEY(vk) {
+                // Strg + 0: Fenstergröße zurücksetzen, Strg + Komma: Einstellungen
+                VK_0 | VK_NUMPAD0 => self.reset_size()?,
+                VK_OEM_COMMA => self.press(Button::Settings)?,
+                _ => {}
+            },
             Input::Key(vk) => match VIRTUAL_KEY(vk) {
+                VK_M => {
+                    self.muted = !self.muted;
+                    self.apply_volume();
+                }
                 VK_SPACE => self.toggle_pause()?,
                 VK_F11 => self.toggle_fullscreen()?,
                 VK_ESCAPE if self.fullscreen => self.toggle_fullscreen()?,
@@ -1426,6 +1464,23 @@ impl App {
                     }
                 }
             }
+            ResetSize => {
+                self.finish_name_edit(true);
+                self.reset_size()?;
+            }
+            Shortcuts => {
+                self.finish_name_edit(true);
+                if let Some(m) = self.menu.as_mut() {
+                    m.page = 1;
+                    m.hovered = None;
+                }
+            }
+            Back => {
+                if let Some(m) = self.menu.as_mut() {
+                    m.page = 0;
+                    m.hovered = None;
+                }
+            }
             Forget => {
                 let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
                 self.settings.log("gekoppelte iPhones vergessen");
@@ -1496,6 +1551,7 @@ impl App {
                         chosen: self.settings.menu_choices(),
                         note: String::new(),
                         hovered: None,
+                        page: 0,
                     })
                 };
             }
@@ -1634,7 +1690,13 @@ impl App {
         let opts = android::Options {
             tools,
             max_fps: self.settings.fps,
-            max_size: if self.settings.size == settings::AUTO_SIZE { 0 } else { self.settings.size.0.max(self.settings.size.1) },
+            // längste Bildseite: wie beim iPhone höchstens 2160 (Auto), 1440p bis 2304 – mehr schafft der
+            // H.264-Decoder von Windows nicht (max. 4096 × 2304); Handys mit schwachem Encoder verkleinert scrcpy selbst
+            max_size: match self.settings.size {
+                (1920, 1080) => 1920,
+                (2560, 1440) => 2304,
+                _ => 2160,
+            },
         };
         let tx = std::sync::Mutex::new(self.event_tx.clone());
         let wake = self.wake.0 as isize;
