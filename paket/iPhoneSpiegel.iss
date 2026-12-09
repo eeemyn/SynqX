@@ -53,6 +53,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\iPhoneSpiegel.exe"; Tasks: de
 [Run]
 ; Firewall: AirPlay-Empfang nur im privaten Heimnetz erlauben (nicht in öffentlichen Netzen)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""iPhoneSpiegel AirPlay"""; Flags: runhidden
+; alte Regeln für die Programme entfernen, auch Blockier-Regeln von einer weggeklickten Windows-Nachfrage
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\iPhoneSpiegel.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""iPhoneSpiegel AirPlay"" dir=in action=allow program=""{app}\airplay-bridge.exe"" enable=yes profile=private"; Flags: runhidden
 Filename: "{app}\iPhoneSpiegel.exe"; Description: "iPhoneSpiegel jetzt starten"; Flags: nowait postinstall skipifsilent
 ; automatisches Update aus der App (still): danach die App wieder starten
@@ -61,6 +64,7 @@ Filename: "{app}\iPhoneSpiegel.exe"; Flags: nowait runasoriginaluser; Check: Wiz
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im airplay-bridge.exe"; Flags: runhidden; RunOnceId: "KillBridge"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""iPhoneSpiegel AirPlay"""; Flags: runhidden; RunOnceId: "DelFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden; RunOnceId: "DelFirewallProg"
 
 [Messages]
 de.FinishedLabel=iPhoneSpiegel ist installiert.%n%nSo verbindest du dein iPhone:%n1. iPhone und PC im selben WLAN/Heimnetz.%n2. Am iPhone: Kontrollzentrum → Bildschirmsynchronisierung → iPhoneSpiegel.%n3. Die PIN aus dem App-Fenster eingeben.%n%nWichtig: Das Netzwerk am PC muss in Windows als „Privat“ eingestellt sein.

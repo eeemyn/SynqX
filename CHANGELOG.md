@@ -6,6 +6,7 @@
   (dann findet das iPhone den PC meist nicht)
 - **Pause repariert:** Das Bild bleibt jetzt wirklich stehen (vorher lief es weiter)
 - Glättung „Auto“ (statt „Leicht“): Der Puffer passt sich den WLAN-Schwankungen an, weniger Ruckeln
+- Setup entfernt alte Firewall-Regeln der App (auch Blockier-Regeln einer weggeklickten Windows-Nachfrage)
 - H.265 als Videoformat wählbar (Menü → Videoformat), schärferes Bild bei gleicher Datenmenge.
   Braucht die HEVC-Videoerweiterung von Microsoft; ohne sie bleibt die App automatisch bei H.264
 
