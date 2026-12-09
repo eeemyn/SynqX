@@ -1,8 +1,8 @@
 ﻿; Installer für iPhoneSpiegel (Inno Setup 6)
-; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\iPhoneSpiegel-Setup-1.3.2.exe
+; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\iPhoneSpiegel-Setup-1.3.3.exe
 
 #define AppName "iPhoneSpiegel"
-#define AppVersion "1.3.2"
+#define AppVersion "1.3.3"
 
 [Setup]
 AppId={{6C1E0B5A-3F2D-4E8B-9A41-1F0D7E2C5B93}

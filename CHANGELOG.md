@@ -1,6 +1,6 @@
 # Änderungen
 
-## Nächste Version
+## 1.3.3 (09.12.2026)
 - **Ton bei wackligem WLAN:** anpassender Ton-Puffer. Reißt der Ton ab, wird der Puffer größer (bis 300 ms)
   statt ständig zu knacken; bei gutem Netz schrumpft er wieder auf 40 ms
 - Einstellungen und Android-Koppeln fast deckend: der Warte-Text scheint nicht mehr durch
