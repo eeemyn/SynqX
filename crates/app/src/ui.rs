@@ -108,6 +108,8 @@ pub enum Button {
     Collapse,
 }
 
+pub const BUTTONS_ALL: [Button; 9] = BUTTONS;
+
 const BUTTONS: [Button; 9] = [
     Button::Close,
     Button::Minimize,
@@ -143,6 +145,9 @@ pub struct Layout {
     pub phone_h: f32,
     pub shape: Shape,
     pub bar: D2D_RECT_F,
+    /// Leiste ausgeklappt / eingeklappt (für die Animation dazwischen)
+    pub bar_open: D2D_RECT_F,
+    pub bar_closed: D2D_RECT_F,
     /// Einstellungsmenü offen
     pub menu: bool,
     /// Update-Hinweis anzeigen (nur auf dem Warte-Bildschirm, ohne Videobild)
@@ -202,12 +207,10 @@ impl Layout {
         };
         let bar_h = (2.0 * BAR_PAD + 3.0 * TL_SLOT + 6.0 * SLOT + 8.0 + 6.0) * scale;
         let bar_x = if fullscreen { w - (BAR_W + 16.0) * scale } else { w - m - BAR_W * scale };
-        let bar = if collapsed {
-            let hh = 64.0 * scale;
-            rect(bar_x, cy - hh / 2.0, bar_x + 12.0 * scale, cy + hh / 2.0)
-        } else {
-            rect(bar_x, cy - bar_h / 2.0, bar_x + BAR_W * scale, cy + bar_h / 2.0)
-        };
+        let hh = 64.0 * scale;
+        let bar_closed = rect(bar_x, cy - hh / 2.0, bar_x + 12.0 * scale, cy + hh / 2.0);
+        let bar_open = rect(bar_x, cy - bar_h / 2.0, bar_x + BAR_W * scale, cy + bar_h / 2.0);
+        let bar = if collapsed { bar_closed } else { bar_open };
         Self {
             w,
             h,
@@ -221,6 +224,8 @@ impl Layout {
             phone_h: phone_w * shape.ratio(),
             shape,
             bar,
+            bar_open,
+            bar_closed,
             menu: false,
             update: false,
         }
@@ -258,6 +263,11 @@ impl Layout {
         if self.collapsed {
             return (b == Button::Collapse).then_some(self.bar);
         }
+        self.button_rect_open(b)
+    }
+
+    /// Knopf-Rechteck in der ausgeklappten Leiste (auch während sie sich einklappt)
+    fn button_rect_open(&self, b: Button) -> Option<D2D_RECT_F> {
         let s = self.scale;
         let i = BUTTONS.iter().position(|x| *x == b)?;
         // Gruppen: [Ampel: Schließen, Minimieren, Vollbild] | [Pause .. Trennen] | [Einklappen]
@@ -266,8 +276,8 @@ impl Layout {
         } else {
             (3.0 * TL_SLOT + 8.0 + (i - 3) as f32 * SLOT + if i >= 8 { 6.0 } else { 0.0 }, SLOT)
         };
-        let top = self.bar.top + (BAR_PAD + off) * s;
-        Some(rect(self.bar.left, top, self.bar.right, top + h * s))
+        let top = self.bar_open.top + (BAR_PAD + off) * s;
+        Some(rect(self.bar_open.left, top, self.bar_open.right, top + h * s))
     }
 
     pub fn button_at(&self, x: f32, y: f32) -> Option<Button> {
@@ -340,7 +350,69 @@ impl Layout {
     }
 }
 
+/// Aktuelle Werte der Animationen (alle 0..1, kurz darüber/darunter beim Federn)
+#[derive(Clone, Copy, Debug)]
+pub struct Fx {
+    /// Maus über Knopf (je Knopf in der Reihenfolge von BUTTONS)
+    pub hover: [f32; 9],
+    /// Knopf gedrückt
+    pub press: [f32; 9],
+    /// Zeichen in den Ampel-Knöpfen
+    pub tl: f32,
+    /// Leiste eingeklappt
+    pub collapse: f32,
+    /// Pause → Play
+    pub pause: f32,
+    pub volume: f32,
+    /// Einstellungsfenster sichtbar
+    pub menu: f32,
+    /// Videobild eingeblendet
+    pub video_in: f32,
+    /// Handy beim Start
+    pub intro: f32,
+    /// Position der Segment-Auswahl / Schalter je Menüzeile
+    pub seg: [f32; 9],
+    /// Hinweistext eingeblendet
+    pub tip: f32,
+}
+
+pub fn button_index(b: Button) -> usize {
+    BUTTONS.iter().position(|x| *x == b).unwrap_or(0)
+}
+
+thread_local! {
+    /// zusätzliche Skalierung des Handys (Start-Animation), wird an jede Drehung angehängt
+    static WORLD: std::cell::Cell<Matrix3x2> = const { std::cell::Cell::new(Matrix3x2::identity()) };
+}
+
+fn world() -> Matrix3x2 {
+    WORLD.with(|w| w.get())
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_rect(a: D2D_RECT_F, b: D2D_RECT_F, t: f32) -> D2D_RECT_F {
+    rect(lerp(a.left, b.left, t), lerp(a.top, b.top, t), lerp(a.right, b.right, t), lerp(a.bottom, b.bottom, t))
+}
+
+/// Ebene mit Deckkraft öffnen (alles bis `PopLayer` wird gemeinsam ausgeblendet)
+unsafe fn push_fade(dc: &ID2D1DeviceContext, opacity: f32) {
+    let params = D2D1_LAYER_PARAMETERS1 {
+        contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+        geometricMask: std::mem::ManuallyDrop::new(None),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: opacity.clamp(0.0, 1.0),
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+    };
+    dc.PushLayer(&params, None);
+}
+
 pub struct DrawState<'a> {
+    pub fx: Fx,
     /// Android-Koppeln: QR-Code (Kantenlänge, Module) über dem Bildschirm anzeigen
     pub pair_qr: Option<&'a (usize, Vec<bool>)>,
     pub angle: f32,
@@ -351,7 +423,6 @@ pub struct DrawState<'a> {
     pub volume: f32,
     pub muted: bool,
     pub bar_alpha: f32,
-    pub hovered: Option<Button>,
     /// Drehen-Knopf aktiv (nur im Foto-/Video-Modus von iOS)
     pub can_rotate: bool,
     /// Hinweistext neben einem Knopf (Knopf, Deckkraft 0..1)
@@ -397,6 +468,10 @@ fn pt(x: f32, y: f32) -> windows_numerics::Vector2 {
 }
 
 fn rotation(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    rotation_only(deg, cx, cy) * world()
+}
+
+fn rotation_only(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
     let (s, c) = deg.to_radians().sin_cos();
     Matrix3x2 {
         M11: c,
@@ -504,7 +579,11 @@ pub unsafe fn draw(
     st: &DrawState,
 ) -> Result<()> {
     let s = l.scale;
-    dc.SetTransform(&Matrix3x2::identity());
+    // Start: Handy wächst leicht federnd auf und blendet ein
+    let intro = st.fx.intro;
+    let k = 0.94 + 0.06 * intro;
+    WORLD.with(|w| w.set(if (k - 1.0).abs() < 0.0005 { Matrix3x2::identity() } else { Matrix3x2::scale_around(k, k, pt(l.cx, l.cy)) }));
+    dc.SetTransform(&world());
     if l.fullscreen {
         dc.Clear(Some(&color(0.0, 0.0, 0.0, 1.0)));
     } else {
@@ -513,6 +592,10 @@ pub unsafe fn draw(
 
     let brush = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 1.0), None)?;
     let target = if st.landscape { st.turn } else { 0.0 };
+    let intro_layer = intro < 0.999;
+    if intro_layer {
+        push_fade(dc, intro);
+    }
     let style = l.shape.style;
 
     // ---- Maße ----
@@ -622,26 +705,18 @@ pub unsafe fn draw(
             dc.FillRoundedRectangle(&content, &brush);
             dc.FillRectangle(&rect(fx, fy, fx + fw, fy + fh), &vb);
         }
-        // Menü offen: Bild dahinter weichzeichnen (Milchglas wie bei iOS)
-        if st.menu.is_some() {
-            blur_video(dc, bitmap, &content, k, fx - sx * k, fy - sy * k, rotation(st.angle - target, l.cx, l.cy))?;
+        // erstes Bild nach dem Verbinden: weich vom Warte-Bildschirm überblenden
+        if st.fx.video_in < 0.999 {
+            let g = wait_gradient(dc, &content)?;
+            g.SetOpacity((1.0 - st.fx.video_in).clamp(0.0, 1.0));
+            dc.FillRoundedRectangle(&content, &g);
+        }
+        // Menü offen: Bild dahinter weichzeichnen (Milchglas wie bei iOS), blendet mit dem Menü ein/aus
+        if st.menu.is_some() && st.fx.menu > 0.01 {
+            blur_video(dc, bitmap, &content, k, fx - sx * k, fy - sy * k, rotation(st.angle - target, l.cx, l.cy), st.fx.menu)?;
         }
     } else {
-        let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x2b1f5c, 1.0) },
-            D2D1_GRADIENT_STOP { position: 0.55, color: hex(0x15306b, 1.0) },
-            D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x0b5d7a, 1.0) },
-        ];
-        let rt: &ID2D1RenderTarget = dc;
-        let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let grad = dc.CreateLinearGradientBrush(
-            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: pt(content.rect.left, content.rect.top),
-                endPoint: pt(content.rect.right, content.rect.bottom),
-            },
-            None,
-            &coll,
-        )?;
+        let grad = wait_gradient(dc, &content)?;
         dc.FillRoundedRectangle(&content, &grad);
 
         let base = (cw.min(ch) * 0.05).clamp(9.0 * s, 26.0 * s);
@@ -758,10 +833,16 @@ pub unsafe fn draw(
         }
     }
 
+    if intro_layer {
+        dc.PopLayer();
+    }
+
     // ---- Einstellungsmenü ----
     dc.SetTransform(&Matrix3x2::identity());
     if let Some(m) = st.menu {
-        draw_menu(dc, dw, &brush, l, m)?;
+        if st.fx.menu > 0.01 {
+            draw_menu(dc, dw, &brush, l, m, &st.fx)?;
+        }
     }
 
     // ---- Seitenleiste ----
@@ -795,6 +876,27 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
     if a < 0.01 {
         return Ok(());
     }
+    let c = st.fx.collapse.clamp(0.0, 1.0);
+    if c > 0.001 && c < 0.999 {
+        // Übergang: Kapsel schrumpft zum Griff (bzw. wächst daraus), Symbole blenden aus/ein
+        let b = lerp_rect(l.bar_open, l.bar_closed, c);
+        let rad = (b.right - b.left) / 2.0;
+        brush.SetColor(&color(0.12, 0.12, 0.14, 0.5 * a));
+        dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, rad), brush);
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.18 * a * (1.0 - c)));
+        dc.DrawRoundedRectangle(&rrect(b.left + 0.5, b.top + 0.5, b.right - 0.5, b.bottom - 0.5, rad), brush, 1.0, None);
+        let ia = (1.0 - c * 1.8).max(0.0);
+        if ia > 0.01 {
+            push_fade(dc, ia);
+            let k = 1.0 - 0.25 * c;
+            dc.SetTransform(&Matrix3x2::scale_around(k, k, pt((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0)));
+            let r = draw_bar_open(dc, brush, l, st, a);
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.PopLayer();
+            r?;
+        }
+        return Ok(());
+    }
     let b = l.bar;
 
     if l.collapsed {
@@ -817,9 +919,16 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
     dc.DrawRoundedRectangle(&rrect(b.left + 0.5, b.top + 0.5, b.right - 0.5, b.bottom - 0.5, rad), brush, 1.0, None);
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.06 * a));
     dc.DrawRoundedRectangle(&rrect(b.left + 1.5, b.top + 1.5, b.right - 1.5, b.bottom - 1.5, rad - 1.0), brush, 1.0, None);
+    draw_bar_open(dc, brush, l, st, a)
+}
+
+/// Inhalt der ausgeklappten Leiste: Trennlinien, Ampel, Symbole
+unsafe fn draw_bar_open(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &Layout, st: &DrawState, a: f32) -> Result<()> {
+    let s = l.scale;
+    let b = l.bar_open;
 
     // Trennlinien
-    if let (Some(r1), Some(r2)) = (l.button_rect(Button::Fullscreen), l.button_rect(Button::Collapse)) {
+    if let (Some(r1), Some(r2)) = (l.button_rect_open(Button::Fullscreen), l.button_rect_open(Button::Collapse)) {
         brush.SetColor(&color(1.0, 1.0, 1.0, 0.12 * a));
         let y = r1.bottom + 4.0 * s;
         line(dc, brush, b.left + 13.0 * s, y, b.right - 13.0 * s, y, 1.0);
@@ -829,17 +938,18 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
 
     // Ampel wie bei macOS: rot = schließen, gelb = minimieren, grün = Vollbild.
     // Zeichen erscheinen, sobald die Maus über einem der drei steht.
-    let tl_hover = matches!(st.hovered, Some(Button::Close | Button::Minimize | Button::Fullscreen));
+    let tl_a = st.fx.tl.clamp(0.0, 1.0);
     for (btn, rgb) in [(Button::Close, 0xff5f57), (Button::Minimize, 0xfebc2e), (Button::Fullscreen, 0x28c840)] {
-        let Some(r) = l.button_rect(btn) else { continue };
+        let Some(r) = l.button_rect_open(btn) else { continue };
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-        let d = 6.5 * s;
+        let pr = st.fx.press[button_index(btn)];
+        let d = 6.5 * s * (1.0 - 0.14 * pr);
         brush.SetColor(&hex(rgb, a));
         dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: d, radiusY: d }, brush);
         brush.SetColor(&color(0.0, 0.0, 0.0, 0.18 * a));
         dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: d - 0.5, radiusY: d - 0.5 }, brush, 1.0, None);
-        if tl_hover {
-            brush.SetColor(&color(0.0, 0.0, 0.0, 0.6 * a));
+        if tl_a > 0.01 {
+            brush.SetColor(&color(0.0, 0.0, 0.0, 0.6 * a * tl_a));
             let k = 2.7 * s;
             let gw = 1.3 * s;
             match btn {
@@ -873,25 +983,33 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
         if matches!(btn, Button::Close | Button::Minimize | Button::Fullscreen) {
             continue;
         }
-        let Some(r) = l.button_rect(btn) else { continue };
+        let Some(r) = l.button_rect_open(btn) else { continue };
         let cx = (r.left + r.right) / 2.0;
         let cy = (r.top + r.bottom) / 2.0;
         let u = 7.5 * s;
-        let hov = st.hovered == Some(btn);
-        if hov {
-            brush.SetColor(&color(1.0, 1.0, 1.0, 0.14 * a));
-            let hr = 15.0 * s;
+        let bi = button_index(btn);
+        let hv = st.fx.hover[bi].clamp(0.0, 1.0);
+        let pr = st.fx.press[bi];
+        if hv > 0.01 {
+            // Hover: runder Hintergrund wächst weich auf
+            brush.SetColor(&color(1.0, 1.0, 1.0, (0.14 + 0.08 * pr.clamp(0.0, 1.0)) * a * hv));
+            let hr = 15.0 * s * (0.7 + 0.3 * hv) * (1.0 - 0.06 * pr);
             dc.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: hr, radiusY: hr }, brush);
         }
+        // Drücken: Symbol federt kurz kleiner
+        let ks = 1.0 - 0.14 * pr;
+        dc.SetTransform(&Matrix3x2::scale_around(ks, ks, pt(cx, cy)));
         let off = btn == Button::Rotate && !st.can_rotate;
-        let ia = if off { 0.3 } else if hov { 1.0 } else { 0.82 } * a;
+        let ia = if off { 0.3 } else { 0.82 + 0.18 * hv } * a;
         brush.SetColor(&color(1.0, 1.0, 1.0, ia));
         match btn {
             Button::Minimize | Button::Close | Button::Fullscreen => {}
             Button::Pause => {
-                if st.paused {
-                    // Play-Dreieck (gefüllt wie play.fill)
-                    let k = u * 0.75;
+                // Pause ⇄ Play: überblenden und dabei leicht skalieren
+                let p = st.fx.pause.clamp(0.0, 1.0);
+                if p > 0.01 {
+                    let k = u * 0.75 * (0.6 + 0.4 * p);
+                    brush.SetColor(&color(1.0, 1.0, 1.0, ia * p));
                     let geo = dc.GetFactory()?.CreatePathGeometry()?;
                     let sink = geo.Open()?;
                     sink.BeginFigure(pt(cx - k * 0.55, cy - k), D2D1_FIGURE_BEGIN_FILLED);
@@ -900,11 +1018,14 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     sink.Close()?;
                     dc.FillGeometry(&geo, brush, None);
-                } else {
-                    // pause.fill: zwei abgerundete Balken
+                }
+                if p < 0.99 {
+                    let q = 1.0 - p;
                     let bw = u * 0.32;
+                    let hh = u * 0.75 * (0.6 + 0.4 * q);
+                    brush.SetColor(&color(1.0, 1.0, 1.0, ia * q));
                     for x in [cx - u * 0.38, cx + u * 0.38] {
-                        dc.FillRoundedRectangle(&rrect(x - bw / 2.0, cy - u * 0.75, x + bw / 2.0, cy + u * 0.75, bw * 0.35), brush);
+                        dc.FillRoundedRectangle(&rrect(x - bw / 2.0, cy - hh, x + bw / 2.0, cy + hh, bw * 0.35), brush);
                     }
                 }
             }
@@ -936,7 +1057,7 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
                 brush.SetColor(&color(1.0, 1.0, 1.0, 0.18 * a));
                 line(dc, brush, cx - bw / 2.0, by, cx + bw / 2.0, by, 2.0 * s);
                 brush.SetColor(&color(1.0, 1.0, 1.0, ia));
-                line(dc, brush, cx - bw / 2.0, by, cx - bw / 2.0 + bw * st.volume, by, 2.0 * s);
+                line(dc, brush, cx - bw / 2.0, by, cx - bw / 2.0 + bw * st.fx.volume.clamp(0.0, 1.0), by, 2.0 * s);
             }
             Button::Settings => {
                 // Drei Schieberegler
@@ -968,6 +1089,7 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
                 line(dc, brush, cx + k * 0.5, cy, cx - k * 0.5, cy + k, w);
             }
         }
+        dc.SetTransform(&Matrix3x2::identity());
     }
     Ok(())
 }
@@ -1023,6 +1145,7 @@ pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); 9] {
     }
 }
 
+#[derive(Clone)]
 pub struct MenuState {
     pub name: String,
     pub editing: bool,
@@ -1123,8 +1246,8 @@ struct MenuGeo {
     /// Karten und Trennlinien (y, links, rechts)
     cards: Vec<D2D_RECT_F>,
     seps: Vec<(f32, f32, f32)>,
-    /// Hintergrund der Segment-Auswahl
-    tracks: Vec<D2D_RECT_F>,
+    /// Hintergrund der Segment-Auswahl (Zeile, Rechteck)
+    tracks: Vec<(u8, D2D_RECT_F)>,
     hits: Vec<(MenuHit, D2D_RECT_F)>,
 }
 
@@ -1202,7 +1325,7 @@ impl Layout {
                         let (name, opts) = menu_rows()[i as usize];
                         g.rows.push((name, rect(cl, y + 8.0 * u, cr, y + 30.0 * u)));
                         let track = rect(cl, y + 36.0 * u, cr, y + 64.0 * u);
-                        g.tracks.push(track);
+                        g.tracks.push((i, track));
                         let n = opts.len() as f32;
                         let inset = 2.0 * u;
                         let bw = (track.right - track.left - 2.0 * inset) / n;
@@ -1310,8 +1433,33 @@ unsafe fn text(dc: &ID2D1DeviceContext, f: &IDWriteTextFormat, s: &str, r: D2D_R
     dc.DrawText(&t, f, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
 
-unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, m: &MenuState) -> Result<()> {
+unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, m: &MenuState, fx: &Fx) -> Result<()> {
     let geo = l.menu_geo();
+    let (p, u) = (geo.panel, geo.u);
+    // Öffnen/Schließen: wächst federnd aus 92 % und gleitet leicht nach oben (wie ein iOS-Blatt)
+    let t = fx.menu;
+    let (pcx, pcy) = ((p.left + p.right) / 2.0, (p.top + p.bottom) / 2.0);
+    let k = 0.92 + 0.08 * t;
+    let mut tf = Matrix3x2::scale_around(k, k, pt(pcx, pcy));
+    tf.M32 += (1.0 - t) * 14.0 * u;
+    dc.SetTransform(&tf);
+    push_fade(dc, t);
+    let r = draw_menu_inner(dc, dw, brush, l, m, fx, &geo);
+    dc.PopLayer();
+    dc.SetTransform(&Matrix3x2::identity());
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_menu_inner(
+    dc: &ID2D1DeviceContext,
+    dw: &IDWriteFactory,
+    brush: &ID2D1SolidColorBrush,
+    l: &Layout,
+    m: &MenuState,
+    fx: &Fx,
+    geo: &MenuGeo,
+) -> Result<()> {
     let (p, u) = (geo.panel, geo.u);
     let pad = MENU_PAD * u;
     const BLUE: u32 = 0x0a84ff;
@@ -1357,10 +1505,22 @@ unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
     for (t, r) in &geo.rows {
         text(dc, &body, t, *r, brush);
     }
-    // Segment-Hintergründe
-    for t in &geo.tracks {
+    // Segment-Hintergründe und der gleitende Schieber
+    for &(i, t) in &geo.tracks {
         brush.SetColor(&color(0.46, 0.46, 0.5, 0.24));
         dc.FillRoundedRectangle(&rrect(t.left, t.top, t.right, t.bottom, 9.0 * u), brush);
+        let n = menu_rows()[i as usize].1.len() as f32;
+        let inset = 2.0 * u;
+        let bw = (t.right - t.left - 2.0 * inset) / n;
+        let pos = fx.seg[i as usize].clamp(-0.1, n - 0.9);
+        if m.chosen[i as usize] != 255 {
+            let x = t.left + inset + pos * bw;
+            let (y0, y1) = (t.top + inset, t.bottom - inset);
+            brush.SetColor(&color(0.0, 0.0, 0.0, 0.18));
+            dc.FillRoundedRectangle(&rrect(x, y0 + 1.0 * u, x + bw, y1 + 1.0 * u, 7.0 * u), brush);
+            brush.SetColor(&color(0.39, 0.39, 0.42, 1.0));
+            dc.FillRoundedRectangle(&rrect(x, y0, x + bw, y1, 7.0 * u), brush);
+        }
     }
 
     for &(hit, r) in &geo.hits {
@@ -1396,16 +1556,13 @@ unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
             }
             MenuHit::Choice(i, j) => {
                 let on = m.chosen[i as usize] == j;
-                if on {
-                    brush.SetColor(&color(0.0, 0.0, 0.0, 0.18));
-                    dc.FillRoundedRectangle(&rrect(r.left, r.top + 1.0 * u, r.right, r.bottom + 1.0 * u, 7.0 * u), brush);
-                    brush.SetColor(&color(0.39, 0.39, 0.42, 1.0));
-                    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 7.0 * u), brush);
-                } else if hov {
-                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.06));
+                // wie nah der Schieber gerade ist (für weiches Umfärben der Schrift)
+                let near = (1.0 - (fx.seg[i as usize] - j as f32).abs()).clamp(0.0, 1.0);
+                if hov && !on {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.06 * (1.0 - near)));
                     dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, 7.0 * u), brush);
                 }
-                brush.SetColor(&color(1.0, 1.0, 1.0, if on { 1.0 } else { 0.8 }));
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.8 + 0.2 * near));
                 text(dc, if on { &seg_on } else { &seg }, menu_rows()[i as usize].1[j as usize], r, brush);
             }
             MenuHit::Toggle(i) => {
@@ -1413,13 +1570,17 @@ unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
                     brush.SetColor(&color(1.0, 1.0, 1.0, 0.04));
                     dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
                 }
-                let on = (m.chosen[i as usize] == 0) == toggle_info(i).1;
+                // 0 = aus, 1 = an; gleitet federnd (Wert aus der Animation)
+                let raw = fx.seg[i as usize];
+                let f = if toggle_info(i).1 { 1.0 - raw } else { raw };
+                let c = f.clamp(0.0, 1.0);
                 let (tw, th) = (46.0 * u, 28.0 * u);
                 let t = rect(r.right - ROW_IN * u - tw, cy - th / 2.0, r.right - ROW_IN * u, cy + th / 2.0);
-                brush.SetColor(&if on { hex(GREEN, 1.0) } else { color(0.47, 0.47, 0.5, 0.36) });
+                let g = hex(GREEN, 1.0);
+                brush.SetColor(&color(lerp(0.47, g.r, c), lerp(0.47, g.g, c), lerp(0.5, g.b, c), lerp(0.36, 1.0, c)));
                 dc.FillRoundedRectangle(&rrect(t.left, t.top, t.right, t.bottom, th / 2.0), brush);
                 let kr = th / 2.0 - 2.0 * u;
-                let kx = if on { t.right - th / 2.0 } else { t.left + th / 2.0 };
+                let kx = lerp(t.left + th / 2.0, t.right - th / 2.0, f.clamp(-0.06, 1.06));
                 brush.SetColor(&color(0.0, 0.0, 0.0, 0.15));
                 dc.FillEllipse(&D2D1_ELLIPSE { point: pt(kx, cy + 1.0 * u), radiusX: kr, radiusY: kr }, brush);
                 brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
@@ -1501,7 +1662,7 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
     layout.GetMetrics(&mut m)?;
     let (pw, ph) = (m.widthIncludingTrailingWhitespace + 28.0 * s, 26.0 * s);
     let cy = (r.top + r.bottom) / 2.0;
-    let right = l.bar.left - 8.0 * s;
+    let right = l.bar.left - 8.0 * s + (1.0 - a.min(1.0)) * 6.0 * s;
     let bx = rect(right - pw, cy - ph / 2.0, right, cy + ph / 2.0);
     brush.SetColor(&color(0.12, 0.12, 0.14, 0.92 * a));
     dc.FillRoundedRectangle(&rrect(bx.left, bx.top, bx.right, bx.bottom, ph / 2.0), brush);
@@ -1512,7 +1673,28 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
     Ok(())
 }
 
+/// Farbverlauf des Warte-Bildschirms
+unsafe fn wait_gradient(dc: &ID2D1DeviceContext, content: &D2D1_ROUNDED_RECT) -> Result<ID2D1LinearGradientBrush> {
+let stops = [
+        D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x2b1f5c, 1.0) },
+        D2D1_GRADIENT_STOP { position: 0.55, color: hex(0x15306b, 1.0) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x0b5d7a, 1.0) },
+    ];
+    let rt: &ID2D1RenderTarget = dc;
+    let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+    let grad = dc.CreateLinearGradientBrush(
+        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: pt(content.rect.left, content.rect.top),
+            endPoint: pt(content.rect.right, content.rect.bottom),
+        },
+        None,
+        &coll,
+    )?;
+    Ok(grad)
+}
+
 /// Videobild weichgezeichnet in den Bildschirmbereich zeichnen
+#[allow(clippy::too_many_arguments)]
 unsafe fn blur_video(
     dc: &ID2D1DeviceContext,
     bitmap: &ID2D1Bitmap1,
@@ -1521,7 +1703,9 @@ unsafe fn blur_video(
     ox: f32,
     oy: f32,
     rot: Matrix3x2,
+    alpha: f32,
 ) -> Result<()> {
+    let alpha = alpha.clamp(0.0, 1.0);
     let fx = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
     fx.SetInput(0, bitmap, true);
     let sd: f32 = 14.0 / k.max(0.05); // ca. 14 Bildschirmpunkte Unschärfe
@@ -1535,7 +1719,7 @@ unsafe fn blur_video(
         geometricMask: std::mem::ManuallyDrop::new(Some(geo.cast()?)),
         maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         maskTransform: Matrix3x2::identity(),
-        opacity: 1.0,
+        opacity: alpha,
         opacityBrush: std::mem::ManuallyDrop::new(None),
         layerOptions: D2D1_LAYER_OPTIONS1_NONE,
     };
@@ -1547,7 +1731,7 @@ unsafe fn blur_video(
     dc.SetTransform(&rot);
     dc.PopLayer();
     // Kurz abdunkeln, damit die Schrift im Menü gut lesbar ist
-    let b = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.25), None)?;
+    let b = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.25 * alpha), None)?;
     dc.FillRoundedRectangle(content, &b);
     let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
     Ok(())

@@ -4,6 +4,10 @@
 - **Neues Aussehen im Apple-Stil:** Einstellungen wie bei iOS (Abschnitte, Karten, Segment-Auswahl, Schalter),
   Seitenleiste als Glas-Kapsel mit Ampel-Knöpfen (Schließen, Minimieren, Vollbild), runde Symbole.
   Schrift: SF Pro, falls auf dem PC installiert, sonst Segoe UI Variable
+- **Animationen wie bei Apple (Federn):** Seitenleiste mit weichem Hover, Knöpfe federn beim Drücken,
+  Pause ⇄ Play überblendet, Ein-/Ausklappen als fließende Kapsel, Hinweise gleiten herein. Einstellungen
+  öffnen und schließen wie ein iOS-Blatt, Schalter und Segment-Auswahl gleiten. Das Handy erscheint beim
+  Start mit leichtem Aufzoomen, das erste Bild blendet weich ein
 - **Englisch:** App und Setup gibt es jetzt auf Deutsch und Englisch. Die Sprache wird automatisch aus
   dem Setup bzw. der Windows-Sprache übernommen und lässt sich in den Einstellungen ändern
 - **Setup viel kleiner:** FFmpeg wird nur noch mit den Ton-Decodern (AAC/ALAC) fest eingebaut statt mit

@@ -13,6 +13,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod anim;
 mod modelle;
 mod netz;
 mod settings;
@@ -58,6 +59,8 @@ use ui::{Button, Layout, Shape, Style};
 enum Input {
     MouseMove(f32, f32),
     MouseLeave,
+    /// Maustaste gedrückt (für die Drück-Animation der Knöpfe)
+    Down(f32, f32),
     Click(f32, f32),
     Wheel(f32, f32, i16),
     Key(u16),
@@ -438,6 +441,56 @@ impl Anim {
     }
 }
 
+/// Alle Federn der Oberfläche (siehe ui::Fx)
+struct FxSprings {
+    hover: [anim::Spring; 9],
+    press: [anim::Spring; 9],
+    tl: anim::Spring,
+    collapse: anim::Spring,
+    pause: anim::Spring,
+    volume: anim::Spring,
+    menu: anim::Spring,
+    video_in: anim::Spring,
+    intro: anim::Spring,
+    seg: [anim::Spring; 9],
+    tip: anim::Spring,
+}
+
+impl FxSprings {
+    fn new() -> Self {
+        let z = anim::Spring::new(0.0);
+        FxSprings {
+            hover: [z; 9],
+            press: [z; 9],
+            tl: z,
+            collapse: z,
+            pause: z,
+            volume: anim::Spring::new(0.8),
+            menu: z,
+            video_in: z,
+            intro: z,
+            seg: [z; 9],
+            tip: z,
+        }
+    }
+
+    fn values(&self) -> ui::Fx {
+        ui::Fx {
+            hover: self.hover.map(|s| s.v),
+            press: self.press.map(|s| s.v),
+            tl: self.tl.v,
+            collapse: self.collapse.v,
+            pause: self.pause.v,
+            volume: self.volume.v,
+            menu: self.menu.v,
+            video_in: self.video_in.v,
+            intro: self.intro.v,
+            seg: self.seg.map(|s| s.v),
+            tip: self.tip.v,
+        }
+    }
+}
+
 pub struct App {
     hwnd: HWND,
     gfx: Gfx,
@@ -466,6 +519,14 @@ pub struct App {
     manual_rot: bool,
     /// Knopf unter der Maus und seit wann (für den Hinweistext)
     tip: Option<(Button, Instant)>,
+    /// zuletzt gezeigter Hinweis (bleibt beim Ausblenden stehen)
+    tip_btn: Option<Button>,
+    /// Knopf, auf dem die Maustaste gerade gedrückt ist
+    pressed: Option<Button>,
+    /// letzter Zustand des Menüs, damit es beim Schließen weich ausblenden kann
+    menu_ghost: Option<ui::MenuState>,
+    menu_was_open: bool,
+    fx: FxSprings,
     /// in dieser Verbindung kam schon Ton ohne Bild
     audio_session: bool,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
@@ -618,6 +679,11 @@ impl App {
             media_mode: false,
             manual_rot: false,
             tip: None,
+            tip_btn: None,
+            pressed: None,
+            menu_ghost: None,
+            menu_was_open: false,
+            fx: FxSprings::new(),
             audio_session: false,
             staging: None,
             crop_pending: false,
@@ -917,6 +983,8 @@ impl App {
             }
         }
 
+        busy |= self.step_fx(dt);
+
         let target = if self.hover || self.fullscreen && self.layout().near_bar(self.mouse) {
             1.0
         } else if self.fullscreen {
@@ -932,6 +1000,66 @@ impl App {
             self.bar_alpha = target;
         }
         Ok(busy)
+    }
+
+    /// Federn der Oberfläche fortschreiben (Apple-artige Animationen). Gibt zurück, ob noch etwas läuft.
+    fn step_fx(&mut self, dt: f32) -> bool {
+        let l = self.layout();
+        let hovered = if self.hover { l.button_at(self.mouse.0, self.mouse.1) } else { None };
+        let f = &mut self.fx;
+        let mut busy = false;
+        for (i, b) in ui::BUTTONS_ALL.iter().enumerate() {
+            busy |= f.hover[i].step((hovered == Some(*b)) as u8 as f32, dt, 0.28, 1.0);
+            let down = self.pressed == Some(*b) && hovered == Some(*b);
+            // runter schnell, beim Loslassen leicht federnd zurück
+            busy |= if down { f.press[i].step(1.0, dt, 0.16, 1.0) } else { f.press[i].step(0.0, dt, 0.34, 0.55) };
+        }
+        let tl = matches!(hovered, Some(Button::Close | Button::Minimize | Button::Fullscreen));
+        busy |= f.tl.step(tl as u8 as f32, dt, 0.25, 1.0);
+        busy |= f.collapse.step(self.collapsed as u8 as f32, dt, 0.42, 0.86);
+        busy |= f.pause.step(self.paused as u8 as f32, dt, 0.32, 0.8);
+        busy |= f.volume.step(if self.muted { 0.0 } else { self.volume }, dt, 0.25, 1.0);
+        busy |= f.intro.step(1.0, dt, 0.6, 0.78);
+        // Videobild: beim ersten Bild einblenden, beim Trennen sofort zurück
+        if self.video.is_some() {
+            busy |= f.video_in.step(1.0, dt, 0.5, 1.0);
+        } else {
+            f.video_in.snap(0.0);
+        }
+        // Menü: beim Öffnen Schieber sofort richtig setzen, beim Schließen weich ausblenden
+        let open = self.menu.is_some();
+        if let Some(m) = &self.menu {
+            if !self.menu_was_open {
+                for (i, c) in m.chosen.iter().enumerate() {
+                    if *c != 255 {
+                        f.seg[i].snap(*c as f32);
+                    }
+                }
+            }
+            for (i, c) in m.chosen.iter().enumerate() {
+                if *c != 255 {
+                    busy |= f.seg[i].step(*c as f32, dt, 0.32, 0.78);
+                }
+            }
+            self.menu_ghost = Some(m.clone());
+        }
+        self.menu_was_open = open;
+        busy |= f.menu.step(open as u8 as f32, dt, if open { 0.42 } else { 0.24 }, if open { 0.8 } else { 1.0 });
+        if !open && f.menu.v <= 0.01 {
+            self.menu_ghost = None;
+        }
+        // Hinweis: nach 0,5 s Verweilen einblenden, sonst weich ausblenden
+        let tip_on = self.tip.is_some_and(|(_, t)| t.elapsed().as_secs_f32() > 0.5);
+        if let Some((b, _)) = self.tip {
+            if tip_on {
+                self.tip_btn = Some(b);
+            }
+        }
+        busy |= f.tip.step(tip_on as u8 as f32, dt, if tip_on { 0.28 } else { 0.18 }, 1.0);
+        if !tip_on && f.tip.v <= 0.01 {
+            self.tip_btn = None;
+        }
+        busy
     }
 
     unsafe fn resize_window_centered(&mut self, w: i32, h: i32) -> Result<()> {
@@ -1006,11 +1134,17 @@ impl App {
                 }
             }
             Input::MouseLeave => {
+                self.pressed = None;
                 self.tip = None;
                 self.hover = false;
                 self.mouse = (-1.0, -1.0);
             }
+            Input::Down(x, y) => {
+                self.pressed = self.layout().button_at(x, y);
+                self.dirty = true;
+            }
             Input::Click(x, y) => {
+                self.pressed = None;
                 self.tip = None;
                 let l = self.layout();
                 if l.update_rect().is_some_and(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
@@ -1448,7 +1582,9 @@ impl App {
         } else {
             (tr("Starte …", "Starting …").to_string(), String::new())
         };
+        let fx = self.fx.values();
         let state = ui::DrawState {
+            fx,
             pair_qr: self.pair_qr.as_ref(),
             angle: self.angle,
             turn: self.settings.turn,
@@ -1457,13 +1593,12 @@ impl App {
             volume: if self.muted { 0.0 } else { self.volume },
             muted: self.muted,
             bar_alpha: self.bar_alpha,
-            hovered: layout.button_at(self.mouse.0, self.mouse.1),
             can_rotate: self.media_mode,
-            tooltip: self.tip.map(|(b, t)| (b, ((t.elapsed().as_secs_f32() - 0.5) / 0.15).clamp(0.0, 1.0))),
+            tooltip: self.tip_btn.map(|b| (b, fx.tip.clamp(0.0, 1.0))),
             fullscreen_on: self.fullscreen,
             video: self.video.as_ref().map(|v| (&v.bitmap, v.width, v.height)),
             crop: self.crop,
-            menu: self.menu.as_ref(),
+            menu: self.menu.as_ref().or(self.menu_ghost.as_ref().filter(|_| fx.menu > 0.01)),
             message,
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
             update: if self.video.is_none() { self.update_text() } else { None },
@@ -2242,6 +2377,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                     }
                 }
+                push(Input::Down(x as f32, y as f32));
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_MOUSEMOVE if RESIZE.with(|r| r.get()).is_some() => {
