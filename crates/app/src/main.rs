@@ -1174,6 +1174,9 @@ impl App {
                     self.start_update();
                 } else if let Some(b) = l.button_at(x, y) {
                     self.press(b)?;
+                } else if self.pair_qr.is_some() && self.menu.is_none() {
+                    // Klick aufs Handy (QR-Code, ×, daneben) bricht das Koppeln ab
+                    self.cancel_pairing();
                 } else if self.menu.is_some() {
                     match l.menu_at(x, y) {
                         Some(h) => self.menu_press(h)?,
@@ -1210,12 +1213,7 @@ impl App {
                 }
             }
             Input::Key(vk) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
-            Input::Key(vk) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => {
-                self.pair_qr = None;
-                if let Some(a) = &self.android {
-                    a.cancel_pairing();
-                }
-            }
+            Input::Key(vk) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
             Input::Wheel(x, y, delta) if !self.fullscreen && GetKeyState(VK_CONTROL.0 as i32) < 0 => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
@@ -1497,6 +1495,15 @@ impl App {
     }
 
     /// Namenseingabe beenden (übernehmen oder verwerfen)
+    /// Android-Koppeln abbrechen und den QR-Code ausblenden
+    fn cancel_pairing(&mut self) {
+        self.pair_qr = None;
+        self.dirty = true;
+        if let Some(a) = &self.android {
+            a.cancel_pairing();
+        }
+    }
+
     fn finish_name_edit(&mut self, keep: bool) {
         let Some(m) = self.menu.as_mut().filter(|m| m.editing) else { return };
         m.editing = false;
@@ -1585,6 +1592,9 @@ impl App {
 
     unsafe fn render(&mut self, new_frame: bool) -> Result<()> {
         let layout = self.layout();
+        // Trefferprüfung von Windows (WM_NCHITTEST) immer mit dem gezeichneten Stand füttern,
+        // sonst greift z. B. nach dem Seitenwechsel im Menü noch die alte Menügröße
+        LAYOUT.with(|l| l.set(Some(layout)));
         let last_audio = self.audio_at.load(std::sync::atomic::Ordering::Relaxed);
         let audio_now = self.connected && qpc_ns().saturating_sub(last_audio) < 2_000_000_000;
         if audio_now && self.video.is_none() {
@@ -2055,6 +2065,10 @@ impl App {
                 airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
                 airplay::Event::Client { model, name, .. } => {
                     self.settings.log(&format!("iPhone: {name} ({model})"));
+                    // iPhone verbindet sich: offenes Android-Koppeln nicht im Vordergrund stehen lassen
+                    if !from_android && self.pair_qr.is_some() {
+                        self.cancel_pairing();
+                    }
                     self.client_name = Some(name);
                     self.connect_at = Some(Instant::now());
                     // Decoder schon jetzt anlegen, nicht erst beim ersten Bild (spart Zeit beim Verbinden)

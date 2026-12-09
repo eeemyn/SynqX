@@ -776,10 +776,12 @@ pub unsafe fn draw(
         // Android kabellos koppeln: QR-Code mit kurzer Anleitung über dem Bildschirm
         brush.SetColor(&color(0.0, 0.0, 0.0, 0.9));
         dc.FillRoundedRectangle(&content, &brush);
-        let side = cw.min(ch) * 0.7;
-        let (qx, qy) = (l.cx - side / 2.0, l.cy - side * 0.55);
-        brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+        // Hochkant: QR oben, Text darunter. Quer: QR links, Text rechts daneben.
+        let wide = cw > ch * 1.1;
+        let side = if wide { (ch * 0.62).min(cw * 0.42) } else { (cw * 0.62).min(ch * 0.45) };
         let q = side * 0.06; // weißer Rand
+        let (qx, qy) = if wide { (l.cx - cw * 0.44 + q, l.cy - side / 2.0) } else { (l.cx - side / 2.0, l.cy - side * 0.62) };
+        brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
         dc.FillRoundedRectangle(&rrect(qx - q, qy - q, qx + side + q, qy + side + q, q), &brush);
         let m = side / *n as f32;
         brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
@@ -791,20 +793,51 @@ pub unsafe fn draw(
                 }
             }
         }
-        let w2 = cw * 0.45;
-        let title = menu_font(dw, (cw * 0.06).max(10.0 * s), true, true)?;
-        let body = menu_font(dw, (cw * 0.04).max(8.0 * s), false, true)?;
+        // Textbereich: darunter bzw. rechts daneben, bis kurz vor den Bildschirmrand
+        let base = cw.min(ch * 0.62);
+        let (title_r, body_r) = if wide {
+            let (x0, x1) = (qx + side + q + cw * 0.05, l.cx + cw * 0.46);
+            (rect(x0, qy - q, x1, qy - q + base * 0.12), rect(x0, qy - q + base * 0.14, x1, qy + side + q))
+        } else {
+            let (x0, x1) = (l.cx - cw * 0.44, l.cx + cw * 0.44);
+            let t0 = qy - q - base * 0.14;
+            (rect(x0, t0, x1, qy - q - base * 0.02), rect(x0, qy + side + q + base * 0.05, x1, l.cy + ch / 2.0 - ch * 0.05))
+        };
+        let title = menu_font(dw, (base * 0.06).max(10.0 * s), true, !wide)?;
         brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
-        text(dc, &title, tr("Android kabellos koppeln", "Pair Android wirelessly"), rect(l.cx - w2, qy - q - cw * 0.13, l.cx + w2, qy - q - cw * 0.02), &brush);
-        brush.SetColor(&color(1.0, 1.0, 1.0, 0.75));
-        let ty = qy + side + q + cw * 0.03;
-        text(
-            dc,
-            &body,
-            tr("Am Handy: Entwickleroptionen → Kabelloses Debugging → „Gerät über QR-Code koppeln“ und scannen.\nHandy und PC im selben WLAN · Esc = abbrechen", "On the phone: Developer options → Wireless debugging → “Pair device with QR code” and scan.\nPhone and PC on the same Wi-Fi · Esc = cancel"),
-            rect(l.cx - w2, ty, l.cx + w2, ty + cw * 0.3),
-            &brush,
+        text(dc, &title, tr("Android kabellos koppeln", "Pair Android wirelessly"), title_r, &brush);
+        let msg = tr(
+            "Am Handy: Einstellungen → Entwickleroptionen → Kabelloses Debugging → „Gerät über QR-Code koppeln“ und diesen Code scannen.\n\nHandy und PC müssen im selben WLAN sein.\n\nEsc oder Klick = abbrechen",
+            "On the phone: Settings → Developer options → Wireless debugging → “Pair device with QR code” and scan this code.\n\nPhone and PC must be on the same Wi-Fi.\n\nEsc or click = cancel",
         );
+        // Schrift so groß wie möglich, aber der Text muss ganz hineinpassen
+        let (bw, bh) = (body_r.right - body_r.left, body_r.bottom - body_r.top);
+        let mut size = (base * 0.042).max(8.0 * s);
+        let wide_txt: Vec<u16> = msg.encode_utf16().collect();
+        loop {
+            let f = dw.CreateTextFormat(&family(dw, false), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("de-de"))?;
+            f.SetTextAlignment(if wide { DWRITE_TEXT_ALIGNMENT_LEADING } else { DWRITE_TEXT_ALIGNMENT_CENTER })?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            let lay = dw.CreateTextLayout(&wide_txt, &f, bw.max(1.0), 1e6)?;
+            let mut tm = DWRITE_TEXT_METRICS::default();
+            lay.GetMetrics(&mut tm)?;
+            if tm.height <= bh || size <= 6.0 * s {
+                brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
+                dc.DrawTextLayout(pt(body_r.left, body_r.top), &lay, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                break;
+            }
+            size *= 0.9;
+        }
+        // × oben rechts zum Schließen (Klick irgendwo aufs Handy bricht ebenfalls ab)
+        let cr = (base * 0.045).max(9.0 * s);
+        let (xc, yc) = (l.cx + cw / 2.0 - cr * 2.2, l.cy - ch / 2.0 + cr * 2.2 + if wide { 0.0 } else { ch * 0.03 });
+        brush.SetColor(&color(0.46, 0.46, 0.5, 0.4));
+        dc.FillEllipse(&D2D1_ELLIPSE { point: pt(xc, yc), radiusX: cr, radiusY: cr }, &brush);
+        brush.SetColor(&color(1.0, 1.0, 1.0, 0.85));
+        let k = cr * 0.38;
+        line(dc, &brush, xc - k, yc - k, xc + k, yc + k, cr * 0.16);
+        line(dc, &brush, xc + k, yc - k, xc - k, yc + k, cr * 0.16);
     }
 
     if st.paused {
