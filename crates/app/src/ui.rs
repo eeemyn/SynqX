@@ -154,6 +154,8 @@ pub struct Layout {
     pub menu_page: u8,
     /// Update-Hinweis anzeigen (nur auf dem Warte-Bildschirm, ohne Videobild)
     pub update: bool,
+    /// Android-Koppeln (QR-Code) wird angezeigt
+    pub pair: bool,
 }
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
@@ -231,7 +233,39 @@ impl Layout {
             menu: false,
             menu_page: 0,
             update: false,
+            pair: false,
         }
+    }
+
+    /// Bildschirm des Handys (Inhalt ohne Rahmen) in Ziel-Lage
+    pub fn screen_rect(&self) -> D2D_RECT_F {
+        let (cw, ch) = if self.fullscreen {
+            let (aw, ah) = if self.landscape { (self.shape.aspect, 1.0) } else { (1.0, self.shape.aspect) };
+            let k = (self.w / aw).min(self.h / ah);
+            (aw * k, ah * k)
+        } else {
+            let g = self.shape.geo();
+            let side = self.phone_w * g.side;
+            let (sw, sh) = (self.phone_w - 2.0 * side, self.phone_h - 2.0 * side - 2.0 * self.phone_w * g.chin);
+            if self.landscape { (sh, sw) } else { (sw, sh) }
+        };
+        rect(self.cx - cw / 2.0, self.cy - ch / 2.0, self.cx + cw / 2.0, self.cy + ch / 2.0)
+    }
+
+    /// ×-Knopf beim Android-Koppeln: Mittelpunkt und Radius
+    pub fn pair_close(&self) -> (f32, f32, f32) {
+        let r = self.screen_rect();
+        let (cw, ch) = (r.right - r.left, r.bottom - r.top);
+        let wide = cw > ch * 1.1;
+        let base = cw.min(ch * 0.62);
+        let cr = (base * 0.045).max(9.0 * self.scale);
+        (r.right - cr * 2.2, r.top + cr * 2.2 + if wide { 0.0 } else { ch * 0.03 }, cr)
+    }
+
+    pub fn pair_close_hit(&self, x: f32, y: f32) -> bool {
+        let (cx, cy, r) = self.pair_close();
+        let r = r * 1.6; // etwas großzügiger greifen
+        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
     }
 
     /// Knopf „Update installieren“ unten auf dem Warte-Bildschirm
@@ -304,6 +338,10 @@ impl Layout {
             return Hit::Client;
         }
         if self.menu && inside(&self.menu_panel().0, x, y) {
+            return Hit::Client;
+        }
+        // Beim Koppeln ist das ganze Display ein Knopf (Klick = abbrechen), nicht zum Fenster-Ziehen
+        if self.pair && !self.menu && inside(&self.screen_rect(), x, y) {
             return Hit::Client;
         }
         if self.fullscreen {
@@ -444,6 +482,8 @@ pub struct DrawState<'a> {
     /// Text des Update-Knopfs (nur ohne Videobild)
     pub update: Option<String>,
     pub update_hover: bool,
+    /// Maus über dem × beim Android-Koppeln
+    pub pair_hover: bool,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -830,11 +870,12 @@ pub unsafe fn draw(
             size *= 0.9;
         }
         // × oben rechts zum Schließen (Klick irgendwo aufs Handy bricht ebenfalls ab)
-        let cr = (base * 0.045).max(9.0 * s);
-        let (xc, yc) = (l.cx + cw / 2.0 - cr * 2.2, l.cy - ch / 2.0 + cr * 2.2 + if wide { 0.0 } else { ch * 0.03 });
-        brush.SetColor(&color(0.46, 0.46, 0.5, 0.4));
+        let (xc, yc, cr) = l.pair_close();
+        let hov = st.pair_hover;
+        let cr = if hov { cr * 1.08 } else { cr };
+        brush.SetColor(&color(0.46, 0.46, 0.5, if hov { 0.7 } else { 0.4 }));
         dc.FillEllipse(&D2D1_ELLIPSE { point: pt(xc, yc), radiusX: cr, radiusY: cr }, &brush);
-        brush.SetColor(&color(1.0, 1.0, 1.0, 0.85));
+        brush.SetColor(&color(1.0, 1.0, 1.0, if hov { 1.0 } else { 0.85 }));
         let k = cr * 0.38;
         line(dc, &brush, xc - k, yc - k, xc + k, yc + k, cr * 0.16);
         line(dc, &brush, xc + k, yc - k, xc - k, yc + k, cr * 0.16);

@@ -1,5 +1,9 @@
 # Änderungen
 
+## Nächste Version
+- Android kabellos koppeln: × reagiert beim ersten Klick (vorher galt das Display als Fläche zum Fenster-Ziehen)
+  und leuchtet beim Drüberfahren auf; Abbrechen wird im Log vermerkt
+
 ## 1.3.1 (09.12.2026)
 - Android kabellos koppeln: Anleitung wird jetzt umgebrochen und ist ganz lesbar (quer: Text neben dem QR-Code)
 - Koppeln lässt sich per Klick aufs Handy oder × abbrechen und schließt sich automatisch, wenn sich ein iPhone verbindet

@@ -747,6 +747,7 @@ impl App {
         l.menu = self.menu.is_some();
         l.menu_page = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.page).unwrap_or(0);
         l.update = self.video.is_none() && self.update_text().is_some();
+        l.pair = self.pair_qr.is_some();
         l
     }
 
@@ -1497,6 +1498,9 @@ impl App {
     /// Namenseingabe beenden (übernehmen oder verwerfen)
     /// Android-Koppeln abbrechen und den QR-Code ausblenden
     fn cancel_pairing(&mut self) {
+        if self.pair_qr.is_some() {
+            self.settings.log("Android: Koppeln abgebrochen");
+        }
         self.pair_qr = None;
         self.dirty = true;
         if let Some(a) = &self.android {
@@ -1672,6 +1676,7 @@ impl App {
                 let (x, y) = self.mouse;
                 x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
             }),
+            pair_hover: self.pair_qr.is_some() && self.menu.is_none() && layout.pair_close_hit(self.mouse.0, self.mouse.1),
         };
         let dc = &self.gfx.dc;
         dc.BeginDraw();
