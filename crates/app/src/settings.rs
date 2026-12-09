@@ -2,7 +2,7 @@
 //!
 //! `einstellungen.txt` (wird beim ersten Start angelegt):
 //!   name=iPhoneSpiegel        Name, der am iPhone in der Liste erscheint
-//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, damit das iPhone
+//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, max = 2880x2880, damit das iPhone
 //!                             hochkant und quer in hoher Auflösung sendet)
 //!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
 //!   pin=an                    beim ersten Verbinden PIN abfragen (an/aus)
@@ -51,6 +51,8 @@ pub struct Settings {
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
 pub const AUTO_SIZE: (u32, u32) = (2160, 2160);
+/// „Maximal“: groß genug für die volle Auflösung jedes iPhones (17 Pro Max: 1320×2868)
+pub const MAX_SIZE: (u32, u32) = (2880, 2880);
 
 const DEFAULT: &str = "# Einstellungen für iPhoneSpiegel (nach Änderung App neu starten)\n\
 name=iPhoneSpiegel\n\
@@ -99,6 +101,7 @@ impl Settings {
             match k.trim().to_lowercase().as_str() {
                 "name" if !v.is_empty() => s.name = v.chars().take(40).collect(),
                 "aufloesung" if v.eq_ignore_ascii_case("auto") => s.size = AUTO_SIZE,
+                "aufloesung" if v.eq_ignore_ascii_case("max") || v.eq_ignore_ascii_case("maximal") => s.size = MAX_SIZE,
                 "aufloesung" => {
                     if let Some((w, h)) = v.split_once(['x', 'X']) {
                         if let (Ok(w), Ok(h)) = (w.trim().parse(), h.trim().parse()) {
@@ -139,7 +142,11 @@ impl Settings {
 
     /// Alle Werte in `einstellungen.txt` schreiben (vom Einstellungsmenü aus)
     pub fn save(&self) {
-        let size = if self.size == AUTO_SIZE { "auto".to_string() } else { format!("{}x{}", self.size.0, self.size.1) };
+        let size = match self.size {
+            AUTO_SIZE => "auto".to_string(),
+            MAX_SIZE => "max".to_string(),
+            (w, h) => format!("{w}x{h}"),
+        };
         let text = format!(
             "# Einstellungen für iPhoneSpiegel (werden auch im Menü in der App geändert)\n\
              name={}\naufloesung={}\nfps={}\npin={}\ndrehrichtung={}\nglaettung={}\nfotos_drehen={}\nlautstaerke={}\n{}",
@@ -173,6 +180,7 @@ impl Settings {
     pub fn menu_choices(&self) -> [u8; 8] {
         let res = match self.size {
             AUTO_SIZE => 0,
+            MAX_SIZE => 3,
             (1920, 1080) => 1,
             (2560, 1440) => 2,
             _ => 255,

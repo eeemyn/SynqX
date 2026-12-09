@@ -888,7 +888,7 @@ pub enum MenuHit {
 
 /// Zeilen mit Auswahlknöpfen
 pub const MENU_ROWS: [(&str, &[&str]); 8] = [
-    ("Auflösung", &["Auto", "1080p", "1440p"]),
+    ("Auflösung", &["Auto", "1080p", "1440p", "Maximal"]),
     ("Bildrate (max.)", &["60", "120"]),
     ("Glättung gegen WLAN-Ruckler", &["Aus", "Auto", "Stark"]),
     ("Drehrichtung", &["Links", "Rechts"]),

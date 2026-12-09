@@ -1189,6 +1189,7 @@ impl App {
                 let mut restart = true;
                 match (row, opt) {
                     (0, 0) => self.settings.size = settings::AUTO_SIZE,
+                    (0, 3) => self.settings.size = settings::MAX_SIZE,
                     (0, 1) => self.settings.size = (1920, 1080),
                     (0, 2) => self.settings.size = (2560, 1440),
                     (1, 0) => self.settings.fps = 60,
@@ -1444,7 +1445,7 @@ impl App {
         let opts = android::Options {
             tools,
             max_fps: self.settings.fps,
-            max_size: if self.settings.size == settings::AUTO_SIZE { 0 } else { self.settings.size.0.max(self.settings.size.1) },
+            max_size: if matches!(self.settings.size, settings::AUTO_SIZE | settings::MAX_SIZE) { 0 } else { self.settings.size.0.max(self.settings.size.1) },
         };
         let tx = std::sync::Mutex::new(self.event_tx.clone());
         let wake = self.wake.0 as isize;
