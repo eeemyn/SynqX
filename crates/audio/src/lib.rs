@@ -1,7 +1,7 @@
 //! Ton-Ausgabe für iPhoneSpiegel: PCM (s16, Stereo, 44,1 kHz) über WASAPI.
 //!
-//! Eigener Thread, kleiner Puffer (geringe Verzögerung). Läuft zu viel Ton auf,
-//! wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.
+//! Eigener Thread, anpassender Puffer: klein bei gutem WLAN, größer wenn der Ton abreißt.
+//! Läuft zu viel Ton auf, wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.
 //! Lautstärke als 0..1 (wird mit einer Hörkurve angewendet), stumm = 0.
 
 use std::collections::VecDeque;
@@ -90,10 +90,18 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
 }
 
 /// Gibt false zurück, wenn die App beendet wurde.
+///
+/// Anpassender Puffer: Bei gutem WLAN bleibt er klein (geringe Verzögerung). Reißt der Ton ab,
+/// weil Pakete stoßweise kommen, wird er größer (bis 300 ms) und erst wieder abgespielt, wenn
+/// genug da ist – statt ständig zu knacken. Nach 20 s ohne Aussetzer schrumpft er langsam zurück.
 #[cfg(windows)]
 fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut VecDeque<i16>) -> bool {
-    let max_queue = RATE / 10 * 2; // 100 ms Stereo
-    let keep = RATE / 25 * 2; // 40 ms
+    const MS: usize = RATE / 1000 * 2; // Werte pro Millisekunde (Stereo)
+    const BASE: usize = 40 * MS;
+    const MAX: usize = 300 * MS;
+    let mut target = BASE;
+    let mut playing = false;
+    let mut calm = std::time::Instant::now();
     let mut checked = std::time::Instant::now();
     loop {
         // Standard-Ausgabegerät gewechselt (z. B. Kopfhörer eingesteckt)? Dann dorthin wechseln.
@@ -103,25 +111,52 @@ fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut Vec
                 return true;
             }
         }
+        let mut flushed = false;
         match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(Cmd::Pcm(s)) => queue.extend(s),
-            Ok(Cmd::Flush) => queue.clear(),
+            Ok(Cmd::Flush) => flushed = true,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
         }
         while let Ok(c) = rx.try_recv() {
             match c {
                 Cmd::Pcm(s) => queue.extend(s),
-                Cmd::Flush => queue.clear(),
+                Cmd::Flush => {
+                    queue.clear();
+                    flushed = true;
+                }
             }
         }
-        if queue.len() > max_queue {
-            let n = queue.len() - keep;
+        if flushed {
+            queue.clear();
+            playing = false;
+            target = BASE;
+        }
+        // Viel zu viel aufgelaufen (z. B. nach einem Stau): auf den Zielwert kürzen,
+        // damit der Ton nicht hinter dem Bild herläuft
+        if queue.len() > target + 150 * MS {
+            let n = queue.len() - target;
             queue.drain(..n - n % 2);
         }
+        if !playing {
+            if queue.len() < target {
+                continue; // erst genug sammeln, dann gleichmäßig abspielen
+            }
+            playing = true;
+        }
         let g = f32::from_bits(gain.load(Ordering::Relaxed));
-        if out.write(queue, g).is_err() {
-            return true;
+        let left = match out.write(queue, g) {
+            Ok(l) => l,
+            Err(_) => return true,
+        };
+        if queue.is_empty() && left < 5 {
+            // Aussetzer: Puffer vergrößern und neu sammeln
+            playing = false;
+            target = (target + 40 * MS).min(MAX);
+            calm = std::time::Instant::now();
+        } else if target > BASE && calm.elapsed() > Duration::from_secs(20) {
+            target -= 10 * MS;
+            calm = std::time::Instant::now();
         }
     }
 }
@@ -188,20 +223,24 @@ mod wasapi {
             }
         }
 
-        pub fn write(&self, queue: &mut VecDeque<i16>, gain: f32) -> Result<()> {
+        /// Schreibt so viel wie Platz ist. Gibt zurück, wie viele Millisekunden danach noch im
+        /// Gerätepuffer liegen (0 = gleich ist Stille).
+        pub fn write(&self, queue: &mut VecDeque<i16>, gain: f32) -> Result<u32> {
             unsafe {
                 let padding = self.client.GetCurrentPadding()?;
                 let free = self.frames.saturating_sub(padding);
                 let n = free.min((queue.len() / 2) as u32);
+                let left_ms = (padding + n) * 1000 / RATE as u32;
                 if n == 0 {
-                    return Ok(());
+                    return Ok(left_ms);
                 }
                 let p = self.render.GetBuffer(n)? as *mut i16;
                 let out = std::slice::from_raw_parts_mut(p, n as usize * 2);
                 for (o, s) in out.iter_mut().zip(queue.drain(..n as usize * 2)) {
                     *o = (s as f32 * gain).clamp(-32768.0, 32767.0) as i16;
                 }
-                self.render.ReleaseBuffer(n, 0)
+                self.render.ReleaseBuffer(n, 0)?;
+                Ok(left_ms)
             }
         }
     }
