@@ -1081,7 +1081,7 @@ pub fn toggle_info(row: u8) -> (&'static str, bool) {
     match row {
         4 => (tr("Fotos & Videos passend drehen", "Rotate photos & videos to fit"), false),
         5 => (tr("PIN beim ersten Verbinden", "PIN on first connection"), true),
-        _ => (tr("Automatisch nach Updates suchen", "Check for updates automatically"), true),
+        _ => (tr("Nach Updates suchen", "Check for updates"), true),
     }
 }
 
@@ -1321,7 +1321,8 @@ unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
     // Schatten + Glas-Karte (das Bild dahinter ist schon weichgezeichnet)
     brush.SetColor(&color(0.0, 0.0, 0.0, 0.22));
     dc.FillRoundedRectangle(&rrect(p.left - 5.0 * u, p.top - 3.0 * u, p.right + 5.0 * u, p.bottom + 8.0 * u, 28.0 * u), brush);
-    brush.SetColor(&color(0.11, 0.11, 0.13, 0.78));
+    // fast deckend (wie das dicke Material bei iOS), damit nichts vom Handy-Bildschirm durchscheint
+    brush.SetColor(&color(0.11, 0.11, 0.13, 0.96));
     dc.FillRoundedRectangle(&rrect(p.left, p.top, p.right, p.bottom, 24.0 * u), brush);
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.16));
     dc.DrawRoundedRectangle(&rrect(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5, 24.0 * u), brush, 1.0, None);
@@ -1492,12 +1493,13 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
         Button::Collapse => tr("Leiste einklappen", "Collapse bar"),
     };
     let s = l.scale;
-    let f = menu_font(dw, 12.0 * s, false, false)?;
+    let f = menu_font(dw, 12.0 * s, false, true)?;
     let w16: Vec<u16> = t.encode_utf16().collect();
+    // nur zum Messen der Breite (Text wird danach zentriert in die Kapsel gezeichnet)
     let layout = dw.CreateTextLayout(&w16, &f, 1000.0 * s, 40.0 * s)?;
     let mut m = DWRITE_TEXT_METRICS::default();
     layout.GetMetrics(&mut m)?;
-    let (pw, ph) = (m.width + 24.0 * s, 26.0 * s);
+    let (pw, ph) = (m.widthIncludingTrailingWhitespace + 28.0 * s, 26.0 * s);
     let cy = (r.top + r.bottom) / 2.0;
     let right = l.bar.left - 8.0 * s;
     let bx = rect(right - pw, cy - ph / 2.0, right, cy + ph / 2.0);
@@ -1506,7 +1508,7 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.16 * a));
     dc.DrawRoundedRectangle(&rrect(bx.left + 0.5, bx.top + 0.5, bx.right - 0.5, bx.bottom - 0.5, ph / 2.0), brush, 1.0, None);
     brush.SetColor(&color(1.0, 1.0, 1.0, 0.95 * a));
-    dc.DrawTextLayout(pt(bx.left + 12.0 * s, cy - m.height / 2.0), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    text(dc, &f, t, bx, brush);
     Ok(())
 }
 
