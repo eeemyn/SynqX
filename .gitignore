@@ -2,5 +2,5 @@ target/
 paket/dist/
 paket/Ausgabe/
 bridge/build/
-android/
+/android/
 *.log
