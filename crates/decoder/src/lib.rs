@@ -1,6 +1,6 @@
 //! Hardware-Video-Dekodierung für iPhoneSpiegel.
 //!
-//! H.264 (Annex B) → Media-Foundation-Decoder auf der Grafikkarte (DXVA, Low-Latency)
+//! H.264 oder H.265 (Annex B) → Media-Foundation-Decoder auf der Grafikkarte (DXVA, Low-Latency)
 //! → NV12-Textur → D3D11-Videoprozessor → BGRA-Textur, die Direct2D direkt anzeigen kann.
 //! Kein Umweg über die CPU, keine Puffer: jedes fertige Bild steht sofort bereit.
 
@@ -49,6 +49,31 @@ pub struct Decoder {
     time: i64,
     /// Farbbereich des Videos: true = 0–255 (iPhone-Spiegelung), false = 16–235
     full_range: bool,
+    hevc: bool,
+}
+
+/// Sucht einen H.265-Decoder (HEVC-Erweiterung von Microsoft bzw. vom Hersteller).
+unsafe fn find_hevc() -> Option<IMFActivate> {
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_HEVC };
+    let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut n = 0u32;
+    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+    MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, Some(&input), None, &mut list, &mut n).ok()?;
+    if list.is_null() {
+        return None;
+    }
+    let all = std::slice::from_raw_parts_mut(list, n as usize);
+    let first = all.first().cloned().flatten();
+    for a in all.iter_mut() {
+        *a = None; // Referenzen freigeben
+    }
+    CoTaskMemFree(Some(list as *const core::ffi::c_void));
+    first
+}
+
+/// Ob auf diesem PC H.265 dekodiert werden kann
+pub fn hevc_available() -> bool {
+    unsafe { find_hevc().is_some() }
 }
 
 /// Einmal pro Prozess aufrufen.
@@ -62,6 +87,11 @@ pub fn startup() -> Result<()> {
 impl Decoder {
     /// `device` muss mit D3D11_CREATE_DEVICE_VIDEO_SUPPORT erzeugt sein.
     pub fn new_h264(device: &ID3D11Device) -> Result<Self> {
+        Self::new(device, false)
+    }
+
+    /// Decoder für H.264 (`hevc` = false) oder H.265 (`hevc` = true)
+    pub fn new(device: &ID3D11Device, hevc: bool) -> Result<Self> {
         unsafe {
             if let Ok(mt) = device.cast::<ID3D11Multithread>() {
                 let _ = mt.SetMultithreadProtected(true);
@@ -76,7 +106,14 @@ impl Decoder {
             let manager = manager.unwrap();
             manager.ResetDevice(device, token)?;
 
-            let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
+            let mft: IMFTransform = if hevc {
+                let Some(act) = find_hevc() else {
+                    return Err(Error::new(MF_E_TOPO_CODEC_NOT_FOUND, "H.265-Decoder fehlt (HEVC-Videoerweiterung)"));
+                };
+                act.ActivateObject()?
+            } else {
+                CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?
+            };
             if let Ok(attr) = mft.GetAttributes() {
                 let _ = attr.SetUINT32(&CODECAPI_AVLowLatencyMode, 1);
             }
@@ -87,7 +124,7 @@ impl Decoder {
 
             let input = MFCreateMediaType()?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            input.SetGUID(&MF_MT_SUBTYPE, if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 })?;
             mft.SetInputType(0, &input, 0)?;
 
             let mut dec = Self {
@@ -105,6 +142,7 @@ impl Decoder {
                 upload: None,
                 time: 0,
                 full_range: true,
+                hevc,
             };
             dec.negotiate_output()?;
             dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
@@ -115,6 +153,10 @@ impl Decoder {
 
     pub fn hardware(&self) -> bool {
         self.hardware
+    }
+
+    pub fn is_hevc(&self) -> bool {
+        self.hevc
     }
 
     unsafe fn negotiate_output(&mut self) -> Result<()> {

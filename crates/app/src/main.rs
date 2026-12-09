@@ -14,6 +14,7 @@
 #![windows_subsystem = "windows"]
 
 mod modelle;
+mod netz;
 mod settings;
 mod ui;
 mod update;
@@ -36,6 +37,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
     TIMER_ALL_ACCESS,
@@ -283,6 +285,10 @@ fn main() -> Result<()> {
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
         app.start_bridge();
+        let wake = app.wake.0 as isize;
+        netz::watch(app.public_net.clone(), move || {
+            let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+        });
         if app.settings.updates {
             app.check_for_update();
         }
@@ -446,6 +452,8 @@ pub struct App {
     /// Zeitpunkt der Verbindungsanfrage (für „erstes Bild nach … ms“)
     connect_at: Option<Instant>,
     net_gap: f32,
+    /// Glättung „Auto“: aktueller Puffer in ns, passt sich den WLAN-Schwankungen an
+    jitter_ns: f64,
     crop_at: Option<Instant>,
     /// iOS zeigt ein Foto/Video formatfüllend (Haltung unbekannt)
     media_mode: bool,
@@ -507,6 +515,14 @@ pub struct App {
     dirty: bool,
     /// Update-Status (wird vom Hintergrund-Thread gesetzt)
     update: update::Shared,
+    /// Netzwerk steht auf „Öffentlich“ (wird vom Hintergrund-Thread gesetzt)
+    public_net: netz::Shared,
+    /// das iPhone sendet H.265
+    stream_h265: bool,
+    /// Decoder ließ sich für diesen Videostrom nicht anlegen (nicht bei jedem Bild neu versuchen)
+    decoder_failed: bool,
+    /// Standby/Bildschirmschoner gerade gesperrt
+    awake: bool,
 }
 
 struct Video {
@@ -551,6 +567,7 @@ impl App {
             net_last: 0,
             connect_at: None,
             net_gap: 0.0,
+            jitter_ns: 17_000_000.0,
             crop_at: None,
             media_mode: false,
             manual_rot: false,
@@ -597,6 +614,10 @@ impl App {
             problem: None,
             dirty: true,
             update: std::sync::Arc::new(std::sync::Mutex::new(update::State::None)),
+            public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            stream_h265: false,
+            decoder_failed: false,
+            awake: false,
         })
     }
 
@@ -707,6 +728,13 @@ impl App {
             self.dirty = true;
         }
         let new_frame = self.process_events()?;
+        // Während gespiegelt wird: kein Standby, kein Bildschirmschoner
+        let want_awake = self.video.is_some();
+        if want_awake != self.awake {
+            self.awake = want_awake;
+            let flags = if want_awake { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+            SetThreadExecutionState(flags);
+        }
         // Update-Setup läuft: App beenden, damit es die Dateien ersetzen kann
         if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Installing) {
             self.running = false;
@@ -988,7 +1016,7 @@ impl App {
                 }
             }
             Input::Key(vk) => match VIRTUAL_KEY(vk) {
-                VK_SPACE => self.paused = !self.paused,
+                VK_SPACE => self.toggle_pause()?,
                 VK_F11 => self.toggle_fullscreen()?,
                 VK_ESCAPE if self.fullscreen => self.toggle_fullscreen()?,
                 _ => {}
@@ -1149,6 +1177,7 @@ impl App {
                         }
                     }
                     (5, o) => self.settings.pin = o == 0,
+                    (7, o) => self.settings.h265 = o == 1,
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
@@ -1159,6 +1188,11 @@ impl App {
                     _ => restart = false,
                 }
                 self.apply_settings(restart);
+                if (row, opt) == (7, 1) && !decoder::hevc_available() {
+                    if let Some(m) = self.menu.as_mut() {
+                        m.note = "H.265 braucht die HEVC-Videoerweiterung aus dem Microsoft Store".into();
+                    }
+                }
             }
             Color(j) => {
                 self.finish_name_edit(true);
@@ -1225,7 +1259,7 @@ impl App {
             }
             Button::Close => self.running = false,
             Button::Fullscreen => self.toggle_fullscreen()?,
-            Button::Pause => self.paused = !self.paused,
+            Button::Pause => self.toggle_pause()?,
             Button::Volume => {
                 self.muted = !self.muted;
                 self.apply_volume();
@@ -1281,6 +1315,11 @@ impl App {
             } else {
                 (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
             }
+        } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
+            (
+                "Netzwerk steht auf „Öffentlich“".to_string(),
+                format!("In „{net}“ findet das iPhone den PC evtl. nicht.\nWindows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk"),
+            )
         } else if self.bridge.is_some() {
             (
                 "Warte auf iPhone …".to_string(),
@@ -1350,6 +1389,7 @@ impl App {
             pin: self.settings.pin,
             size: self.settings.size,
             fps: self.settings.fps,
+            h265: self.settings.h265 && decoder::hevc_available(),
             debug: self.settings.debug_log,
             dll_dirs,
         };
@@ -1431,6 +1471,10 @@ impl App {
         self.connected = false;
         self.audio_session = false;
         self.client_name = None;
+        self.stream_h265 = false;
+        self.decoder_failed = false;
+        self.jitter_ns = 17_000_000.0;
+        self.paused = false;
         self.player.flush();
         self.dirty = true;
     }
@@ -1439,9 +1483,59 @@ impl App {
     fn smooth_ns(&self) -> u64 {
         match self.settings.smooth {
             0 => 0,
-            1 => 17_000_000,
+            1 => self.jitter_ns as u64,
             _ => 40_000_000,
         }
+    }
+
+    /// Glättung „Auto“: Puffer so groß wählen, dass 95 % der Bilder der letzten 2 s rechtzeitig da waren.
+    /// Wächst sofort, schrumpft langsam (sonst würde das Bild spürbar schneller/langsamer laufen).
+    fn adapt_jitter(&mut self) {
+        let Some(base) = self.offs.iter().map(|(_, o)| *o).min() else { return };
+        if self.offs.len() < 20 {
+            return;
+        }
+        let mut late: Vec<i64> = self.offs.iter().map(|(_, o)| o - base).collect();
+        late.sort_unstable();
+        let p95 = late[(late.len() * 95 / 100).min(late.len() - 1)] as f64;
+        let target = p95.clamp(8_000_000.0, 70_000_000.0);
+        if target > self.jitter_ns {
+            self.jitter_ns = target;
+        } else {
+            self.jitter_ns -= (self.jitter_ns - target) * 0.01;
+        }
+    }
+
+    /// Pause: aktuelles Bild einfrieren. Der Decoder schreibt immer in dieselbe Textur,
+    /// darum wird das Bild für die Pause in eine eigene Textur kopiert.
+    unsafe fn toggle_pause(&mut self) -> Result<()> {
+        self.paused = !self.paused;
+        if !self.paused {
+            return Ok(()); // das nächste Bild vom Decoder ersetzt das eingefrorene
+        }
+        let Some(v) = &self.video else { return Ok(()) };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        v.texture.GetDesc(&mut desc);
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = 0;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        let mut frozen = None;
+        self.gfx.d3d.CreateTexture2D(&desc, None, Some(&mut frozen))?;
+        let frozen = frozen.ok_or_else(|| Error::from(E_FAIL))?;
+        self.gfx.d3d.GetImmediateContext()?.CopyResource(&frozen, &v.texture);
+        let surface: IDXGISurface = frozen.cast()?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: desc.Format, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let bitmap = self.gfx.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        let (width, height) = (v.width, v.height);
+        self.video = Some(Video { bitmap, texture: frozen, width, height });
+        Ok(())
     }
 
     /// Anzeigezeitpunkt eines Bildes: Aufnahmezeit + schnellste gemessene Laufzeit + Puffer
@@ -1478,13 +1572,26 @@ impl App {
 
     unsafe fn decode_packet(&mut self, data: &[u8]) -> Option<decoder::Frame> {
         if self.decoder.is_none() {
-            match decoder::Decoder::new_h264(&self.gfx.d3d) {
+            if self.decoder_failed {
+                return None;
+            }
+            match decoder::Decoder::new(&self.gfx.d3d, self.stream_h265) {
                 Ok(d) => {
-                    self.settings.log(&format!("Decoder bereit (Grafikkarte: {})", if d.hardware() { "ja" } else { "nein" }));
+                    self.settings.log(&format!(
+                        "Decoder bereit ({}, Grafikkarte: {})",
+                        if d.is_hevc() { "H.265" } else { "H.264" },
+                        if d.hardware() { "ja" } else { "nein" }
+                    ));
                     self.decoder = Some(d);
                 }
                 Err(e) => {
-                    self.problem = Some(format!("Video-Decoder: {e}"));
+                    self.decoder_failed = true;
+                    self.settings.log(&format!("Video-Decoder: {e}"));
+                    self.problem = Some(if self.stream_h265 {
+                        "H.265 lässt sich auf diesem PC nicht abspielen.\nIm Menü bei „Videoformat“ H.264 wählen.".into()
+                    } else {
+                        format!("Video-Decoder: {e}")
+                    });
                     return None;
                 }
             }
@@ -1546,13 +1653,14 @@ impl App {
                     self.set_shape(shape)?;
                 }
                 airplay::Event::Codec { h265, .. } => {
-                    if h265 {
-                        self.problem = Some("H.265 wird noch nicht unterstützt".into());
-                        self.decoder = None;
-                    } else if self.decoder.is_none() || self.decoder_used {
+                    self.stream_h265 = h265;
+                    self.decoder_failed = false;
+                    self.settings.log(if h265 { "Videoformat: H.265" } else { "Videoformat: H.264" });
+                    let fits = self.decoder.as_ref().is_some_and(|d| d.is_hevc() == h265);
+                    if !fits || self.decoder_used {
                         // neuer Videostrom: frischen Decoder sofort bereitstellen
-                        // (der beim Verbinden vorbereitete bleibt, wenn er noch unbenutzt ist)
-                        self.decoder = decoder::Decoder::new_h264(&self.gfx.d3d).ok();
+                        // (der beim Verbinden vorbereitete bleibt, wenn er noch unbenutzt ist und passt)
+                        self.decoder = decoder::Decoder::new(&self.gfx.d3d, h265).ok();
                         self.decoder_used = false;
                     }
                 }
@@ -1569,6 +1677,9 @@ impl App {
                         while self.offs.front().is_some_and(|(t, _)| arrival.saturating_sub(*t) > 2_000_000_000) {
                             self.offs.pop_front();
                         }
+                    }
+                    if self.settings.smooth == 1 {
+                        self.adapt_jitter();
                     }
                     self.vq.push_back((remote_ns, arrival, data));
                 }
@@ -1702,10 +1813,11 @@ impl App {
         let el = self.stat_start.elapsed().as_secs_f32();
         if el >= 10.0 {
             self.settings.log(&format!(
-                "Bildrate {:.0}/s, größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms)",
+                "Bildrate {:.0}/s, größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms), Puffer {:.0} ms",
                 self.stat_frames as f32 / el,
                 self.stat_gap,
-                self.net_gap
+                self.net_gap,
+                self.smooth_ns() as f64 / 1e6
             ));
             self.net_gap = 0.0;
             self.stat_start = now;

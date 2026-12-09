@@ -832,21 +832,22 @@ pub enum MenuHit {
 }
 
 /// Zeilen mit Auswahlknöpfen
-pub const MENU_ROWS: [(&str, &[&str]); 7] = [
+pub const MENU_ROWS: [(&str, &[&str]); 8] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
     ("Bildrate (max.)", &["60", "120"]),
-    ("Glättung gegen WLAN-Ruckler", &["Aus", "Leicht", "Stark"]),
+    ("Glättung gegen WLAN-Ruckler", &["Aus", "Auto", "Stark"]),
     ("Drehrichtung", &["Links", "Rechts"]),
     ("Fotos & Videos", &["Hochkant lassen", "Passend drehen"]),
     ("PIN beim ersten Verbinden", &["An", "Aus"]),
     ("Nach Updates suchen", &["Automatisch", "Aus"]),
+    ("Videoformat", &["H.264", "H.265 (schärfer)"]),
 ];
 
 pub struct MenuState {
     pub name: String,
     pub editing: bool,
     /// gewählte Option je Zeile (255 = keine)
-    pub chosen: [u8; 7],
+    pub chosen: [u8; 8],
     pub note: String,
     pub hovered: Option<MenuHit>,
 }
@@ -876,8 +877,8 @@ impl Block {
 const MENU_PAD: f32 = 16.0;
 const MENU_HEAD: f32 = 40.0;
 const COL_W: f32 = 270.0;
-const ONE_COL: [Block; 11] = [
-    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Row(6), Block::Forget, Block::File,
+const ONE_COL: [Block; 12] = [
+    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Row(6), Block::Row(7), Block::Forget, Block::File,
 ];
 
 struct MenuGeo {
@@ -904,7 +905,7 @@ impl Layout {
         let colh = |bs: &[Block]| bs.iter().map(|b| b.height()).sum::<f32>();
         // eine Spalte (hochkant) oder zwei Spalten (quer) – was größer dargestellt werden kann
         let one = (MENU_PAD * 2.0 + COL_W, MENU_PAD * 2.0 + MENU_HEAD + colh(&ONE_COL));
-        let (c1, c2) = ONE_COL.split_at(5);
+        let (c1, c2) = ONE_COL.split_at(6);
         let two = (MENU_PAD * 3.0 + COL_W * 2.0, MENU_PAD * 2.0 + MENU_HEAD + colh(c1).max(colh(c2)));
         let fit = |(w, h): (f32, f32)| self.scale.min(aw / w).min(ah / h).max(0.3);
         let (cols, (w, h), u) = if fit(two) > fit(one) * 1.05 { (2, two, fit(two)) } else { (1, one, fit(one)) };

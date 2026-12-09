@@ -16,6 +16,8 @@ pub struct Options {
     pub pin: bool,
     pub size: (u32, u32),
     pub fps: u32,
+    /// dem iPhone H.265 anbieten (nur wenn der PC es dekodieren kann)
+    pub h265: bool,
     /// ausführliches Protokoll
     pub debug: bool,
     /// Zusätzliche Ordner für DLLs (z. B. C:\msys64\ucrt64\bin)
@@ -81,6 +83,9 @@ impl Bridge {
             .arg(opts.fps.to_string());
         if opts.pin {
             cmd.arg("--pin");
+        }
+        if opts.h265 {
+            cmd.arg("--h265");
         }
         if opts.debug {
             cmd.arg("--debug");

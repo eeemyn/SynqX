@@ -242,6 +242,7 @@ static void audio_decode(const unsigned char *data, int len) {
 /* ------------------------------------------------------------------ */
 
 static bool pin_enabled = false;
+static bool h265_enabled = false;
 
 static bool key_known(const char *pk) {
     FILE *fp = fopen(reg_file, "r");
@@ -483,6 +484,7 @@ int main(int argc, char *argv[]) {
         }
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) snprintf(data_dir, sizeof(data_dir), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--pin")) pin_enabled = true;
+        else if (!strcmp(argv[i], "--h265")) h265_enabled = true;
         else if (!strcmp(argv[i], "--debug")) log_level = LOGGER_DEBUG;
         else if (!strcmp(argv[i], "--fps") && i + 1 < argc) fps = (unsigned short) atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
@@ -510,11 +512,12 @@ int main(int argc, char *argv[]) {
     int err = 0;
     dnssd = dnssd_init(name, (int) strlen(name), hw, 6, pin_enabled ? 1 : 0, &err);
     if (err || !dnssd) { logf_("dnssd_init fehlgeschlagen (%d)", err); return 1; }
-    /* Funktionen wie UxPlay im reinen Spiegel-Modus (ohne HLS, ohne H.265) */
+    /* Funktionen wie UxPlay im reinen Spiegel-Modus (ohne HLS) */
     const int on[] = { 1, 2, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 28, 30 };
     for (int b = 0; b < 32; b++) dnssd_set_airplay_features(dnssd, b, 0);
     for (size_t k = 0; k < sizeof(on) / sizeof(on[0]); k++) dnssd_set_airplay_features(dnssd, on[k], 1);
     dnssd_set_airplay_features(dnssd, 27, pin_enabled ? 1 : 0); /* Legacy-Pairing für PIN */
+    dnssd_set_airplay_features(dnssd, 42, h265_enabled ? 1 : 0); /* SupportsScreenMultiCodec: H.265 */
 
     raop_callbacks_t cbs;
     memset(&cbs, 0, sizeof(cbs));
@@ -567,8 +570,8 @@ int main(int argc, char *argv[]) {
         logf_("Anmelden im Netzwerk (mDNS) fehlgeschlagen");
         return 1;
     }
-    logf_("bereit als \"%s\" auf Port %u (%ux%u, %u fps, PIN %s)", name, port, width, height, fps,
-          pin_enabled ? "an" : "aus");
+    logf_("bereit als \"%s\" auf Port %u (%ux%u, %u fps, PIN %s, H.265 %s)", name, port, width, height, fps,
+          pin_enabled ? "an" : "aus", h265_enabled ? "an" : "aus");
     send_msg(MSG_READY, name, (uint32_t) strlen(name));
 
     pthread_t th;

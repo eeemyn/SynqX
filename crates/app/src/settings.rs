@@ -7,10 +7,11 @@
 //!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
 //!   pin=an                    beim ersten Verbinden PIN abfragen (an/aus)
 //!   drehrichtung=rechts       Richtung, in die sich der Rahmen bei Querformat dreht (links/rechts)
-//!   glaettung=leicht          kleiner Puffer gegen WLAN-Schwankungen (aus/leicht/stark)
+//!   glaettung=auto            Puffer gegen WLAN-Schwankungen (aus/auto/stark), auto passt sich an
 //!   fotos_drehen=an           Fotos/Videos im Querformat quer anzeigen (an/aus)
 //!   protokoll=normal          „ausführlich“ schreibt alles vom AirPlay-Dienst mit (Fehlersuche)
 //!   fenster=x,y,breite        zuletzt benutzte Fensterposition (wird automatisch gespeichert)
+//!   videoformat=h264          h265 = schärferes Bild (braucht die HEVC-Videoerweiterung von Microsoft)
 //!   updates=an               beim Start nach neuen Versionen suchen (GitHub), an/aus
 //!   modell=iPhone18,1         zuletzt verbundenes iPhone (Rahmen passt schon beim Start)
 //!   farbe_iphone18,1=Silber   gewählte Gehäusefarbe je Modell (im Menü wählbar)
@@ -28,7 +29,7 @@ pub struct Settings {
     pub pin: bool,
     /// Querlage: -90 (links herum) oder 90 (rechts herum)
     pub turn: f32,
-    /// Glättung: 0 = aus, 1 = leicht, 2 = stark
+    /// Glättung: 0 = aus, 1 = auto (passt sich an), 2 = stark
     pub smooth: u8,
     /// Fotos/Videos im Querformat auch quer anzeigen
     pub media_rotate: bool,
@@ -44,6 +45,8 @@ pub struct Settings {
     pub colors: Vec<(String, String)>,
     /// beim Start auf GitHub nach einer neuen Version suchen
     pub updates: bool,
+    /// dem iPhone H.265 anbieten
+    pub h265: bool,
 }
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
@@ -55,7 +58,7 @@ aufloesung=auto\n\
 fps=120\n\
 pin=an\n\
 drehrichtung=rechts\n\
-glaettung=leicht\n\
+glaettung=auto\n\
 fotos_drehen=an\n";
 
 impl Settings {
@@ -85,7 +88,7 @@ impl Settings {
             text.push_str("drehrichtung=rechts\n");
             let _ = fs::write(&file, &text);
         }
-        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true };
+        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false };
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -117,6 +120,7 @@ impl Settings {
                 }
                 "lautstaerke" => s.volume = v.parse::<f32>().map(|x| x / 100.0).unwrap_or(0.8).clamp(0.0, 1.0),
                 "protokoll" => s.debug_log = v.to_lowercase().starts_with("ausf"),
+                "videoformat" => s.h265 = v.to_lowercase().replace('.', "").contains("265") || v.eq_ignore_ascii_case("hevc"),
                 "updates" => s.updates = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
                 "modell" if v.starts_with("iPhone") => s.last_model = Some(v.to_string()),
                 k if k.starts_with("farbe_") && !v.is_empty() => s.colors.push((k["farbe_".len()..].to_string(), v.to_string())),
@@ -144,7 +148,7 @@ impl Settings {
             self.fps,
             if self.pin { "an" } else { "aus" },
             if self.turn < 0.0 { "links" } else { "rechts" },
-            ["aus", "leicht", "stark"][self.smooth.min(2) as usize],
+            ["aus", "auto", "stark"][self.smooth.min(2) as usize],
             if self.media_rotate { "an" } else { "aus" },
             (self.volume * 100.0).round() as i32,
             self.window.map(|(x, y, w)| format!("fenster={x},{y},{w:.0}\n")).unwrap_or_default()
@@ -152,6 +156,9 @@ impl Settings {
         let mut text = if self.debug_log { text + "protokoll=ausführlich\n" } else { text };
         if !self.updates {
             text += "updates=aus\n";
+        }
+        if self.h265 {
+            text += "videoformat=h265\n";
         }
         if let Some(m) = &self.last_model {
             text += &format!("modell={m}\n");
@@ -163,7 +170,7 @@ impl Settings {
     }
 
     /// Ausgewählte Optionen für das Menü (Reihenfolge wie `ui::MENU_ROWS`)
-    pub fn menu_choices(&self) -> [u8; 7] {
+    pub fn menu_choices(&self) -> [u8; 8] {
         let res = match self.size {
             AUTO_SIZE => 0,
             (1920, 1080) => 1,
@@ -179,6 +186,7 @@ impl Settings {
             self.media_rotate as u8,
             if self.pin { 0 } else { 1 },
             if self.updates { 0 } else { 1 },
+            self.h265 as u8,
         ]
     }
 

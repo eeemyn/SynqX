@@ -10,12 +10,14 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 ## Funktionen
 - **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Media Foundation + D3D11), Anzeige ohne Umweg
   über DirectComposition, bis 120 Bilder/s. Optionale Glättung gegen WLAN-Schwankungen.
+  Wahlweise H.264 oder H.265 (schärfer, braucht die HEVC-Videoerweiterung von Microsoft).
 - **Ton** mit Lautstärkeregler; die Lautstärketasten des iPhones steuern mit.
 - **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max, inklusive des faltbaren
   iPhone Duo (zu- und aufgeklappt). Gehäusefarbe im Menü wählbar.
 - **Dreht automatisch** mit, wenn du das iPhone drehst; Fotos und Videos werden formatfüllend gezeigt.
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
 - Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
+- Kein Standby während des Spiegelns; Hinweis, wenn das Netzwerk auf „Öffentlich“ steht.
 
 ## Installieren
 1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) die Datei

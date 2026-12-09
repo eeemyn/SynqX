@@ -1,5 +1,14 @@
 # Änderungen
 
+## 1.2.0 (09.12.2026)
+- PC geht beim Spiegeln nicht mehr in den Standby, Bildschirmschoner bleibt aus
+- Hinweis im Warte-Bildschirm, wenn das Netzwerk in Windows auf „Öffentlich“ steht
+  (dann findet das iPhone den PC meist nicht)
+- **Pause repariert:** Das Bild bleibt jetzt wirklich stehen (vorher lief es weiter)
+- Glättung „Auto“ (statt „Leicht“): Der Puffer passt sich den WLAN-Schwankungen an, weniger Ruckeln
+- H.265 als Videoformat wählbar (Menü → Videoformat), schärferes Bild bei gleicher Datenmenge.
+  Braucht die HEVC-Videoerweiterung von Microsoft; ohne sie bleibt die App automatisch bei H.264
+
 ## 1.1.0 (09.12.2026)
 - **Update-Funktion:** Die App sucht beim Start nach einer neuen Version und installiert sie per Klick
   (lädt das Setup, ersetzt die alte Version, startet neu). Abschaltbar im Menü
