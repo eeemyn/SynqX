@@ -8,6 +8,7 @@
 - More robust: only one instance runs at a time (a second start brings the open window to the front),
   crashes and start errors are written to `app.log`, and start errors are shown in a message.
 - Updates are found under both the new and the old repository name.
+- New: **Fit to screen** (Ctrl + F or in the settings) makes the phone as big as the screen allows.
 - Waiting screen and accent color now use the SynqX colors (indigo → violet).
 - README in English and German, new logo.
 
@@ -18,6 +19,7 @@
 - Robuster: Es läuft nur noch eine Instanz (ein zweiter Start holt das offene Fenster nach vorne),
   Abstürze und Startfehler landen im `app.log`, Startfehler werden angezeigt.
 - Updates werden unter dem neuen und dem alten Repo-Namen gefunden.
+- Neu: **An Bildschirm anpassen** (Strg + F oder in den Einstellungen) macht das Handy so groß wie der Bildschirm erlaubt.
 - Warte-Bildschirm und Akzentfarbe in den SynqX-Farben (Indigo → Violett).
 
 ## 1.3.3 (09.12.2026)

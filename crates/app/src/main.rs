@@ -827,6 +827,29 @@ impl App {
         Ok(())
     }
 
+    /// An Bildschirm anpassen: Handy so groß wie möglich, ganz auf dem aktuellen Monitor, mittig
+    unsafe fn fit_screen(&mut self) -> Result<()> {
+        if self.fullscreen {
+            self.toggle_fullscreen()?;
+        }
+        let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let work = mi.rcWork;
+        let (ww, wh) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
+        self.phone_w = Layout::phone_w_from_window(self.scale, ww, wh, self.shape.ratio(), self.landscape);
+        let (w, h) = self.window_size_for(self.landscape);
+        let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
+        let x = work.left + ((work.right - work.left) - w) / 2;
+        let y = work.top + ((work.bottom - work.top) - h) / 2;
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        self.save_window();
+        self.settings.log("An Bildschirm angepasst");
+        self.dirty = true;
+        Ok(())
+    }
+
     unsafe fn place_initial(&mut self) -> Result<()> {
         // Handyhöhe ca. 75 % der Arbeitsfläche.
         let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTOPRIMARY);
@@ -1285,8 +1308,9 @@ impl App {
                 }
             }
             Input::Key(vk) if GetKeyState(VK_CONTROL.0 as i32) < 0 => match VIRTUAL_KEY(vk) {
-                // Strg + 0: Fenstergröße zurücksetzen, Strg + Komma: Einstellungen
+                // Strg + 0: Fenstergröße zurücksetzen, Strg + F: an Bildschirm anpassen, Strg + Komma: Einstellungen
                 VK_0 | VK_NUMPAD0 => self.reset_size()?,
+                VK_F => self.fit_screen()?,
                 VK_OEM_COMMA => self.press(Button::Settings)?,
                 _ => {}
             },
@@ -1510,6 +1534,10 @@ impl App {
                         }
                     }
                 }
+            }
+            FitScreen => {
+                self.finish_name_edit(true);
+                self.fit_screen()?;
             }
             ResetSize => {
                 self.finish_name_edit(true);

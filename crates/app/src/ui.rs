@@ -1204,6 +1204,8 @@ pub enum MenuHit {
     OpenFile,
     /// Fenstergröße zurücksetzen
     ResetSize,
+    /// Handy so groß wie möglich (an den Bildschirm anpassen)
+    FitScreen,
     /// Seite „Tastenkürzel“ öffnen / zurück
     Shortcuts,
     Back,
@@ -1268,6 +1270,7 @@ enum Block {
     Forget,
     File,
     ResetSize,
+    FitScreen,
     Shortcuts,
 }
 
@@ -1279,7 +1282,7 @@ impl Block {
             Block::Colors => 78.0,
             Block::Seg(_) => 72.0,
             Block::Toggle(_) => 44.0,
-            Block::Pair | Block::Forget | Block::ResetSize | Block::Shortcuts => 44.0,
+            Block::Pair | Block::Forget | Block::ResetSize | Block::FitScreen | Block::Shortcuts => 44.0,
             Block::File => 36.0,
         }
     }
@@ -1314,7 +1317,7 @@ const MENU_HEAD: f32 = 46.0;
 const COL_W: f32 = 300.0;
 const KEYS_W: f32 = 400.0; // Seite „Tastenkürzel“
 const ROW_IN: f32 = 14.0; // Innenabstand links/rechts in den Karten
-const MENU_BLOCKS: [Block; 22] = [
+const MENU_BLOCKS: [Block; 23] = [
     Block::Header("Gerät"),
     Block::Name,
     Block::Colors,
@@ -1330,6 +1333,7 @@ const MENU_BLOCKS: [Block; 22] = [
     Block::Toggle(6),
     Block::Seg(8),
     Block::Header("Fenster"),
+    Block::FitScreen,
     Block::ResetSize,
     Block::Shortcuts,
     Block::Header("Verbindungen"),
@@ -1360,12 +1364,13 @@ struct MenuGeo {
 }
 
 /// Tastenkürzel: (was es macht, Taste)
-pub fn shortcuts() -> [(&'static str, &'static str); 8] {
+pub fn shortcuts() -> [(&'static str, &'static str); 9] {
     [
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space")),
         (tr("Vollbild", "Full screen"), tr("F11 · Doppelklick", "F11 · Double-click")),
         (tr("Vollbild / Menü verlassen", "Exit full screen / menu"), "Esc"),
         (tr("Größer / kleiner", "Bigger / smaller"), tr("Strg + Mausrad", "Ctrl + Wheel")),
+        (tr("An Bildschirm anpassen", "Fit to screen"), tr("Strg + F", "Ctrl + F")),
         (tr("Fenstergröße zurücksetzen", "Reset window size"), tr("Strg + 0", "Ctrl + 0")),
         (tr("Einstellungen", "Settings"), tr("Strg + ,", "Ctrl + ,")),
         (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊")),
@@ -1498,6 +1503,7 @@ impl Layout {
                     }
                     Block::Pair => g.hits.push((MenuHit::PairAndroid, rect(l, y, r, y + bh))),
                     Block::ResetSize => g.hits.push((MenuHit::ResetSize, rect(l, y, r, y + bh))),
+                    Block::FitScreen => g.hits.push((MenuHit::FitScreen, rect(l, y, r, y + bh))),
                     Block::Shortcuts => {
                         g.rows.push((tr("Tastenkürzel", "Keyboard shortcuts"), rect(cl, y, cr, y + bh)));
                         g.hits.push((MenuHit::Shortcuts, rect(l, y, r, y + bh)));
@@ -1813,13 +1819,18 @@ unsafe fn draw_menu_inner(
                 line(dc, brush, x - k * 0.6, cy - k, x + k * 0.4, cy, 2.0 * u);
                 line(dc, brush, x + k * 0.4, cy, x - k * 0.6, cy + k, 2.0 * u);
             }
-            MenuHit::ResetSize => {
+            MenuHit::ResetSize | MenuHit::FitScreen => {
                 if hov {
                     brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
                     dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
                 }
                 brush.SetColor(&hex(BLUE, 1.0));
-                text(dc, &body, tr("Fenstergröße zurücksetzen", "Reset window size"), rect(r.left + ROW_IN * u, r.top, r.right - ROW_IN * u, r.bottom), brush);
+                let t = if hit == MenuHit::FitScreen {
+                    tr("An Bildschirm anpassen", "Fit to screen")
+                } else {
+                    tr("Fenstergröße zurücksetzen", "Reset window size")
+                };
+                text(dc, &body, t, rect(r.left + ROW_IN * u, r.top, r.right - ROW_IN * u, r.bottom), brush);
             }
             MenuHit::PairAndroid | MenuHit::Forget => {
                 if hov {
