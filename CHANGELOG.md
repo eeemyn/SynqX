@@ -3,7 +3,9 @@
 ## Nächste Version
 - Android kabellos koppeln: Anleitung wird jetzt umgebrochen und ist ganz lesbar (quer: Text neben dem QR-Code)
 - Koppeln lässt sich per Klick aufs Handy oder × abbrechen und schließt sich automatisch, wenn sich ein iPhone verbindet
-- Einstellungen: Zurück-Pfeil auf der Seite „Tastenkürzel“ reagiert jetzt überall (vorher nur der Text)
+- Einstellungen: Zurück-Pfeil auf der Seite „Tastenkürzel“ reagiert jetzt überall (vorher nur der Text);
+  lange Namen auf der Seite „Tastenkürzel“ werden nicht mehr abgeschnitten
+- README mit Bildern der App (ohne verbundenes Handy)
 
 ## 1.3.0 (09.12.2026)
 - **Neues Aussehen im Apple-Stil:** Einstellungen wie bei iOS (Abschnitte, Karten, Segment-Auswahl, Schalter),

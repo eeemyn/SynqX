@@ -9,6 +9,15 @@ iPhoneSpiegel ist ein kostenloser AirPlay-Empfänger für Windows 10/11. Am iPho
 genau wie dein iPhone aussieht. Nur anzeigen, keine Fernsteuerung – geschrieben in Rust, das
 AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 
+<p align="center">
+  <img src="docs/bilder/start.png" width="19%" alt="Wartebildschirm">
+  <img src="docs/bilder/einstellungen.png" width="19%" alt="Einstellungen">
+  <img src="docs/bilder/tastenkuerzel.png" width="19%" alt="Tastenkürzel">
+  <img src="docs/bilder/android-koppeln.png" width="19%" alt="Android kabellos koppeln">
+  <img src="docs/bilder/tooltip.png" width="19%" alt="Seitenleiste mit Hinweis">
+</p>
+<p align="center"><sub>Wartebildschirm · Einstellungen · Tastenkürzel · Android kabellos koppeln · Seitenleiste</sub></p>
+
 ## Funktionen
 - **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Media Foundation + D3D11), Anzeige ohne Umweg
   über DirectComposition, bis 120 Bilder/s. Optionale Glättung gegen WLAN-Schwankungen.
@@ -136,6 +145,15 @@ iPhoneSpiegel ("iPhone mirror") is a free AirPlay receiver for Windows 10/11. Ta
 on your iPhone and the picture appears in a floating window that looks exactly like your iPhone.
 View only, no remote control. Written in Rust; the AirPlay protocol comes from
 [UxPlay](https://github.com/FDH2/UxPlay).
+
+<p align="center">
+  <img src="docs/bilder/start.png" width="19%" alt="Waiting screen">
+  <img src="docs/bilder/einstellungen.png" width="19%" alt="Settings">
+  <img src="docs/bilder/tastenkuerzel.png" width="19%" alt="Shortcuts">
+  <img src="docs/bilder/android-koppeln.png" width="19%" alt="Pair Android">
+  <img src="docs/bilder/tooltip.png" width="19%" alt="Sidebar with tooltip">
+</p>
+<p align="center"><sub>Waiting screen · Settings · Shortcuts · Pair Android wirelessly · Sidebar</sub></p>
 
 ### Features
 - **Low latency:** hardware decoding on the GPU (Media Foundation + D3D11), up to 120 fps, optional

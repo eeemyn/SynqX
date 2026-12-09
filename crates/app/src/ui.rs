@@ -1271,6 +1271,7 @@ pub fn toggle_info(row: u8) -> (&'static str, bool) {
 const MENU_PAD: f32 = 18.0;
 const MENU_HEAD: f32 = 46.0;
 const COL_W: f32 = 300.0;
+const KEYS_W: f32 = 400.0; // Seite „Tastenkürzel“
 const ROW_IN: f32 = 14.0; // Innenabstand links/rechts in den Karten
 const MENU_BLOCKS: [Block; 22] = [
     Block::Header("Gerät"),
@@ -1348,7 +1349,8 @@ impl Layout {
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
         let list = shortcuts();
         let row = 44.0;
-        let (w, h) = (MENU_PAD * 2.0 + COL_W, MENU_PAD * 2.0 + MENU_HEAD + 8.0 + row * list.len() as f32);
+        // etwas breiter als eine Einstellungs-Spalte, damit lange Namen neben die Tasten passen
+        let (w, h) = (MENU_PAD * 2.0 + KEYS_W, MENU_PAD * 2.0 + MENU_HEAD + 8.0 + row * list.len() as f32);
         let u = self.scale.min(aw / w).min(ah / h).max(0.3);
         let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
         let panel = rect(cx - w * u / 2.0, cy - h * u / 2.0, cx + w * u / 2.0, cy + h * u / 2.0);
@@ -1366,7 +1368,7 @@ impl Layout {
             if i > 0 {
                 g.seps.push((y, cl, r));
             }
-            g.rows.push((what, rect(cl, y, cr - 120.0 * u, y + row * u)));
+            g.rows.push((what, rect(cl, y, cr - 158.0 * u, y + row * u)));
             g.keys.push((key, rect(cr - 150.0 * u, y + 10.0 * u, cr, y + (row - 10.0) * u)));
             y += row * u;
         }
