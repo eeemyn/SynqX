@@ -50,6 +50,21 @@ pub struct Modell {
     pub farben: &'static [Farbe],
 }
 
+impl Modell {
+    /// Größe der Notch (Breite × Höhe in mm). Drei Bauformen:
+    /// X/XS/11 Pro/12 (ca. 34,8 mm), XR/11 (LCD, etwas größer) und ab iPhone 13 (20 % schmaler, etwas höher).
+    pub fn notch_mm(&self) -> (f32, f32) {
+        let schmal = ["iPhone 13", "iPhone 14", "iPhone 16e", "iPhone 17e"];
+        if schmal.iter().any(|p| self.name.starts_with(p)) {
+            (27.5, 5.7)
+        } else if self.name == "iPhone XR" || self.name == "iPhone 11" {
+            (35.9, 5.4)
+        } else {
+            (34.8, 5.2)
+        }
+    }
+}
+
 const fn f(name: &'static str, rand: u32) -> Farbe {
     Farbe { name, rand, front: 0x000000 }
 }

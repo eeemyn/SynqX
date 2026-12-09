@@ -689,12 +689,10 @@ pub unsafe fn draw(
                 dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, top + sw * 0.045), radiusX: r, radiusY: r }, &brush);
             }
             Style::Notch => {
-                let nw = sw * 0.47;
-                let nh = sw * 0.075;
-                let r = nh * 0.45;
-                // oben bündig, unten abgerundet
-                dc.FillRectangle(&rect(l.cx - nw / 2.0, top - 1.0, l.cx + nw / 2.0, top + r), &brush);
-                dc.FillRoundedRectangle(&rrect(l.cx - nw / 2.0, top, l.cx + nw / 2.0, top + nh, r), &brush);
+                // echte Größe je Modell (mm), wie bei der Dynamic Island
+                let mm = l.shape.display().map(|d| pw / d.w).unwrap_or(pw / 71.5);
+                let (w_mm, h_mm) = l.shape.model.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
+                draw_notch(dc, &brush, l.cx, top, w_mm * mm, h_mm * mm)?;
             }
             _ => {}
         }
@@ -1038,6 +1036,36 @@ thread_local! {
 }
 
 /// Linksbündige (oder zentrierte) Schrift fürs Menü, zwischengespeichert
+/// Notch: oben bündig mit kleinen nach außen gewölbten Übergängen, unten abgerundet
+unsafe fn draw_notch(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, cx: f32, top: f32, w: f32, h: f32) -> Result<()> {
+    let geo = dc.GetFactory()?.CreatePathGeometry()?;
+    let sink = geo.Open()?;
+    let (x0, x1) = (cx - w / 2.0, cx + w / 2.0);
+    let r = h * 0.55; // Rundung unten
+    let e = h * 0.22; // Übergang oben
+    let arc = |x: f32, y: f32, rad: f32, dir: D2D1_SWEEP_DIRECTION| D2D1_ARC_SEGMENT {
+        point: pt(x, y),
+        size: D2D_SIZE_F { width: rad, height: rad },
+        rotationAngle: 0.0,
+        sweepDirection: dir,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    sink.BeginFigure(pt(x0 - e, top - 1.0), D2D1_FIGURE_BEGIN_FILLED);
+    sink.AddLine(pt(x0 - e, top));
+    sink.AddArc(&arc(x0, top + e, e, D2D1_SWEEP_DIRECTION_CLOCKWISE));
+    sink.AddLine(pt(x0, top + h - r));
+    sink.AddArc(&arc(x0 + r, top + h, r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
+    sink.AddLine(pt(x1 - r, top + h));
+    sink.AddArc(&arc(x1, top + h - r, r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
+    sink.AddLine(pt(x1, top + e));
+    sink.AddArc(&arc(x1 + e, top, e, D2D1_SWEEP_DIRECTION_CLOCKWISE));
+    sink.AddLine(pt(x1 + e, top - 1.0));
+    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink.Close()?;
+    dc.FillGeometry(&geo, brush, None);
+    Ok(())
+}
+
 unsafe fn menu_font(dw: &IDWriteFactory, size: f32, bold: bool, center: bool) -> Result<IDWriteTextFormat> {
     let key = (size * 10.0) as i32 * 2 + center as i32;
     if let Some(f) = MENU_FONTS.with(|m| m.borrow().iter().find(|(k, b, _)| *k == key && *b == bold).map(|x| x.2.clone())) {

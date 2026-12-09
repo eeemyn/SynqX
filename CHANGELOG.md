@@ -13,6 +13,8 @@
 - **Pause repariert:** Das Bild bleibt jetzt wirklich stehen (vorher lief es weiter)
 - Glättung „Auto“ (statt „Leicht“): Der Puffer passt sich den WLAN-Schwankungen an, weniger Ruckeln
 - Setup entfernt alte Firewall-Regeln der App (auch Blockier-Regeln einer weggeklickten Windows-Nachfrage)
+- **Notch in echter Größe je Modell:** iPhone 13/14/16e haben jetzt die schmalere Notch (vorher sah sie aus wie beim
+  iPhone 11), XR/11 die etwas größere, mit runden Übergängen wie am echten Gerät
 - **Auflösung „Maximal“:** das iPhone kann in voller Bildschirmauflösung senden (z. B. 1206×2622 statt 994×2160)
 - H.265: Bildgröße wird dem Decoder mitgegeben (Microsofts H.265-Decoder verlangt sie); geht H.265 trotzdem nicht,
   wechselt die App automatisch auf H.264
