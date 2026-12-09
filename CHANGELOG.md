@@ -8,6 +8,7 @@
 - More robust: only one instance runs at a time (a second start brings the open window to the front),
   crashes and start errors are written to `app.log`, and start errors are shown in a message.
 - Updates are found under both the new and the old repository name.
+- Waiting screen and accent color now use the SynqX colors (indigo → violet).
 - README in English and German, new logo.
 
 **Deutsch**
@@ -17,6 +18,7 @@
 - Robuster: Es läuft nur noch eine Instanz (ein zweiter Start holt das offene Fenster nach vorne),
   Abstürze und Startfehler landen im `app.log`, Startfehler werden angezeigt.
 - Updates werden unter dem neuen und dem alten Repo-Namen gefunden.
+- Warte-Bildschirm und Akzentfarbe in den SynqX-Farben (Indigo → Violett).
 
 ## 1.3.3 (09.12.2026)
 - **Ton bei wackligem WLAN:** anpassender Ton-Puffer. Reißt der Ton ab, wird der Puffer größer (bis 300 ms)

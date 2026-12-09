@@ -804,7 +804,7 @@ pub unsafe fn draw(
         if let (Some(t), Some(r)) = (&st.update, l.update_rect()) {
             let hov = st.update_hover;
             let rr = (r.bottom - r.top) / 2.0;
-            brush.SetColor(&hex(0x3d8bff, if hov { 1.0 } else { 0.85 }));
+            brush.SetColor(&hex(0x8b4dff, if hov { 1.0 } else { 0.85 }));
             dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, rr), &brush);
             let f = menu_font(dw, ((r.bottom - r.top) * 0.4).max(9.0 * s), false, true)?;
             brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
@@ -1625,7 +1625,7 @@ unsafe fn draw_menu_inner(
 ) -> Result<()> {
     let (p, u) = (geo.panel, geo.u);
     let pad = MENU_PAD * u;
-    const BLUE: u32 = 0x0a84ff;
+    const BLUE: u32 = 0xa66bff; // Akzentfarbe aus dem SynqX-Symbol (Links, Zurück-Pfeil)
     const RED: u32 = 0xff453a;
     const GREEN: u32 = 0x30d158;
 
@@ -1887,9 +1887,10 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
 /// Farbverlauf des Warte-Bildschirms
 unsafe fn wait_gradient(dc: &ID2D1DeviceContext, content: &D2D1_ROUNDED_RECT) -> Result<ID2D1LinearGradientBrush> {
 let stops = [
-        D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x2b1f5c, 1.0) },
-        D2D1_GRADIENT_STOP { position: 0.55, color: hex(0x15306b, 1.0) },
-        D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x0b5d7a, 1.0) },
+        // Farben des SynqX-Symbols (Indigo → Violett), dunkel genug für weiße Schrift
+        D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x1a0866, 1.0) },
+        D2D1_GRADIENT_STOP { position: 0.5, color: hex(0x3510a8, 1.0) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x7a1bc4, 1.0) },
     ];
     let rt: &ID2D1RenderTarget = dc;
     let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
