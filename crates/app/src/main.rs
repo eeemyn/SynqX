@@ -517,7 +517,8 @@ pub struct App {
     /// Android kabellos koppeln: QR-Code, solange gekoppelt wird
     pair_qr: Option<(usize, Vec<bool>)>,
     /// Ergebnis des Koppelns (wird ein paar Sekunden gezeigt)
-    pair_note: Option<(String, Instant)>,
+    /// kurzer Hinweis (Titel, Text), wird 10 s auf dem Warte-Bildschirm gezeigt
+    pair_note: Option<(String, String, Instant)>,
     restart_at: Option<Instant>,
     player: audio::Player,
     decoder: Option<decoder::Decoder>,
@@ -535,6 +536,10 @@ pub struct App {
     public_net: netz::Shared,
     /// das iPhone sendet H.265
     stream_h265: bool,
+    /// Bildgröße laut Videostrom (für den H.265-Decoder)
+    stream_size: (u32, u32),
+    /// H.265 ließ sich auf diesem PC nicht abspielen: bis zum Neustart nur noch H.264 anbieten
+    hevc_broken: bool,
     /// Decoder ließ sich für diesen Videostrom nicht anlegen (nicht bei jedem Bild neu versuchen)
     decoder_failed: bool,
     /// Standby/Bildschirmschoner gerade gesperrt
@@ -638,6 +643,8 @@ impl App {
             update: std::sync::Arc::new(std::sync::Mutex::new(update::State::None)),
             public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
             stream_h265: false,
+            stream_size: (0, 0),
+            hevc_broken: false,
             decoder_failed: false,
             awake: false,
         })
@@ -1369,8 +1376,8 @@ impl App {
             } else {
                 (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
             }
-        } else if let Some((t, _)) = self.pair_note.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(10)) {
-            ("Android kabellos".to_string(), t.clone())
+        } else if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
+            (title.clone(), t.clone())
         } else if let Some(n) = &self.notice {
             ("Android-Handy".to_string(), n.clone())
         } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
@@ -1487,7 +1494,7 @@ impl App {
             pin: self.settings.pin,
             size: self.settings.size,
             fps: self.settings.fps,
-            h265: self.settings.h265 && decoder::hevc_available(),
+            h265: self.settings.h265 && !self.hevc_broken && decoder::hevc_available(),
             debug: self.settings.debug_log,
             dll_dirs,
         };
@@ -1673,7 +1680,7 @@ impl App {
             if self.decoder_failed {
                 return None;
             }
-            match decoder::Decoder::new(&self.gfx.d3d, self.stream_h265) {
+            match decoder::Decoder::new(&self.gfx.d3d, self.stream_h265, self.stream_size) {
                 Ok(d) => {
                     self.settings.log(&format!(
                         "Decoder bereit ({}, Grafikkarte: {})",
@@ -1685,11 +1692,21 @@ impl App {
                 Err(e) => {
                     self.decoder_failed = true;
                     self.settings.log(&format!("Video-Decoder: {e}"));
-                    self.problem = Some(if self.stream_h265 {
-                        "H.265 lässt sich auf diesem PC nicht abspielen.\nIm Menü bei „Videoformat“ H.264 wählen.".into()
+                    if self.stream_h265 {
+                        // automatisch auf H.264 zurück: Dienst ohne H.265 neu starten, iPhone verbindet neu
+                        self.settings.log("H.265 geht nicht, weiter mit H.264");
+                        self.hevc_broken = true;
+                        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+                        self.bridge = None;
+                        self.on_disconnected();
+                        self.pair_note = Some((
+                            "H.265 geht hier nicht".into(),
+                            "Es wird H.264 benutzt. Bitte am iPhone neu verbinden.".into(),
+                            Instant::now(),
+                        ));
                     } else {
-                        format!("Video-Decoder: {e}")
-                    });
+                        self.problem = Some(format!("Video-Decoder: {e}"));
+                    }
                     return None;
                 }
             }
@@ -1761,7 +1778,7 @@ impl App {
                         match a.pairing() {
                             android::Pairing::Done(t) | android::Pairing::Failed(t) => {
                                 self.settings.log(&format!("Android: {t}"));
-                                self.pair_note = Some((t, Instant::now()));
+                                self.pair_note = Some(("Android kabellos".into(), t, Instant::now()));
                                 self.pair_qr = None;
                                 a.cancel_pairing();
                             }
@@ -1802,15 +1819,16 @@ impl App {
                     }
                     self.set_shape(shape)?;
                 }
-                airplay::Event::Codec { h265, .. } => {
+                airplay::Event::Codec { h265, width, height } => {
                     self.stream_h265 = h265;
+                    self.stream_size = (width as u32, height as u32);
                     self.decoder_failed = false;
                     self.settings.log(if h265 { "Videoformat: H.265" } else { "Videoformat: H.264" });
                     let fits = self.decoder.as_ref().is_some_and(|d| d.is_hevc() == h265);
                     if !fits || self.decoder_used {
                         // neuer Videostrom: frischen Decoder sofort bereitstellen
                         // (der beim Verbinden vorbereitete bleibt, wenn er noch unbenutzt ist und passt)
-                        self.decoder = decoder::Decoder::new(&self.gfx.d3d, h265).ok();
+                        self.decoder = decoder::Decoder::new(&self.gfx.d3d, h265, self.stream_size).ok();
                         self.decoder_used = false;
                     }
                 }
@@ -1849,7 +1867,7 @@ impl App {
                 }
             }
         }
-        if self.pair_note.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
+        if self.pair_note.as_ref().is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(10)) {
             self.pair_note = None;
             self.dirty = true;
         }

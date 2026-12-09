@@ -87,11 +87,13 @@ pub fn startup() -> Result<()> {
 impl Decoder {
     /// `device` muss mit D3D11_CREATE_DEVICE_VIDEO_SUPPORT erzeugt sein.
     pub fn new_h264(device: &ID3D11Device) -> Result<Self> {
-        Self::new(device, false)
+        Self::new(device, false, (0, 0))
     }
 
-    /// Decoder für H.264 (`hevc` = false) oder H.265 (`hevc` = true)
-    pub fn new(device: &ID3D11Device, hevc: bool) -> Result<Self> {
+    /// Decoder für H.264 (`hevc` = false) oder H.265 (`hevc` = true).
+    /// `size`: Bildgröße, falls schon bekannt. Der H.265-Decoder von Microsoft braucht sie
+    /// beim Anlegen (sonst MF_E_ATTRIBUTENOTFOUND); spätere Größenwechsel erkennt er selbst.
+    pub fn new(device: &ID3D11Device, hevc: bool, size: (u32, u32)) -> Result<Self> {
         unsafe {
             if let Ok(mt) = device.cast::<ID3D11Multithread>() {
                 let _ = mt.SetMultithreadProtected(true);
@@ -125,6 +127,12 @@ impl Decoder {
             let input = MFCreateMediaType()?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             input.SetGUID(&MF_MT_SUBTYPE, if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 })?;
+            if hevc {
+                let (w, h) = if size.0 > 0 && size.1 > 0 { size } else { (1920, 1080) };
+                input.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+                input.SetUINT64(&MF_MT_FRAME_RATE, (60u64 << 32) | 1)?;
+                input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            }
             mft.SetInputType(0, &input, 0)?;
 
             let mut dec = Self {
