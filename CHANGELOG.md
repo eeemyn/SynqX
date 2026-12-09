@@ -1,6 +1,6 @@
 # Änderungen
 
-## Nächste Version
+## 1.3.2 (09.12.2026)
 - Android kabellos koppeln: × reagiert beim ersten Klick (vorher galt das Display als Fläche zum Fenster-Ziehen)
   und leuchtet beim Drüberfahren auf; Abbrechen wird im Log vermerkt
 
