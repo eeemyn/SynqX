@@ -18,12 +18,21 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte iPhones werden gemerkt, Empfang nur in privaten Netzwerken.
 - Vollbild, Pause, Tray-Symbol, Fenstergröße frei ziehbar, alles merkt sich die App.
 - Kein Standby während des Spiegelns; Hinweis, wenn das Netzwerk auf „Öffentlich“ steht.
+- **Android per USB** (neu, Test): Android-Handy einstecken, es erscheint automatisch – mit Bild
+  und ab Android 11 auch Ton. Nur Spiegeln, keine Steuerung vom PC aus.
 
 ## Installieren
 1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases) die Datei
    `iPhoneSpiegel-Setup-x.y.z.exe` herunterladen und starten.
 2. iPhone und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
 3. iPhone: Kontrollzentrum → **Bildschirmsynchronisierung** → **iPhoneSpiegel** → PIN aus dem App-Fenster eingeben.
+
+### Android-Handy
+1. Am Handy einmalig die **Entwickleroptionen** freischalten: Einstellungen → Über das Telefon →
+   7× auf **Build-Nummer** tippen.
+2. Einstellungen → System → Entwickleroptionen → **USB-Debugging** einschalten.
+3. Handy per USB-Kabel anstecken und am Handy **„USB-Debugging zulassen“** bestätigen
+   (Haken bei „Immer von diesem Computer zulassen“). Das Bild erscheint dann von selbst.
 
 ## Bedienung
 | Aktion | Wirkung |
@@ -53,7 +62,7 @@ und die [UxPlay-Quellen](https://github.com/FDH2/UxPlay) unter `C:\msys64\home\<
 ```bat
 REM 1. AirPlay-Dienst (C, UxPlay-Protokollkern) mit MSYS2 UCRT64 bauen
 bridge\bauen.bat
-REM 2. App bauen und starten
+REM 2. App bauen und starten (lädt beim ersten Mal adb + scrcpy-Server nach android\)
 starten.bat
 REM 3. Optional: Installer bauen (Inno Setup wird bei Bedarf per winget installiert)
 paket\paket-bauen.bat
@@ -74,6 +83,9 @@ iPhoneSpiegel steht auf den Schultern dieser Projekte:
 - [**UxPlay**](https://github.com/FDH2/UxPlay) von F. Duncanh und Mitwirkenden – der AirPlay-Protokollkern
   (GPL-3.0), ohne den es diese App nicht gäbe. UxPlay baut auf
   [RPiPlay](https://github.com/FD-/RPiPlay) und [shairplay](https://github.com/juhovh/shairplay) auf.
+- [**scrcpy**](https://github.com/Genymobile/scrcpy) von Genymobile/Romain Vimont (Apache-2.0) –
+  der Server auf dem Android-Handy, der Bild und Ton schickt
+- [**Android SDK Platform-Tools**](https://developer.android.com/tools/releases/platform-tools) – `adb`
 - [**FFmpeg**](https://ffmpeg.org) – Ton-Dekodierung (AAC-ELD, AAC, ALAC)
 - [**OpenSSL**](https://www.openssl.org) und [llhttp](https://github.com/nodejs/llhttp) – über UxPlay
 - [**windows-rs**](https://github.com/microsoft/windows-rs) – Rust-Zugriff auf die Windows-APIs
@@ -87,4 +99,5 @@ Entwickelt von [Emin](https://github.com/eeemyn) zusammen mit [Claude](https://c
 Lizenz: [GPL-3.0-or-later](LICENSE), weil der AirPlay-Teil auf UxPlay (GPL-3.0) basiert.
 Der Installer enthält den vollständigen Quellcode als ZIP.
 
-AirPlay und iPhone sind Marken von Apple Inc. Dieses Projekt steht in keiner Verbindung zu Apple.
+AirPlay und iPhone sind Marken von Apple Inc., Android ist eine Marke von Google LLC.
+Dieses Projekt steht in keiner Verbindung zu Apple oder Google.

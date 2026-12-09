@@ -36,6 +36,11 @@ if errorlevel 1 goto fehler
 "%BASH%" -lc "cp $HOME/UxPlay/LICENSE paket/dist/LICENSE.txt"
 if errorlevel 1 goto fehler
 copy /y paket\LIESMICH.txt paket\dist\ >nul
+REM Android: adb + scrcpy-Server (werden bei Bedarf heruntergeladen)
+call paket\android-holen.bat
+if errorlevel 1 goto fehler
+mkdir paket\dist\android
+copy /y android\* paket\dist\android\ >nul || goto fehler
 
 echo.
 echo [4/5] Quellcode beilegen (GPL) ...

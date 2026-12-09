@@ -24,10 +24,15 @@ pub enum Style {
     DynamicIsland,
     Notch,
     HomeButton,
+    /// Android-Handy: schmaler Rand, Kamera-Loch, Tasten rechts
+    Android,
 }
 
 impl Style {
     pub fn from_model(model: &str) -> Self {
+        if model.starts_with("Android") {
+            return Style::Android;
+        }
         let Some(rest) = model.strip_prefix("iPhone") else { return Style::Generic };
         let mut it = rest.split(',');
         let major: u32 = it.next().and_then(|m| m.parse().ok()).unwrap_or(0);
@@ -47,6 +52,7 @@ impl Style {
     fn fallback_geo(self) -> Geo {
         match self {
             Style::HomeButton => Geo { side: 0.06, chin: 0.17, body_r: 0.16, screen_r: 0.0, rim: 0.008 },
+            Style::Android => Geo { side: 0.028, chin: 0.0, body_r: 0.12, screen_r: (0.12 - 0.028) / 0.944, rim: 0.012 },
             _ => Geo { side: 0.032, chin: 0.0, body_r: 0.165, screen_r: (0.165 - 0.032) / 0.936, rim: 0.0144 },
         }
     }
@@ -481,7 +487,13 @@ pub unsafe fn draw(
         }
 
         // Seitentasten (in Gehäusefarbe, etwas dunkler)
-        if style != Style::Generic {
+        if style == Style::Android {
+            // Lautstärkewippe und Ein/Aus-Taste rechts
+            brush.SetColor(&shade(rim_c, 0.82));
+            let kw = 3.2 * s;
+            dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.20, x1 + kw, y0 + ph * 0.26, kw / 2.0), &brush);
+            dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.30, x1 + kw, y0 + ph * 0.42, kw / 2.0), &brush);
+        } else if style != Style::Generic {
             brush.SetColor(&shade(rim_c, 0.82));
             let kw = 3.2 * s;
             for (yy, hh) in [(0.17, 0.045), (0.25, 0.075), (0.34, 0.075)] {
@@ -633,6 +645,11 @@ pub unsafe fn draw(
                     brush.SetColor(&color(1.0, 1.0, 1.0, 0.07));
                     dc.FillRectangle(&rect(l.cx - sw / 2.0, l.cy - 0.5 * s, l.cx + sw / 2.0, l.cy + 0.5 * s), &brush);
                 }
+            }
+            Style::Android if st.video.is_none() => {
+                // Kamera-Loch oben in der Mitte
+                let r = sw * 0.022;
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, top + sw * 0.045), radiusX: r, radiusY: r }, &brush);
             }
             Style::Notch => {
                 let nw = sw * 0.47;

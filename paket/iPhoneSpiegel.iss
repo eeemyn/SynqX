@@ -63,6 +63,7 @@ Filename: "{app}\iPhoneSpiegel.exe"; Flags: nowait runasoriginaluser; Check: Wiz
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im airplay-bridge.exe"; Flags: runhidden; RunOnceId: "KillBridge"
+Filename: "{app}\android\adb.exe"; Parameters: "kill-server"; Flags: runhidden skipifdoesntexist; RunOnceId: "KillAdb"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""iPhoneSpiegel AirPlay"""; Flags: runhidden; RunOnceId: "DelFirewall"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden; RunOnceId: "DelFirewallProg"
 
@@ -77,6 +78,9 @@ var
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im iPhoneSpiegel.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im airplay-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // ADB-Dienst der App beenden, sonst kann adb.exe nicht ersetzt werden
+  if FileExists(ExpandConstant('{app}\android\adb.exe')) then
+    Exec(ExpandConstant('{app}\android\adb.exe'), 'kill-server', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(300);
   Result := '';
 end;

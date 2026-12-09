@@ -149,6 +149,9 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// Monotone Uhr in Nanosekunden (QueryPerformanceCounter, wie in airplay-bridge)
+/// Ereignisse vom Android-Handy tragen diese Kennung statt der AirPlay-Generation
+const ANDROID_GEN: u32 = u32::MAX;
+
 fn qpc_ns() -> u64 {
     let (mut c, mut f) = (0i64, 0i64);
     unsafe {
@@ -285,6 +288,7 @@ fn main() -> Result<()> {
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
         app.start_bridge();
+        app.start_android();
         let wake = app.wake.0 as isize;
         netz::watch(app.public_net.clone(), move || {
             let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
@@ -502,6 +506,14 @@ pub struct App {
     /// Laufzeit-Messungen (Ankunft, Ankunft − Aufnahme) der letzten 2 s
     offs: VecDeque<(u64, i64)>,
     bridge: Option<airplay::Bridge>,
+    /// wartet auf Android-Handys per USB (nur wenn adb + scrcpy-Server mitgeliefert sind)
+    android: Option<android::Watcher>,
+    /// gerade wird ein Android-Handy gespiegelt
+    android_on: bool,
+    /// Android-Handy wartet, weil gerade ein iPhone spiegelt
+    android_blocked: bool,
+    /// Hinweis für den Warte-Bildschirm (z. B. USB-Debugging bestätigen)
+    notice: Option<String>,
     restart_at: Option<Instant>,
     player: audio::Player,
     decoder: Option<decoder::Decoder>,
@@ -603,6 +615,10 @@ impl App {
             vq: VecDeque::new(),
             offs: VecDeque::new(),
             bridge: None,
+            android: None,
+            android_on: false,
+            android_blocked: false,
+            notice: None,
             restart_at: None,
             player,
             decoder: None,
@@ -1278,10 +1294,19 @@ impl App {
                 };
             }
             Button::Disconnect => {
-                // Verbindung trennen: Dienst neu starten
-                self.bridge = None;
-                self.on_disconnected();
-                self.start_bridge();
+                if self.android_on {
+                    // Android trennen: erst nach erneutem Einstecken wieder verbinden
+                    if let Some(a) = &self.android {
+                        a.disconnect();
+                    }
+                    self.android_on = false;
+                    self.on_disconnected();
+                } else {
+                    // Verbindung trennen: Dienst neu starten
+                    self.bridge = None;
+                    self.on_disconnected();
+                    self.start_bridge();
+                }
             }
             Button::Collapse => self.collapsed = !self.collapsed,
             Button::Rotate => {
@@ -1315,6 +1340,8 @@ impl App {
             } else {
                 (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
             }
+        } else if let Some(n) = &self.notice {
+            ("Android-Handy".to_string(), n.clone())
         } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
             (
                 "Netzwerk steht auf „Öffentlich“".to_string(),
@@ -1364,6 +1391,45 @@ impl App {
     // -----------------------------------------------------------------------
     // Verbindung zum iPhone
     // -----------------------------------------------------------------------
+
+    /// Android-Unterstützung starten, falls adb.exe und scrcpy-Server neben der App liegen
+    fn start_android(&mut self) {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_default();
+        let Some(tools) = android::find_tools(&exe_dir) else {
+            self.settings.log("Android: adb/scrcpy-Server nicht mitgeliefert, Android aus");
+            return;
+        };
+        let opts = android::Options {
+            tools,
+            max_fps: self.settings.fps,
+            max_size: if self.settings.size == settings::AUTO_SIZE { 0 } else { self.settings.size.0.max(self.settings.size.1) },
+        };
+        let tx = std::sync::Mutex::new(self.event_tx.clone());
+        let wake = self.wake.0 as isize;
+        let player = self.player.clone();
+        let audio_at = self.audio_at.clone();
+        let log_dir = self.settings.dir.clone();
+        self.android = Some(android::Watcher::start(
+            opts,
+            qpc_ns,
+            move |ev| {
+                if let Ok(tx) = tx.lock() {
+                    let _ = tx.send((ANDROID_GEN, ev));
+                }
+                unsafe {
+                    let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+                }
+            },
+            move |pcm| {
+                audio_at.store(qpc_ns(), std::sync::atomic::Ordering::Relaxed);
+                player.push(pcm)
+            },
+            move |msg| log_line(&log_dir, msg),
+        ));
+    }
 
     fn start_bridge(&mut self) {
         let exe_dir = std::env::current_exe()
@@ -1615,11 +1681,45 @@ impl App {
     unsafe fn process_events(&mut self) -> Result<bool> {
         let mut latest: Option<decoder::Frame> = None;
         while let Ok((gen, ev)) = self.events.try_recv() {
-            if gen != self.generation {
+            let from_android = gen == ANDROID_GEN;
+            if gen != self.generation && !from_android {
                 continue;
             }
             self.dirty = true;
+            // Immer nur ein Handy: Android und iPhone sollen sich nicht gegenseitig ins Bild funken
+            if from_android {
+                match &ev {
+                    airplay::Event::Notice(_) => {}
+                    airplay::Event::Client { name, .. } if self.connected && !self.android_on => {
+                        self.settings.log(&format!("Android-Handy {name} wartet: iPhone spiegelt gerade"));
+                        self.android_blocked = true;
+                        continue;
+                    }
+                    airplay::Event::Client { .. } => self.android_on = true,
+                    airplay::Event::Disconnected if self.android_blocked => {
+                        self.android_blocked = false;
+                        continue;
+                    }
+                    airplay::Event::Disconnected => self.android_on = false,
+                    _ if self.android_blocked => continue,
+                    _ => {}
+                }
+            } else if self.android_on
+                && matches!(
+                    ev,
+                    airplay::Event::Client { .. }
+                        | airplay::Event::Codec { .. }
+                        | airplay::Event::Video { .. }
+                        | airplay::Event::Connected
+                        | airplay::Event::Disconnected
+                        | airplay::Event::Reset
+                        | airplay::Event::Volume(_)
+                )
+            {
+                continue; // iPhone während Android-Spiegelung ignorieren
+            }
             match ev {
+                airplay::Event::Notice(n) => self.notice = n.filter(|t| !t.is_empty()),
                 airplay::Event::Ready(_) => self.problem = None,
                 airplay::Event::Connected => self.connected = true,
                 airplay::Event::Disconnected => self.on_disconnected(),

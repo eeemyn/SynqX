@@ -39,6 +39,8 @@ pub enum Event {
     Reset,
     /// Hilfsprogramm beendet (Text = Grund)
     Exited(String),
+    /// Hinweis für den Warte-Bildschirm (Android: z. B. „USB-Debugging bestätigen“), None = keiner
+    Notice(Option<String>),
 }
 
 pub struct Bridge {

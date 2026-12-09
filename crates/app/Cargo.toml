@@ -14,6 +14,7 @@ embed-resource = "3"
 [dependencies]
 windows-numerics = "0.2"
 airplay = { path = "../airplay" }
+android = { path = "../android" }
 audio = { path = "../audio" }
 decoder = { path = "../decoder" }
 
