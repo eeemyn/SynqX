@@ -11,6 +11,7 @@
 //!   fotos_drehen=an           Fotos/Videos im Querformat quer anzeigen (an/aus)
 //!   protokoll=normal          „ausführlich“ schreibt alles vom AirPlay-Dienst mit (Fehlersuche)
 //!   fenster=x,y,breite        zuletzt benutzte Fensterposition (wird automatisch gespeichert)
+//!   updates=an               beim Start nach neuen Versionen suchen (GitHub), an/aus
 //!   modell=iPhone18,1         zuletzt verbundenes iPhone (Rahmen passt schon beim Start)
 //!   farbe_iphone18,1=Silber   gewählte Gehäusefarbe je Modell (im Menü wählbar)
 
@@ -41,6 +42,8 @@ pub struct Settings {
     pub last_model: Option<String>,
     /// Gehäusefarbe je Modellkennung (Kennung klein geschrieben, Farbname)
     pub colors: Vec<(String, String)>,
+    /// beim Start auf GitHub nach einer neuen Version suchen
+    pub updates: bool,
 }
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
@@ -82,7 +85,7 @@ impl Settings {
             text.push_str("drehrichtung=rechts\n");
             let _ = fs::write(&file, &text);
         }
-        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new() };
+        let mut s = Settings { dir, name: "iPhoneSpiegel".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true };
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -114,6 +117,7 @@ impl Settings {
                 }
                 "lautstaerke" => s.volume = v.parse::<f32>().map(|x| x / 100.0).unwrap_or(0.8).clamp(0.0, 1.0),
                 "protokoll" => s.debug_log = v.to_lowercase().starts_with("ausf"),
+                "updates" => s.updates = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
                 "modell" if v.starts_with("iPhone") => s.last_model = Some(v.to_string()),
                 k if k.starts_with("farbe_") && !v.is_empty() => s.colors.push((k["farbe_".len()..].to_string(), v.to_string())),
                 "fotos_drehen" => s.media_rotate = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
@@ -146,6 +150,9 @@ impl Settings {
             self.window.map(|(x, y, w)| format!("fenster={x},{y},{w:.0}\n")).unwrap_or_default()
         );
         let mut text = if self.debug_log { text + "protokoll=ausführlich\n" } else { text };
+        if !self.updates {
+            text += "updates=aus\n";
+        }
         if let Some(m) = &self.last_model {
             text += &format!("modell={m}\n");
         }
@@ -156,7 +163,7 @@ impl Settings {
     }
 
     /// Ausgewählte Optionen für das Menü (Reihenfolge wie `ui::MENU_ROWS`)
-    pub fn menu_choices(&self) -> [u8; 6] {
+    pub fn menu_choices(&self) -> [u8; 7] {
         let res = match self.size {
             AUTO_SIZE => 0,
             (1920, 1080) => 1,
@@ -171,6 +178,7 @@ impl Settings {
             if self.turn < 0.0 { 0 } else { 1 },
             self.media_rotate as u8,
             if self.pin { 0 } else { 1 },
+            if self.updates { 0 } else { 1 },
         ]
     }
 

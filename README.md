@@ -37,6 +37,13 @@ AirPlay-Protokoll kommt von [UxPlay](https://github.com/FDH2/UxPlay).
 
 Einstellungen und Protokolle liegen in `%APPDATA%\iPhoneSpiegel`.
 
+## Updates
+Die App schaut beim Start hier auf GitHub nach einer neueren Version. Gibt es eine, erscheint auf dem
+Warte-Bildschirm der Knopf **„Update auf x.y.z installieren“**: ein Klick lädt das Setup, ersetzt die alte
+Version und startet die App neu. Einstellungen und gekoppelte iPhones bleiben erhalten.
+Abschalten: Einstellungen → „Nach Updates suchen“ → Aus. Ein neues Setup lässt sich auch einfach über die
+alte Version installieren.
+
 ## Selbst bauen
 Voraussetzungen: Windows 10/11 (x64), [Rust](https://rustup.rs), [MSYS2](https://www.msys2.org) in `C:\msys64`
 und die [UxPlay-Quellen](https://github.com/FDH2/UxPlay) unter `C:\msys64\home\<Benutzer>\UxPlay`.

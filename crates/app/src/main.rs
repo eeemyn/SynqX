@@ -16,6 +16,7 @@
 mod modelle;
 mod settings;
 mod ui;
+mod update;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -282,6 +283,9 @@ fn main() -> Result<()> {
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
         app.start_bridge();
+        if app.settings.updates {
+            app.check_for_update();
+        }
         app.run()
     }
 }
@@ -501,6 +505,8 @@ pub struct App {
     connected: bool,
     problem: Option<String>,
     dirty: bool,
+    /// Update-Status (wird vom Hintergrund-Thread gesetzt)
+    update: update::Shared,
 }
 
 struct Video {
@@ -590,6 +596,7 @@ impl App {
             connected: false,
             problem: None,
             dirty: true,
+            update: std::sync::Arc::new(std::sync::Mutex::new(update::State::None)),
         })
     }
 
@@ -597,6 +604,7 @@ impl App {
         let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
         let mut l = Layout::new(w, h, self.scale, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
+        l.update = self.video.is_none() && self.update_text().is_some();
         l
     }
 
@@ -699,6 +707,11 @@ impl App {
             self.dirty = true;
         }
         let new_frame = self.process_events()?;
+        // Update-Setup läuft: App beenden, damit es die Dateien ersetzen kann
+        if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Installing) {
+            self.running = false;
+            return Ok(());
+        }
         // Nach dem Trennen wieder hochkant
         if !self.connected && self.video.is_none() && self.landscape && self.rot_anim.is_none() {
             self.toggle_rotation()?;
@@ -918,7 +931,9 @@ impl App {
             Input::Click(x, y) => {
                 self.tip = None;
                 let l = self.layout();
-                if let Some(b) = l.button_at(x, y) {
+                if l.update_rect().is_some_and(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                    self.start_update();
+                } else if let Some(b) = l.button_at(x, y) {
                     self.press(b)?;
                 } else if self.menu.is_some() {
                     match l.menu_at(x, y) {
@@ -1015,6 +1030,84 @@ impl App {
         Ok(())
     }
 
+    /// Text des Update-Knopfs, falls einer gezeigt wird
+    fn update_text(&self) -> Option<String> {
+        match &*self.update.lock().ok()? {
+            update::State::Available(v, _) => Some(format!("Update auf {v} installieren")),
+            update::State::Downloading(v) => Some(format!("Update {v} wird geladen …")),
+            update::State::Installing => Some("Update wird installiert …".into()),
+            update::State::Failed(_) => Some("Update fehlgeschlagen – nochmal versuchen".into()),
+            update::State::None => None,
+        }
+    }
+
+    /// Im Hintergrund auf GitHub nach einer neuen Version suchen
+    fn check_for_update(&self) {
+        let shared = self.update.clone();
+        let wake = self.wake.0 as isize;
+        let log_dir = self.settings.dir.clone();
+        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(3)); // Start nicht ausbremsen
+            let msg = match update::check() {
+                Ok(Some((v, url))) => {
+                    if let Ok(mut s) = shared.lock() {
+                        *s = update::State::Available(v.clone(), url);
+                    }
+                    format!("Update verfügbar: {v} (installiert: {})", update::VERSION)
+                }
+                Ok(None) => format!("Version {} ist aktuell", update::VERSION),
+                Err(e) => format!("Update-Prüfung: {e}"),
+            };
+            log_line(&log_dir, &msg);
+            unsafe {
+                let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+            }
+        });
+    }
+
+    /// Update herunterladen und installieren (App beendet sich, Setup startet sie neu)
+    fn start_update(&mut self) {
+        let url = match &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
+            update::State::Available(_, u) => Some(u.clone()),
+            _ => None,
+        };
+        let Some(url) = url else {
+            // nach einem Fehler: erneut suchen
+            if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Failed(_)) {
+                if let Ok(mut s) = self.update.lock() {
+                    *s = update::State::None;
+                }
+                self.check_for_update();
+            }
+            return;
+        };
+        let version = match &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
+            update::State::Available(v, _) => v.clone(),
+            _ => String::new(),
+        };
+        if let Ok(mut s) = self.update.lock() {
+            *s = update::State::Downloading(version.clone());
+        }
+        self.settings.log(&format!("Update {version} wird geladen"));
+        let shared = self.update.clone();
+        let wake = self.wake.0 as isize;
+        let log_dir = self.settings.dir.clone();
+        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
+            let r = update::download_and_run(&url);
+            let (state, msg) = match r {
+                Ok(()) => (update::State::Installing, "Update-Setup gestartet".to_string()),
+                Err(e) => (update::State::Failed(e.clone()), format!("Update fehlgeschlagen: {e}")),
+            };
+            log_line(&log_dir, &msg);
+            if let Ok(mut s) = shared.lock() {
+                *s = state;
+            }
+            unsafe {
+                let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+            }
+        });
+    }
+
     /// Klick im Einstellungsmenü
     unsafe fn menu_press(&mut self, h: ui::MenuHit) -> Result<()> {
         use ui::MenuHit::*;
@@ -1056,6 +1149,13 @@ impl App {
                         }
                     }
                     (5, o) => self.settings.pin = o == 0,
+                    (6, o) => {
+                        restart = false;
+                        self.settings.updates = o == 0;
+                        if self.settings.updates {
+                            self.check_for_update();
+                        }
+                    }
                     _ => restart = false,
                 }
                 self.apply_settings(restart);
@@ -1206,6 +1306,11 @@ impl App {
             menu: self.menu.as_ref(),
             message,
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
+            update: if self.video.is_none() { self.update_text() } else { None },
+            update_hover: layout.update_rect().is_some_and(|r| {
+                let (x, y) = self.mouse;
+                x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+            }),
         };
         let dc = &self.gfx.dc;
         dc.BeginDraw();
@@ -1989,4 +2094,13 @@ unsafe fn scan_content(base: *const u8, pitch: u32, w: u32, h: u32) -> Option<[f
         return None; // (fast) schwarz: bisherigen Ausschnitt beibehalten
     }
     Some([x0 as f32, y0 as f32, (x1 + 3).min(w) as f32 - x0 as f32, (y1 + 3).min(h) as f32 - y0 as f32])
+}
+
+/// Zeile ins app.log schreiben (für Hintergrund-Threads)
+fn log_line(dir: &std::path::Path, msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app.log")) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(f, "[{t}] {msg}");
+    }
 }

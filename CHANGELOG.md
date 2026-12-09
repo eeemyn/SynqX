@@ -1,6 +1,9 @@
 # Änderungen
 
 ## 1.1.0 (09.12.2026)
+- **Update-Funktion:** Die App sucht beim Start nach einer neuen Version und installiert sie per Klick
+  (lädt das Setup, ersetzt die alte Version, startet neu). Abschaltbar im Menü
+- Neues Setup ersetzt die alte Version sauber im selben Ordner, Einstellungen bleiben erhalten
 - Exakter Rahmen für jedes iPhone ab iPhone 8 bis iPhone 18 Pro Max, inklusive iPhone Duo (faltbar, zu-/aufgeklappt)
 - Gehäusefarbe im Einstellungsmenü wählbar, je Modell gemerkt; letztes iPhone wird schon beim Start gezeichnet
 - Größe an allen Kanten und Ecken ziehbar, dazu Strg + Mausrad

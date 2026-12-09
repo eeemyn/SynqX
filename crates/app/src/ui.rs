@@ -136,6 +136,8 @@ pub struct Layout {
     pub bar: D2D_RECT_F,
     /// Einstellungsmenü offen
     pub menu: bool,
+    /// Update-Hinweis anzeigen (nur auf dem Warte-Bildschirm, ohne Videobild)
+    pub update: bool,
 }
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
@@ -211,7 +213,26 @@ impl Layout {
             shape,
             bar,
             menu: false,
+            update: false,
         }
+    }
+
+    /// Knopf „Update installieren“ unten auf dem Warte-Bildschirm
+    pub fn update_rect(&self) -> Option<D2D_RECT_F> {
+        if !self.update || self.menu {
+            return None;
+        }
+        let (vw, vh) = if self.fullscreen {
+            (self.w, self.h)
+        } else if self.landscape {
+            (self.phone_h * 0.9, self.phone_w * 0.9)
+        } else {
+            (self.phone_w * 0.9, self.phone_h * 0.9)
+        };
+        let w = (vw * 0.8).min(270.0 * self.scale);
+        let h = (34.0 * self.scale).min(vh * 0.08).max(20.0 * self.scale);
+        let y = self.cy + vh / 2.0 * 0.62;
+        Some(rect(self.cx - w / 2.0, y - h / 2.0, self.cx + w / 2.0, y + h / 2.0))
     }
 
     /// Achsenparalleles Rechteck des Handys in der aktuellen Lage.
@@ -251,6 +272,9 @@ impl Layout {
         let pad = 4.0 * self.scale;
         let b = self.bar;
         if inside(&rect(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad), x, y) {
+            return Hit::Client;
+        }
+        if self.update_rect().is_some_and(|r| inside(&r, x, y)) {
             return Hit::Client;
         }
         if self.menu && inside(&self.menu_panel().0, x, y) {
@@ -328,6 +352,9 @@ pub struct DrawState<'a> {
     pub pin: Option<String>,
     /// Einstellungsmenü
     pub menu: Option<&'a MenuState>,
+    /// Text des Update-Knopfs (nur ohne Videobild)
+    pub update: Option<String>,
+    pub update_hover: bool,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -567,6 +594,16 @@ pub unsafe fn draw(
             let br = rect(l.cx - w2, l.cy, l.cx + w2, l.cy + ch * 0.22);
             dc.DrawText(&t2, &body, &br, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
+        // Update-Hinweis als Knopf
+        if let (Some(t), Some(r)) = (&st.update, l.update_rect()) {
+            let hov = st.update_hover;
+            let rr = (r.bottom - r.top) / 2.0;
+            brush.SetColor(&hex(0x3d8bff, if hov { 1.0 } else { 0.85 }));
+            dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, rr), &brush);
+            let f = menu_font(dw, ((r.bottom - r.top) * 0.4).max(9.0 * s), false, true)?;
+            brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
+            text(dc, &f, t, r, &brush);
+        }
     }
 
     if st.paused {
@@ -795,20 +832,21 @@ pub enum MenuHit {
 }
 
 /// Zeilen mit Auswahlknöpfen
-pub const MENU_ROWS: [(&str, &[&str]); 6] = [
+pub const MENU_ROWS: [(&str, &[&str]); 7] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
     ("Bildrate (max.)", &["60", "120"]),
     ("Glättung gegen WLAN-Ruckler", &["Aus", "Leicht", "Stark"]),
     ("Drehrichtung", &["Links", "Rechts"]),
     ("Fotos & Videos", &["Hochkant lassen", "Passend drehen"]),
     ("PIN beim ersten Verbinden", &["An", "Aus"]),
+    ("Nach Updates suchen", &["Automatisch", "Aus"]),
 ];
 
 pub struct MenuState {
     pub name: String,
     pub editing: bool,
     /// gewählte Option je Zeile (255 = keine)
-    pub chosen: [u8; 6],
+    pub chosen: [u8; 7],
     pub note: String,
     pub hovered: Option<MenuHit>,
 }
@@ -838,8 +876,8 @@ impl Block {
 const MENU_PAD: f32 = 16.0;
 const MENU_HEAD: f32 = 40.0;
 const COL_W: f32 = 270.0;
-const ONE_COL: [Block; 10] = [
-    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Forget, Block::File,
+const ONE_COL: [Block; 11] = [
+    Block::Name, Block::Colors, Block::Row(0), Block::Row(1), Block::Row(2), Block::Row(3), Block::Row(4), Block::Row(5), Block::Row(6), Block::Forget, Block::File,
 ];
 
 struct MenuGeo {
