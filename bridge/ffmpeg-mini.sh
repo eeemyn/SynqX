@@ -10,10 +10,10 @@ if [ -f "$ziel/lib/libavcodec.a" ] && [ "$(cat "$ziel/version.txt" 2>/dev/null)"
   exit 0
 fi
 echo "Baue schlanke FFmpeg-Version ($VER, nur Ton-Decoder) - einmalig, dauert 1-3 Minuten ..."
-pacman -S --needed --noconfirm git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf >/dev/null
+pacman -S --needed --noconfirm git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf >/dev/null 2>&1
 src="$HOME/ffmpeg-src"
 rm -rf "$src"
-git clone -q --depth 1 --branch "$VER" https://github.com/FFmpeg/FFmpeg.git "$src"
+git -c advice.detachedHead=false clone -q --depth 1 --branch "$VER" https://github.com/FFmpeg/FFmpeg.git "$src" 2>&1 | grep -v "kein Commit\|is not a commit" || true
 cd "$src"
 # Windows-Pfad als Prefix, damit gcc/pkgconf (native Windows-Programme) die Pfade in der .pc-Datei verstehen
 ./configure --prefix="$(cygpath -m "$ziel")" \
