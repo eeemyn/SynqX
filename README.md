@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/eeemyn/iPhoneSpiegel/releases/latest"><img src="https://img.shields.io/github/v/release/eeemyn/iPhoneSpiegel?label=download&color=7c3aed" alt="Latest release"></a>
+  <a href="https://github.com/eeemyn/SynqX/releases/latest"><img src="https://img.shields.io/github/v/release/eeemyn/SynqX?label=download&color=7c3aed" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4" alt="Windows 10 | 11">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0"></a>
   <img src="https://img.shields.io/badge/made%20with-Rust-dea584" alt="Rust">
@@ -53,7 +53,7 @@ floating window that looks exactly like your phone. View only – no remote cont
 - **Automatic updates** with one click. English and German.
 
 ### Installation
-1. Download `SynqX-Setup-x.y.z.exe` from the [**latest release**](https://github.com/eeemyn/iPhoneSpiegel/releases/latest) and run it.
+1. Download `SynqX-Setup-x.y.z.exe` from the [**latest release**](https://github.com/eeemyn/SynqX/releases/latest) and run it.
 2. Put your phone and PC on the same home network. In Windows the network must be set to **Private**.
 3. **iPhone:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
 
@@ -165,7 +165,7 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 - **Automatische Updates** per Klick. Deutsch und Englisch.
 
 ### Installieren
-1. Unter [**Releases**](https://github.com/eeemyn/iPhoneSpiegel/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
+1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
 2. Handy und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
 3. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
 
