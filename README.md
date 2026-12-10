@@ -57,6 +57,14 @@ floating window that looks exactly like your phone. View only – no remote cont
 2. Put your phone and PC on the same home network. In Windows the network must be set to **Private**.
 3. **iPhone:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
 
+> [!NOTE]
+> **“Windows protected your PC” / “Unknown publisher”?** That is expected. SynqX is a free hobby project and the
+> setup is not signed with a paid code-signing certificate, so Microsoft Defender SmartScreen does not know it yet.
+> Click **More info** → **Run anyway**. Only download the setup from this repository's
+> [Releases](https://github.com/eeemyn/SynqX/releases/latest) page – the complete source code is public here.
+>
+> <img src="docs/bilder/smartscreen-en.png" width="600" alt="SmartScreen: click More info, then Run anyway">
+
 <details>
 <summary><b>iPhone via USB cable</b></summary>
 
@@ -168,6 +176,15 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
 2. Handy und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
 3. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
+
+> [!NOTE]
+> **„Der Computer wurde durch Windows geschützt“ / „Unbekannter Herausgeber“?** Das ist normal. SynqX ist ein
+> kostenloses Hobbyprojekt, das Setup ist nicht mit einem kostenpflichtigen Code-Signing-Zertifikat signiert,
+> deshalb kennt Microsoft Defender SmartScreen es noch nicht. Auf **Weitere Informationen** → **Trotzdem ausführen**
+> klicken. Das Setup nur über die [Releases](https://github.com/eeemyn/SynqX/releases/latest) dieses Repos
+> herunterladen – der komplette Quellcode ist hier öffentlich.
+>
+> <img src="docs/bilder/smartscreen-de.png" width="600" alt="SmartScreen: Weitere Informationen, dann Trotzdem ausführen">
 
 <details>
 <summary><b>iPhone per USB-Kabel</b></summary>
