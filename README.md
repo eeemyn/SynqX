@@ -20,6 +20,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/bilder/demo.gif" width="300" alt="SynqX demo: waiting screen, settings, mini mode">
+</p>
+
+<p align="center">
   <img src="docs/bilder/start.png" width="19%" alt="Waiting screen">
   <img src="docs/bilder/einstellungen.png" width="19%" alt="Settings">
   <img src="docs/bilder/tastenkuerzel.png" width="19%" alt="Shortcuts">

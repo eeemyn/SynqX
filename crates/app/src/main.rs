@@ -3170,6 +3170,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_SYSCHAR if wparam.0 != 0x20 => LRESULT(0), // kein Warnton bei Alt + Buchstabe
+            // Alt allein / F10 öffnet sonst das unsichtbare Systemmenü und schluckt die nächste Taste
+            WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 => LRESULT(0),
             WM_CHAR => {
                 push(Input::Char(wparam.0 as u16));
                 LRESULT(0)
