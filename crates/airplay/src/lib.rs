@@ -41,6 +41,8 @@ pub enum Event {
     Exited(String),
     /// Hinweis für den Warte-Bildschirm (Android: z. B. „USB-Debugging bestätigen“), None = keiner
     Notice(Option<String>),
+    /// Verbindung stockt: seit einigen Sekunden keine Rückmeldung vom iPhone (true) bzw. wieder da (false)
+    Stall(bool),
 }
 
 pub struct Bridge {
@@ -172,6 +174,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>))
             8 => on_event(Event::Pin(String::from_utf8_lossy(&buf).into_owned())),
             9 => on_event(Event::Reset),
             10 => on_event(Event::Ready(String::from_utf8_lossy(&buf).into_owned())),
+            11 if len >= 1 => on_event(Event::Stall(buf[0] != 0)),
             _ => {}
         }
     }

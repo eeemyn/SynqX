@@ -1,6 +1,6 @@
 @echo off
 REM Baut die fertige Installationsdatei für Freunde:
-REM   paket\Ausgabe\SynqX-Setup-1.4.0.exe
+REM   paket\Ausgabe\SynqX-Setup-1.5.0.exe
 REM Voraussetzungen wie beim Entwickeln: MSYS2 + UxPlay (Phase 1), Rust.
 REM Inno Setup wird bei Bedarf automatisch per winget installiert.
 setlocal
@@ -57,7 +57,8 @@ set "PF86=%ProgramFiles(x86)%"
 call :finde_iscc
 if defined ISCC goto iscc_da
 echo Inno Setup fehlt, wird installiert ...
-winget install -e --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
+if defined CI choco install innosetup -y --no-progress
+if not defined CI winget install -e --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
 call :finde_iscc
 if not defined ISCC goto kein_iscc
 :iscc_da
@@ -65,10 +66,11 @@ if not defined ISCC goto kein_iscc
 if errorlevel 1 goto fehler
 
 echo.
-echo FERTIG: paket\Ausgabe\SynqX-Setup-1.4.0.exe
+echo FERTIG: paket\Ausgabe\SynqX-Setup-1.5.0.exe
 echo Diese eine Datei an deine Freunde schicken.
-explorer paket\Ausgabe
-pause
+REM Auf GitHub (Actions, CI=true) kein Explorer und kein Warten auf Tastendruck
+if not defined CI explorer paket\Ausgabe
+if not defined CI pause
 exit /b 0
 
 :finde_iscc
@@ -86,5 +88,5 @@ goto fehler
 :fehler
 echo.
 echo FEHLER beim Bauen des Pakets. Bitte die Meldungen oben prüfen.
-pause
+if not defined CI pause
 exit /b 1

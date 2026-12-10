@@ -14,6 +14,7 @@
 #![windows_subsystem = "windows"]
 
 mod anim;
+mod bericht;
 mod modelle;
 mod netz;
 mod settings;
@@ -64,8 +65,8 @@ enum Input {
     Click(f32, f32),
     /// Mausrad, und ob Strg dabei gehalten war
     Wheel(f32, f32, i16, bool),
-    /// Taste, und ob Strg beim Drücken gehalten war
-    Key(u16, bool),
+    /// Taste und die beim Drücken gehaltenen Umschalttasten (settings::MOD_CTRL | MOD_SHIFT | MOD_ALT)
+    Key(u16, u8),
     Char(u16),
     DoubleClickPhone,
     Resized,
@@ -123,12 +124,24 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
     let vertical_only = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
     let horizontal_only = edge == WMSZ_LEFT || edge == WMSZ_RIGHT;
     let use_h = vertical_only || (!horizontal_only && by_height);
-    let pw = if use_h {
-        Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
+    let (nw, nh) = if l.mini {
+        // Mini-Fenster: nur der Bildschirm, kurze Seite aus der gezogenen Kante
+        let a = l.shape.aspect.max(1.0);
+        let short = match (use_h, l.landscape) {
+            (true, false) => h / a,
+            (true, true) => h,
+            (false, false) => w,
+            (false, true) => w / a,
+        };
+        Layout::mini_size(short.max(48.0), a, l.landscape)
     } else {
-        Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
+        let pw = if use_h {
+            Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
+        } else {
+            Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
+        };
+        Layout::window_size(l.scale, pw, ratio, l.landscape)
     };
-    let (nw, nh) = Layout::window_size(l.scale, pw, ratio, l.landscape);
     let (nw, nh) = (nw.round() as i32, nh.round() as i32);
     if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
         r.left = r.right - nw;
@@ -344,11 +357,15 @@ fn run_app() -> Result<()> {
         app.start_bridge();
         app.start_android();
         let wake = app.wake.0 as isize;
-        netz::watch(app.public_net.clone(), move || {
+        netz::watch(app.public_net.clone(), app.usb.clone(), move || {
             let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
         });
         if app.settings.updates {
             app.check_for_update();
+        }
+        // erster Start: Einrichtungshilfe zeigen
+        if !app.settings.setup_done {
+            app.open_setup();
         }
         app.run()
     }
@@ -493,8 +510,8 @@ impl Anim {
 
 /// Alle Federn der Oberfläche (siehe ui::Fx)
 struct FxSprings {
-    hover: [anim::Spring; 9],
-    press: [anim::Spring; 9],
+    hover: [anim::Spring; ui::NB],
+    press: [anim::Spring; ui::NB],
     tl: anim::Spring,
     collapse: anim::Spring,
     pause: anim::Spring,
@@ -510,8 +527,8 @@ impl FxSprings {
     fn new() -> Self {
         let z = anim::Spring::new(0.0);
         FxSprings {
-            hover: [z; 9],
-            press: [z; 9],
+            hover: [z; ui::NB],
+            press: [z; ui::NB],
             tl: z,
             collapse: z,
             pause: z,
@@ -540,6 +557,9 @@ impl FxSprings {
         }
     }
 }
+
+/// Einrichtungshilfe: (Netzwerk privat?, Name des öffentlichen Netzes, Firewall-Freigabe da?)
+type SetupCheck = std::sync::Arc<std::sync::Mutex<(Option<bool>, String, Option<bool>)>>;
 
 pub struct App {
     hwnd: HWND,
@@ -656,6 +676,26 @@ pub struct App {
     decoder_failed: bool,
     /// Standby/Bildschirmschoner gerade gesperrt
     awake: bool,
+    // ---- Mini-Modus ----
+    mini: bool,
+    /// Fensterrechteck vor dem Mini-Modus (Mitte wird beim Zurückkehren wieder benutzt)
+    mini_saved: (RECT, f32),
+    /// kurze Seite des Bildschirms im Mini-Fenster (Pixel)
+    mini_w: f32,
+    // ---- Verbindung unterbrochen / wiederhergestellt ----
+    /// das iPhone meldet sich gerade nicht (WLAN kurz weg?)
+    stalled: bool,
+    /// Verbindung ging unerwartet verloren: (Gerätename, seit wann)
+    lost: Option<(String, Instant)>,
+    /// kurzer Hinweis unten im Bild: (Text, bis wann; None = bis auf Weiteres)
+    banner: Option<(String, Option<Instant>)>,
+    /// iPhone-Hotspot per USB-Kabel gefunden (wird vom Netz-Thread gesetzt)
+    usb: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    usb_logged: bool,
+    /// Einrichtungshilfe: Prüfergebnisse aus dem Hintergrund (Netz privat, Name, Firewall)
+    setup_check: SetupCheck,
+    /// zuletzt gesehener Netzwerk-Status (Einrichtungshilfe prüft bei einer Änderung neu)
+    setup_net_seen: Option<String>,
 }
 
 struct Video {
@@ -788,6 +828,16 @@ impl App {
             hevc_broken: false,
             decoder_failed: false,
             awake: false,
+            mini: false,
+            mini_saved: (RECT::default(), 0.0),
+            mini_w: 0.0,
+            stalled: false,
+            lost: None,
+            banner: None,
+            usb: Default::default(),
+            usb_logged: false,
+            setup_check: Default::default(),
+            setup_net_seen: None,
         })
     }
 
@@ -796,8 +846,12 @@ impl App {
         let mut l = Layout::new(w, h, self.scale, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
         l.menu_page = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.page).unwrap_or(0);
+        l.menu_step = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.step).unwrap_or(0);
         l.update = self.video.is_none() && self.update_text().is_some();
         l.pair = self.pair_qr.is_some();
+        if self.mini {
+            l.set_mini();
+        }
         l
     }
 
@@ -809,6 +863,9 @@ impl App {
 
     /// Fenstergröße zurücksetzen: Handy ca. 75 % der Bildschirmhöhe, mittig auf dem aktuellen Monitor
     unsafe fn reset_size(&mut self) -> Result<()> {
+        if self.mini {
+            self.exit_mini()?;
+        }
         if self.fullscreen {
             self.toggle_fullscreen()?;
         }
@@ -831,6 +888,9 @@ impl App {
 
     /// An Bildschirm anpassen: Handy so groß wie möglich, ganz auf dem aktuellen Monitor, mittig
     unsafe fn fit_screen(&mut self) -> Result<()> {
+        if self.mini {
+            self.exit_mini()?;
+        }
         if self.fullscreen {
             self.toggle_fullscreen()?;
         }
@@ -949,6 +1009,7 @@ impl App {
             return Ok(());
         }
         let new_frame = self.process_events()?;
+        self.housekeeping();
         // Während gespiegelt wird: kein Standby, kein Bildschirmschoner
         let want_awake = self.video.is_some();
         if want_awake != self.awake {
@@ -987,7 +1048,7 @@ impl App {
             // Nichts animiert: schlafen bis Eingabe oder neues Bild vom iPhone.
             let timeout = if self.restart_at.is_some() {
                 250
-            } else if self.pin.is_some() || self.pair_note.is_some() || (self.connected && self.video.is_none()) {
+            } else if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || (self.connected && self.video.is_none()) {
                 1000 // Warte-Bildschirm regelmäßig auffrischen (PIN, „nur Ton“)
             } else {
                 INFINITE
@@ -1020,11 +1081,49 @@ impl App {
         Ok(())
     }
 
+    /// Kleinkram je Durchlauf: Hinweise ablaufen lassen, USB-Wechsel protokollieren, Prüfergebnisse übernehmen
+    fn housekeeping(&mut self) {
+        if self.banner.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| Instant::now() >= t)) {
+            self.banner = None;
+            self.dirty = true;
+        }
+        if self.lost.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(600)) {
+            self.lost = None;
+            self.dirty = true;
+        }
+        let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
+        if usb != self.usb_logged {
+            self.usb_logged = usb;
+            self.settings.log(if usb { "iPhone-Hotspot per USB-Kabel erkannt" } else { "USB-Hotspot nicht mehr da" });
+            self.dirty = true;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.page == 2) {
+            // Netzwerk in Windows umgestellt (der Netz-Thread meldet das): gleich neu prüfen
+            let net = self.public_net.lock().ok().and_then(|n| n.clone());
+            if net != self.setup_net_seen {
+                self.setup_net_seen = net;
+                self.start_setup_check();
+            }
+        }
+        if let Some(m) = self.menu.as_mut().filter(|m| m.page == 2) {
+            if let Ok(c) = self.setup_check.lock() {
+                if (m.net_ok, &m.net_name, m.fw_ok) != (c.0, &c.1, c.2) {
+                    m.net_ok = c.0;
+                    m.net_name = c.1.clone();
+                    m.fw_ok = c.2;
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
     /// Fensterposition und Handygröße für den nächsten Start merken (immer hochkant gespeichert)
     unsafe fn save_window(&mut self) {
         // Bei Vollbild/minimiert bleibt die letzte normale Position gespeichert
         let mut rc = RECT::default();
-        if !self.fullscreen && !IsIconic(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut rc).is_ok() {
+        if self.mini {
+            self.save_mini();
+        } else if !self.fullscreen && !IsIconic(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut rc).is_ok() {
             // auf Hochformat umrechnen, Mittelpunkt bleibt
             let (w, h) = self.window_size_for(false);
             let cx = (rc.left + rc.right) / 2;
@@ -1074,7 +1173,7 @@ impl App {
             self.angle = v;
             if done {
                 self.rot_anim = None;
-                if !self.fullscreen {
+                if !self.fullscreen && !self.mini {
                     // Endgröße des Fensters setzen, Mittelpunkt bleibt.
                     let (w, h) = self.window_size_for(self.landscape);
                     self.resize_window_centered(w, h)?;
@@ -1088,7 +1187,7 @@ impl App {
 
         let target = if self.hover || self.fullscreen && self.layout().near_bar(self.mouse) {
             1.0
-        } else if self.fullscreen {
+        } else if self.fullscreen || self.mini {
             0.0
         } else {
             0.18
@@ -1183,6 +1282,13 @@ impl App {
     }
 
     unsafe fn toggle_rotation(&mut self) -> Result<()> {
+        if self.mini {
+            // Mini-Fenster: ohne Dreh-Animation, Fenster nimmt sofort das neue Format an
+            self.landscape = !self.landscape;
+            self.angle = if self.landscape { self.settings.turn } else { 0.0 };
+            self.rot_anim = None;
+            return self.resize_mini();
+        }
         self.landscape = !self.landscape;
         let to = if self.landscape { self.settings.turn } else { 0.0 };
         self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
@@ -1196,6 +1302,10 @@ impl App {
     }
 
     unsafe fn toggle_fullscreen(&mut self) -> Result<()> {
+        if self.mini {
+            // aus dem Mini-Modus direkt ins Vollbild
+            self.exit_mini()?;
+        }
         if self.fullscreen {
             self.fullscreen = false;
             // Alte Größe und Mitte wiederherstellen, passend zur aktuellen Lage
@@ -1248,7 +1358,9 @@ impl App {
                 self.pressed = None;
                 self.tip = None;
                 let l = self.layout();
-                if l.update_rect().is_some_and(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                if l.mini_exit_hit(x, y) {
+                    self.exit_mini()?;
+                } else if l.update_rect().is_some_and(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
                     self.start_update();
                 } else if let Some(b) = l.button_at(x, y) {
                     self.press(b)?;
@@ -1285,13 +1397,24 @@ impl App {
                 }
             }
             Input::Key(..) if self.menu.as_ref().is_some_and(|m| m.editing) => {}
+            Input::Key(vk, mods) if self.menu.as_ref().is_some_and(|m| m.capture) => self.capture_key(vk, mods),
             Input::Key(vk, _) if self.menu.as_ref().is_some_and(|m| m.page == 1) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
                 if let Some(m) = self.menu.as_mut() {
                     m.page = 0;
                 }
             }
-            Input::Key(vk, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.menu = None,
+            Input::Key(vk, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.close_menu(),
             Input::Key(vk, _) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
+            Input::Key(vk, _) if self.mini && VIRTUAL_KEY(vk) == VK_ESCAPE => self.exit_mini()?,
+            // eigenes Tastenkürzel für den Mini-Modus (in den Einstellungen änderbar)
+            Input::Key(vk, mods) if (mods, vk) == self.settings.mini_key => self.toggle_mini()?,
+            Input::Wheel(_, _, delta, true) if self.mini => {
+                // Strg + Mausrad im Mini-Fenster: größer/kleiner
+                let k = 1.06f32.powf(delta as f32 / 120.0);
+                self.mini_w = (self.mini_w * k).clamp(80.0 * self.scale, 4000.0);
+                self.resize_mini()?;
+                self.save_mini();
+            }
             Input::Wheel(x, y, delta, true) if !self.fullscreen => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
@@ -1313,14 +1436,14 @@ impl App {
                     self.apply_volume();
                 }
             }
-            Input::Key(vk, true) => match VIRTUAL_KEY(vk) {
+            Input::Key(vk, mods) if mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0 => match VIRTUAL_KEY(vk) {
                 // Strg + 0: Fenstergröße zurücksetzen, Strg + F: an Bildschirm anpassen, Strg + Komma: Einstellungen
                 VK_0 | VK_NUMPAD0 => self.reset_size()?,
                 VK_F => self.fit_screen()?,
                 VK_OEM_COMMA => self.press(Button::Settings)?,
                 _ => {}
             },
-            Input::Key(vk, false) => match VIRTUAL_KEY(vk) {
+            Input::Key(vk, mods) if mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0 => match VIRTUAL_KEY(vk) {
                 VK_M => {
                     self.muted = !self.muted;
                     self.apply_volume();
@@ -1330,7 +1453,17 @@ impl App {
                 VK_ESCAPE if self.fullscreen => self.toggle_fullscreen()?,
                 _ => {}
             },
+            Input::Key(..) => {}
+            Input::DoubleClickPhone if self.mini => self.exit_mini()?,
             Input::DoubleClickPhone => self.toggle_fullscreen()?,
+            Input::Resized if self.mini => {
+                // Mini-Fenster vom Benutzer größer/kleiner gezogen
+                let mut rc = RECT::default();
+                GetClientRect(self.hwnd, &mut rc)?;
+                let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+                self.mini_w = w.min(h).max(40.0);
+                self.apply_pending_resize()?;
+            }
             Input::Resized => {
                 if !self.fullscreen && self.rot_anim.is_none() {
                     // Größe vom Benutzer geändert: Handybreite aus Fenstergröße ableiten.
@@ -1350,9 +1483,11 @@ impl App {
                 let old = self.scale;
                 self.scale = dpi as f32 / 96.0;
                 self.phone_w *= self.scale / old;
+                self.mini_w *= self.scale / old;
                 SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)?;
                 self.apply_pending_resize()?;
             }
+            Input::MoveEnd if self.mini => self.save_mini(),
             Input::MoveEnd => self.save_window(),
             Input::TrayReadd => self.tray(true),
             Input::Close => self.running = false,
@@ -1450,10 +1585,17 @@ impl App {
     /// Klick im Einstellungsmenü
     unsafe fn menu_press(&mut self, h: ui::MenuHit) -> Result<()> {
         use ui::MenuHit::*;
+        // anderer Klick im Menü beendet das Warten auf ein neues Tastenkürzel
+        if h != MiniKey {
+            if let Some(m) = self.menu.as_mut().filter(|m| m.capture) {
+                m.capture = false;
+                m.note = String::new();
+            }
+        }
         match h {
             Close => {
                 self.finish_name_edit(true);
-                self.menu = None;
+                self.close_menu();
             }
             Name => {
                 if let Some(m) = self.menu.as_mut() {
@@ -1573,8 +1715,330 @@ impl App {
                 let file = self.settings.dir.join("einstellungen.txt");
                 let _ = std::process::Command::new("notepad.exe").arg(file).spawn();
             }
+            MiniKey => {
+                self.finish_name_edit(true);
+                if let Some(m) = self.menu.as_mut() {
+                    m.capture = !m.capture;
+                    m.note = if m.capture { tr("Neues Kürzel drücken · Esc = abbrechen", "Press the new shortcut · Esc = cancel").into() } else { String::new() };
+                }
+            }
+            Setup => {
+                self.finish_name_edit(true);
+                self.open_setup();
+            }
+            Report => {
+                self.finish_name_edit(true);
+                self.make_report();
+            }
+            SetupBack => {
+                if let Some(m) = self.menu.as_mut() {
+                    m.step = m.step.saturating_sub(1);
+                    m.hovered = None;
+                }
+                self.start_setup_check();
+            }
+            SetupNext => {
+                let done = self.menu.as_ref().is_some_and(|m| m.step + 1 >= ui::SETUP_STEPS);
+                if done {
+                    self.close_menu();
+                } else {
+                    if let Some(m) = self.menu.as_mut() {
+                        m.step += 1;
+                        m.hovered = None;
+                    }
+                    // nach einer Änderung in den Windows-Einstellungen neu prüfen
+                    self.start_setup_check();
+                }
+            }
+            SetupAction => {
+                let step = self.menu.as_ref().map(|m| m.step).unwrap_or(0);
+                // Windows-Einstellungen bzw. Firewall-Systemsteuerung öffnen
+                let (exe, arg) = if step == 0 { ("explorer.exe", "ms-settings:network-status") } else { ("control.exe", "firewall.cpl") };
+                let _ = std::process::Command::new(exe).arg(arg).spawn();
+                self.settings.log(&format!("Einrichtung: {arg} geöffnet"));
+            }
         }
         Ok(())
+    }
+
+    /// Menü schließen. Die Einrichtungshilfe gilt danach als gesehen.
+    fn close_menu(&mut self) {
+        if self.menu.as_ref().is_some_and(|m| m.page == 2) && !self.settings.setup_done {
+            self.settings.setup_done = true;
+            self.settings.save();
+            self.settings.log("Einrichtungshilfe abgeschlossen");
+        }
+        self.menu = None;
+    }
+
+    /// Neuer Menüzustand (Einstellungen, Seite 0)
+    fn new_menu(&self) -> ui::MenuState {
+        ui::MenuState {
+            name: self.settings.name.clone(),
+            editing: false,
+            chosen: self.settings.menu_choices(),
+            note: String::new(),
+            hovered: None,
+            page: 0,
+            mini_key: key_name(self.settings.mini_key),
+            capture: false,
+            step: 0,
+            net_ok: None,
+            net_name: String::new(),
+            fw_ok: None,
+            airplay_name: self.settings.name.clone(),
+        }
+    }
+
+    /// Einrichtungshilfe öffnen (beim ersten Start automatisch, sonst über die Einstellungen)
+    unsafe fn open_setup(&mut self) {
+        if self.mini {
+            let _ = self.exit_mini();
+        }
+        let mut m = self.menu.take().unwrap_or_else(|| self.new_menu());
+        m.page = 2;
+        m.step = 0;
+        m.hovered = None;
+        m.capture = false;
+        m.note = String::new();
+        self.menu = Some(m);
+        self.start_setup_check();
+        self.settings.log("Einrichtungshilfe geöffnet");
+    }
+
+    /// Netzwerk (privat?) und Firewall-Freigabe im Hintergrund prüfen
+    fn start_setup_check(&self) {
+        let shared = self.setup_check.clone();
+        let wake = self.wake.0 as isize;
+        let _ = std::thread::Builder::new().name("einrichtung".into()).spawn(move || unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let public = netz::public_network();
+            let fw = netz::firewall_rule();
+            if let Ok(mut s) = shared.lock() {
+                *s = (Some(public.is_none()), public.unwrap_or_default(), fw);
+            }
+            let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+        });
+    }
+
+    /// Fehlerbericht als ZIP auf dem Desktop speichern und im Explorer zeigen
+    unsafe fn make_report(&mut self) {
+        let mut extra = vec![];
+        if let Ok(dev) = self.gfx.d3d.cast::<IDXGIDevice>() {
+            if let Ok(desc) = dev.GetAdapter().and_then(|a| a.GetDesc()) {
+                let n = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
+                extra.push(format!("Grafikkarte: {} ({} MB)", String::from_utf16_lossy(&desc.Description[..n]), desc.DedicatedVideoMemory / (1 << 20)));
+            }
+        }
+        let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
+            extra.push(format!("Monitor: {}x{} mit {} Hz, Skalierung {:.0} %", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, self.scale * 100.0));
+        }
+        let public = self.public_net.lock().ok().and_then(|n| n.clone());
+        extra.push(format!("Netzwerk öffentlich: {}", public.as_deref().unwrap_or("nein")));
+        extra.push(format!("iPhone per USB-Hotspot: {}", if self.usb.load(std::sync::atomic::Ordering::Relaxed) { "ja" } else { "nein" }));
+        extra.push(format!("Android-Werkzeuge: {}", if self.android.is_some() { "ja" } else { "nein" }));
+        extra.push(format!("Verbunden: {} ({})", if self.connected { "ja" } else { "nein" }, self.client_name.as_deref().unwrap_or("-")));
+        extra.push(format!("H.265 verfügbar: {}", if decoder::hevc_available() { "ja" } else { "nein" }));
+        self.settings.log("Fehlerbericht wird erstellt");
+        let note = match bericht::create(&self.settings.dir, &extra) {
+            Ok(path) => {
+                self.settings.log(&format!("Fehlerbericht gespeichert: {}", path.display()));
+                // im Explorer mit markierter Datei zeigen
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+                }
+                tr("Fehlerbericht auf dem Desktop gespeichert", "Error report saved to the desktop").to_string()
+            }
+            Err(e) => {
+                self.settings.log(&format!("Fehlerbericht fehlgeschlagen: {e}"));
+                format!("{} {e}", tr("Fehlerbericht fehlgeschlagen:", "Error report failed:"))
+            }
+        };
+        if let Some(m) = self.menu.as_mut() {
+            m.note = note;
+        }
+    }
+
+    /// Neues Tastenkürzel für den Mini-Modus übernehmen (Seite Einstellungen, Zeile „Mini-Modus“)
+    fn capture_key(&mut self, vk: u16, mods: u8) {
+        let k = VIRTUAL_KEY(vk);
+        // Umschalttasten allein zählen nicht: auf die eigentliche Taste warten
+        if matches!(k, VK_SHIFT | VK_CONTROL | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN | VK_CAPITAL | VK_NUMLOCK) {
+            return;
+        }
+        let Some(m) = self.menu.as_mut() else { return };
+        if k == VK_ESCAPE {
+            m.capture = false;
+            m.note = String::new();
+            return;
+        }
+        let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
+        let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
+        let alt = mods & settings::MOD_ALT != 0;
+        let taken = (plain && matches!(k, VK_SPACE | VK_F11 | VK_M | VK_RETURN | VK_TAB | VK_BACK))
+            || (ctrl && matches!(k, VK_0 | VK_NUMPAD0 | VK_F | VK_OEM_COMMA))
+            || (alt && matches!(k, VK_F4 | VK_SPACE | VK_TAB));
+        let name = key_name((mods, vk));
+        if taken {
+            m.note = if english() { format!("{name} is already used – choose another") } else { format!("{name} ist schon belegt – bitte ein anderes") };
+            return;
+        }
+        m.capture = false;
+        m.mini_key = name.clone();
+        m.note = if english() { format!("Mini mode: {name}") } else { format!("Mini-Modus: {name}") };
+        self.settings.mini_key = (mods, vk);
+        self.settings.save();
+        self.settings.log(&format!("Tastenkürzel Mini-Modus: {name}"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Mini-Modus: kleines randloses Fenster nur mit dem Bild (kein „immer im Vordergrund“)
+    // -----------------------------------------------------------------------
+
+    unsafe fn toggle_mini(&mut self) -> Result<()> {
+        if self.mini {
+            self.exit_mini()
+        } else {
+            self.enter_mini()
+        }
+    }
+
+    /// Größe des Mini-Fensters für die aktuelle Lage
+    fn mini_size(&self) -> (i32, i32) {
+        let (w, h) = Layout::mini_size(self.mini_w, self.shape.aspect, self.landscape);
+        (w.round() as i32, h.round() as i32)
+    }
+
+    unsafe fn enter_mini(&mut self) -> Result<()> {
+        if self.mini {
+            return Ok(());
+        }
+        if self.fullscreen {
+            self.toggle_fullscreen()?;
+        }
+        self.finish_name_edit(true);
+        if self.menu.is_some() {
+            self.close_menu();
+        }
+        self.cancel_pairing();
+        // laufende Drehung sofort beenden
+        if let Some(a) = self.rot_anim.take() {
+            self.angle = a.to;
+        }
+        let mut rc = RECT::default();
+        GetWindowRect(self.hwnd, &mut rc)?;
+        self.mini_saved = (rc, self.phone_w);
+        self.mini = true;
+        self.collapsed_tip_reset();
+        let aspect = self.shape.aspect.max(1.0);
+        // zuletzt benutzte Größe/Position (falls der Monitor noch da ist), sonst unten rechts mit ca. 40 % der Bildschirmhöhe
+        let saved = self.settings.mini.and_then(|(x, y, w)| {
+            let m = MonitorFromPoint(POINT { x: x + (w / 2.0) as i32, y: y + (w / 2.0) as i32 }, MONITOR_DEFAULTTONULL);
+            (!m.is_invalid()).then_some(((x, y, w), m))
+        });
+        let mon = saved.map(|s| s.1).unwrap_or_else(|| MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST));
+        let saved = saved.map(|s| s.0);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let work = mi.rcWork;
+        let (mut x, mut y) = match saved {
+            Some((x, y, w)) => {
+                self.mini_w = w;
+                (x, y)
+            }
+            None => {
+                let wh = (work.bottom - work.top) as f32;
+                self.mini_w = if self.landscape { wh * 0.3 } else { wh * 0.4 / aspect }.max(80.0 * self.scale);
+                let (w, h) = self.mini_size();
+                let m = (16.0 * self.scale) as i32;
+                (work.right - w - m, work.bottom - h - m)
+            }
+        };
+        let (mut w, mut h) = self.mini_size();
+        // nie größer als der Bildschirm (z. B. gespeicherte Größe, jetzt quer)
+        let (ww, wh) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
+        if w as f32 > ww || h as f32 > wh {
+            let k = (ww / w as f32).min(wh / h as f32);
+            self.mini_w *= k;
+            (w, h) = self.mini_size();
+            (x, y) = (work.right - w, work.bottom - h);
+        }
+        // ganz auf dem Bildschirm halten
+        let x = x.clamp(work.left, (work.right - w).max(work.left));
+        let y = y.clamp(work.top, (work.bottom - h).max(work.top));
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        self.save_mini();
+        self.settings.log("Mini-Modus an");
+        self.dirty = true;
+        Ok(())
+    }
+
+    unsafe fn exit_mini(&mut self) -> Result<()> {
+        if !self.mini {
+            return Ok(());
+        }
+        self.save_mini();
+        self.mini = false;
+        // phone_w bleibt im Mini-Modus unverändert (passt sich nur einem neuen Modell an)
+        let r = self.mini_saved.0;
+        let (w, h) = self.window_size_for(self.landscape);
+        let (cx, cy) = if r.right > r.left { ((r.left + r.right) / 2, (r.top + r.bottom) / 2) } else {
+            let mut rc = RECT::default();
+            GetWindowRect(self.hwnd, &mut rc)?;
+            ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2)
+        };
+        SetWindowPos(self.hwnd, None, cx - w / 2, cy - h / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        self.settings.log("Mini-Modus aus");
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Mini-Fenster an neue Größe/Lage anpassen; die Ecke, an der es klebt, bleibt stehen
+    unsafe fn resize_mini(&mut self) -> Result<()> {
+        let mut rc = RECT::default();
+        GetWindowRect(self.hwnd, &mut rc)?;
+        let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let work = mi.rcWork;
+        let (mut w, mut h) = self.mini_size();
+        // nie größer als der Bildschirm
+        let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+        if w > ww || h > wh {
+            let k = (ww as f32 / w as f32).min(wh as f32 / h as f32);
+            self.mini_w *= k;
+            (w, h) = self.mini_size();
+        }
+        let right = (rc.left + rc.right) / 2 > (work.left + work.right) / 2;
+        let bottom = (rc.top + rc.bottom) / 2 > (work.top + work.bottom) / 2;
+        let x = if right { rc.right - w } else { rc.left };
+        let y = if bottom { rc.bottom - h } else { rc.top };
+        let x = x.clamp(work.left, (work.right - w).max(work.left));
+        let y = y.clamp(work.top, (work.bottom - h).max(work.top));
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Position und Größe des Mini-Fensters merken
+    unsafe fn save_mini(&mut self) {
+        let mut rc = RECT::default();
+        if self.mini && !IsIconic(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut rc).is_ok() {
+            self.settings.mini = Some((rc.left, rc.top, self.mini_w));
+            self.settings.save();
+        }
+    }
+
+    /// Hinweise der Leiste zurücksetzen (im Mini-Modus gibt es keine Leiste)
+    fn collapsed_tip_reset(&mut self) {
+        self.tip = None;
+        self.tip_btn = None;
+        self.pressed = None;
     }
 
     /// Namenseingabe beenden (übernehmen oder verwerfen)
@@ -1635,19 +2099,17 @@ impl App {
                 self.apply_volume();
             }
             Button::Settings => {
-                self.menu = if self.menu.is_some() {
-                    None
+                if self.mini {
+                    self.exit_mini()?;
+                }
+                if self.menu.is_some() {
+                    self.finish_name_edit(true);
+                    self.close_menu();
                 } else {
-                    Some(ui::MenuState {
-                        name: self.settings.name.clone(),
-                        editing: false,
-                        chosen: self.settings.menu_choices(),
-                        note: String::new(),
-                        hovered: None,
-                        page: 0,
-                    })
-                };
+                    self.menu = Some(self.new_menu());
+                }
             }
+            Button::Mini => self.toggle_mini()?,
             Button::Disconnect => {
                 if self.android_on {
                     // Android trennen: erst nach erneutem Einstecken wieder verbinden
@@ -1692,7 +2154,13 @@ impl App {
         } else if self.connected {
             let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
             let en = english();
-            if audio_now {
+            if self.stalled {
+                if en {
+                    ("Connection interrupted".to_string(), format!("Waiting for {who} …\nIs the Wi-Fi back?"))
+                } else {
+                    ("Verbindung unterbrochen".to_string(), format!("Warte auf {who} …\nIst das WLAN wieder da?"))
+                }
+            } else if audio_now {
                 if en {
                     (format!("Audio from {who}"), "Only audio is being streamed".to_string())
                 } else {
@@ -1711,6 +2179,13 @@ impl App {
             }
         } else if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
             (title.clone(), t.clone())
+        } else if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
+            // Verbindung ging unterwegs verloren (WLAN weg): SynqX ist sofort wieder bereit
+            if english() {
+                ("Connection lost".to_string(), format!("SynqX is ready again.\nOn {who}: Screen Mirroring → {name}"))
+            } else {
+                ("Verbindung verloren".to_string(), format!("SynqX ist wieder bereit.\nAm {who}: Bildschirmsynchronisierung → {name}"))
+            }
         } else if let Some(n) = &self.notice {
             (tr("Android-Handy", "Android phone").to_string(), n.clone())
         } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
@@ -1726,10 +2201,12 @@ impl App {
                 )
             }
         } else if self.bridge.is_some() {
-            if english() {
-                ("Waiting for iPhone …".to_string(), format!("Control Center → Screen Mirroring → {name}"))
-            } else {
-                ("Warte auf iPhone …".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}"))
+            let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
+            match (english(), usb) {
+                (true, false) => ("Waiting for iPhone …".to_string(), format!("Control Center → Screen Mirroring → {name}")),
+                (false, false) => ("Warte auf iPhone …".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
+                (true, true) => ("iPhone connected via USB".to_string(), format!("Control Center → Screen Mirroring → {name}\nThe picture comes over the cable")),
+                (false, true) => ("iPhone per USB-Kabel erkannt".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}\nDas Bild kommt übers Kabel")),
             }
         } else {
             (tr("Starte …", "Starting …").to_string(), String::new())
@@ -1759,6 +2236,9 @@ impl App {
                 x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
             }),
             pair_hover: self.pair_qr.is_some() && self.menu.is_none() && layout.pair_close_hit(self.mouse.0, self.mouse.1),
+            banner: self.banner.as_ref().filter(|_| self.video.is_some()).map(|(t, _)| t.clone()),
+            mini_hover: layout.mini_exit_hit(self.mouse.0, self.mouse.1),
+            mini_tip: format!("{} ({})", tr("Mini-Modus", "Mini mode"), key_name(self.settings.mini_key)),
         };
         let dc = &self.gfx.dc;
         dc.BeginDraw();
@@ -1933,6 +2413,8 @@ impl App {
         self.decoder_failed = false;
         self.jitter_ns = 17_000_000.0;
         self.paused = false;
+        self.stalled = false;
+        self.banner = None;
         self.player.flush();
         self.dirty = true;
     }
@@ -2142,7 +2624,27 @@ impl App {
                 }
                 airplay::Event::Ready(_) => self.problem = None,
                 airplay::Event::Connected => self.connected = true,
-                airplay::Event::Disconnected => self.on_disconnected(),
+                airplay::Event::Stall(on) => {
+                    if on && self.connected && !self.stalled {
+                        self.settings.log("Verbindung stockt (keine Rückmeldung vom iPhone)");
+                        let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+                        let t = if english() { format!("Connection interrupted – waiting for {who} …") } else { format!("Verbindung unterbrochen – warte auf {who} …") };
+                        self.banner = Some((t, None));
+                    } else if !on && self.stalled {
+                        self.settings.log("Verbindung wieder da");
+                        self.banner = Some((tr("Wieder verbunden", "Reconnected").into(), Some(Instant::now() + Duration::from_secs(2))));
+                    }
+                    self.stalled = on && self.connected;
+                }
+                airplay::Event::Disconnected => {
+                    // Verbindung während einer Funkstille verloren: Hinweis zum erneuten Verbinden zeigen
+                    let lost = self.stalled.then(|| self.client_name.clone().unwrap_or_else(|| "iPhone".into()));
+                    self.on_disconnected();
+                    if let Some(who) = lost {
+                        self.settings.log("Verbindung verloren (WLAN?), warte auf neue Verbindung");
+                        self.lost = Some((who, Instant::now()));
+                    }
+                }
                 airplay::Event::Reset => {
                     self.vq.clear();
                     self.offs.clear();
@@ -2152,6 +2654,10 @@ impl App {
                 airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
                 airplay::Event::Client { model, name, .. } => {
                     self.settings.log(&format!("iPhone: {name} ({model})"));
+                    self.lost = None;
+                    if !from_android && self.usb.load(std::sync::atomic::Ordering::Relaxed) {
+                        self.settings.log("Verbindung über USB-Kabel (Persönlicher Hotspot)");
+                    }
                     // iPhone verbindet sich: offenes Android-Koppeln nicht im Vordergrund stehen lassen
                     if !from_android && self.pair_qr.is_some() {
                         self.cancel_pairing();
@@ -2242,6 +2748,11 @@ impl App {
         }
         self.pin = None;
         self.connected = true;
+        self.lost = None;
+        // erstes Bild: Einrichtungshilfe hat ihren Zweck erfüllt
+        if self.menu.as_ref().is_some_and(|m| m.page == 2) {
+            self.close_menu();
+        }
         self.show_frame(frame)?;
         Ok(!self.paused)
     }
@@ -2449,7 +2960,9 @@ impl App {
             self.phone_w = old_h / shape.ratio();
         }
         self.clamp_to_screen();
-        if !self.fullscreen && self.rot_anim.is_none() {
+        if self.mini {
+            self.resize_mini()?;
+        } else if !self.fullscreen && self.rot_anim.is_none() {
             let (w, h) = self.window_size_for(self.landscape);
             self.resize_window_centered(w, h)?;
         } else {
@@ -2462,6 +2975,14 @@ impl App {
 // ---------------------------------------------------------------------------
 // Fensterprozedur
 // ---------------------------------------------------------------------------
+
+/// Gerade gehaltene Umschalttasten (Strg, Umschalt, Alt) als Bits
+unsafe fn key_mods() -> u8 {
+    let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+    (if down(VK_CONTROL) { settings::MOD_CTRL } else { 0 })
+        | (if down(VK_SHIFT) { settings::MOD_SHIFT } else { 0 })
+        | (if down(VK_MENU) { settings::MOD_ALT } else { 0 })
+}
 
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
     let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -2494,7 +3015,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // Falls Windows selbst die Größe ändert: Handyform festhalten.
                 if let Some(l) = LAYOUT.with(|l| l.get()) {
                     if !l.fullscreen {
-                        fit_rect(&l, wparam.0 as u32, false, &mut *(lparam.0 as *mut RECT));
+                        fit_rect(&l, wparam.0 as u32, false, &mut *(lparam.0 as *mut RECT)); // auch im Mini-Modus
                     }
                 }
                 LRESULT(1)
@@ -2640,9 +3161,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_KEYDOWN => {
-                push(Input::Key(wparam.0 as u16, GetKeyState(VK_CONTROL.0 as i32) < 0));
+                push(Input::Key(wparam.0 as u16, key_mods()));
                 LRESULT(0)
             }
+            WM_SYSKEYDOWN => {
+                // Alt + Taste (und F10): für eigene Tastenkürzel melden, Windows behält Alt+F4 / Alt+Leertaste
+                push(Input::Key(wparam.0 as u16, key_mods()));
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_SYSCHAR if wparam.0 != 0x20 => LRESULT(0), // kein Warnton bei Alt + Buchstabe
+            // Alt allein / F10 öffnet sonst das unsichtbare Systemmenü und schluckt die nächste Taste
+            WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 => LRESULT(0),
             WM_CHAR => {
                 push(Input::Char(wparam.0 as u16));
                 LRESULT(0)
@@ -2655,7 +3184,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
-                mmi.ptMinTrackSize = POINT { x: 160, y: 200 };
+                let mini = LAYOUT.with(|l| l.get()).is_some_and(|l| l.mini);
+                mmi.ptMinTrackSize = if mini { POINT { x: 48, y: 48 } } else { POINT { x: 160, y: 200 } };
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -2737,6 +3267,40 @@ unsafe fn scan_content(base: *const u8, pitch: u32, w: u32, h: u32) -> Option<[f
         return None; // (fast) schwarz: bisherigen Ausschnitt beibehalten
     }
     Some([x0 as f32, y0 as f32, (x1 + 3).min(w) as f32 - x0 as f32, (y1 + 3).min(h) as f32 - y0 as f32])
+}
+
+/// Name eines Tastenkürzels für die Anzeige, z. B. „Strg + Umschalt + M“
+fn key_name((mods, vk): (u8, u16)) -> String {
+    let mut parts: Vec<String> = vec![];
+    if mods & settings::MOD_CTRL != 0 {
+        parts.push(tr("Strg", "Ctrl").into());
+    }
+    if mods & settings::MOD_SHIFT != 0 {
+        parts.push(tr("Umschalt", "Shift").into());
+    }
+    if mods & settings::MOD_ALT != 0 {
+        parts.push("Alt".into());
+    }
+    let key = match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0x60..=0x69 => format!("Num {}", vk - 0x60),
+        _ => unsafe {
+            // Name der Taste vom Tastaturlayout (z. B. „Pos1“, „Ü“, „Bild auf“)
+            let sc = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC);
+            let ext = matches!(vk, 0x21..=0x2E | 0x5B | 0x5C | 0x6F | 0x90); // Navigationstasten, Win, Num-/, Num-Lock
+            let lp = ((sc as i32) << 16) | if ext { 1 << 24 } else { 0 };
+            let mut buf = [0u16; 64];
+            let n = GetKeyNameTextW(lp, &mut buf);
+            if n > 0 {
+                String::from_utf16_lossy(&buf[..n as usize])
+            } else {
+                format!("#{vk}")
+            }
+        },
+    };
+    parts.push(key);
+    parts.join(" + ")
 }
 
 /// Zeile ins app.log schreiben (für Hintergrund-Threads)
