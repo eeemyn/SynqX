@@ -1,5 +1,44 @@
 # Changelog / Änderungen
 
+## 1.5.0 (10.12.2026)
+**English**
+- **Mini mode:** SynqX shrinks to a small borderless window in a corner of the screen that shows only the picture –
+  great for a video on the side while you keep working. Turn it on with the new button in the sidebar or
+  **Ctrl + M** (the shortcut can be changed in Settings → Window → Mini mode). Move it by dragging, resize it at the
+  edges or with Ctrl + mouse wheel, and double-click (or the button in its corner, or Esc) to return.
+  It behaves like a normal window (not always on top). Size and position are remembered.
+- **First-start guide:** three short steps – network set to “Private” (checked automatically), firewall rule (checked
+  automatically) and how to connect on the iPhone. Can be opened again any time: Settings → Help.
+- **Error report:** Settings → Help → *Create error report …* saves a ZIP with the logs and basic PC information on the
+  desktop, ready to send. Pairing keys are never included.
+- **Short Wi-Fi drop-outs:** when the iPhone stops answering for a few seconds, a hint “Connection interrupted – waiting
+  …” appears and SynqX keeps the connection open; it continues by itself when the Wi-Fi is back (“Reconnected”).
+  If the connection is lost, the waiting screen says so and how to reconnect.
+- **iPhone via USB:** the waiting screen shows when the iPhone’s Personal Hotspot is connected by cable
+  (“iPhone connected via USB”) – the picture then comes over the cable.
+- Action entries in the settings use Apple’s system blue again; destructive entries stay red.
+- Keyboard shortcuts: Ctrl shortcuts no longer fire with AltGr (e.g. AltGr + 0 for “}”), Alt shortcuts are possible.
+- GitHub: installer is built automatically (GitHub Actions) with SHA256 checksum, issue templates, security policy.
+
+**Deutsch**
+- **Mini-Modus:** SynqX wird zu einem kleinen randlosen Fenster in einer Bildschirmecke, das nur das Bild zeigt –
+  ideal für ein Video nebenbei. Einschalten mit dem neuen Knopf in der Seitenleiste oder **Strg + M** (Kürzel änderbar
+  unter Einstellungen → Fenster → Mini-Modus). Verschieben durch Ziehen, Größe an den Kanten oder mit Strg + Mausrad,
+  zurück per Doppelklick (oder Knopf in der Ecke bzw. Esc). Verhält sich wie ein normales Fenster (nicht immer im
+  Vordergrund). Größe und Position werden gemerkt.
+- **Einrichtungshilfe beim ersten Start:** drei kurze Schritte – Netzwerk auf „Privat“ (wird geprüft),
+  Firewall-Freigabe (wird geprüft) und Verbinden am iPhone. Jederzeit wieder unter Einstellungen → Hilfe.
+- **Fehlerbericht:** Einstellungen → Hilfe → *Fehlerbericht erstellen …* legt eine ZIP mit Protokollen und Angaben
+  zum PC auf den Desktop, fertig zum Verschicken. Kopplungsschlüssel sind nie dabei.
+- **Kurze WLAN-Aussetzer:** Meldet sich das iPhone ein paar Sekunden nicht, erscheint „Verbindung unterbrochen –
+  warte …“ und SynqX hält die Verbindung offen; ist das WLAN wieder da, geht es von selbst weiter („Wieder verbunden“).
+  Reißt die Verbindung ab, sagt der Warte-Bildschirm, wie man neu verbindet.
+- **iPhone per USB:** Der Warte-Bildschirm zeigt an, wenn der Persönliche Hotspot per Kabel verbunden ist
+  („iPhone per USB-Kabel erkannt“) – das Bild kommt dann übers Kabel.
+- Aktionen in den Einstellungen wieder im Systemblau von Apple; rote Einträge bleiben rot.
+- Tastenkürzel: Strg-Kürzel lösen nicht mehr bei AltGr aus (z. B. AltGr + 0 für „}“), Alt-Kürzel sind möglich.
+- GitHub: Setup wird automatisch gebaut (GitHub Actions) mit SHA256-Prüfsumme, Vorlagen für Fehlermeldungen und Wünsche, Sicherheitsrichtlinie.
+
 ## 1.4.0 (09.12.2026) – SynqX
 **English**
 - **New name and icon: iPhoneSpiegel is now SynqX.** Existing installations update automatically; settings,

@@ -50,10 +50,15 @@ floating window that looks exactly like your phone. View only – no remote cont
 - **Secure by default** – PIN on first connection, paired devices are remembered, only works in private networks.
 - **Polished, minimal UI** in an Apple-like style with smooth spring animations, full screen, pause,
   tray icon and keyboard shortcuts.
+- **Mini mode** – a small borderless window in a corner that shows only the picture, e.g. for a video on the side
+  (Ctrl + M, shortcut adjustable).
+- **Easy start** – a short setup guide on first start checks the network and firewall for you; one click creates an
+  **error report** (ZIP) you can send if something goes wrong.
 - **Automatic updates** with one click. English and German.
 
 ### Installation
 1. Download `SynqX-Setup-x.y.z.exe` from the [**latest release**](https://github.com/eeemyn/SynqX/releases/latest) and run it.
+   Each release lists the SHA256 checksum – check it with `Get-FileHash .\SynqX-Setup-x.y.z.exe` in PowerShell.
 2. Put your phone and PC on the same home network. In Windows the network must be set to **Private**.
 3. **iPhone:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
 
@@ -93,6 +98,7 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 | Ctrl + F | Fit to screen (as big as possible) |
 | Ctrl + 0 | Reset window size |
 | Ctrl + , | Settings |
+| Ctrl + M | Mini mode on / off (double-click or Esc to return) |
 | Space | Pause |
 | M | Mute / unmute |
 | F11 or double-click | Full screen (Esc to exit) |
@@ -102,11 +108,13 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 - **The iPhone doesn't find SynqX:** set the Windows network profile to **Private**
   (Settings → Network & Internet → your network). Phone and PC must be on the same network.
 - **Stuttering picture or sound:** use 5 GHz Wi-Fi or a USB cable.
-- **Logs:** `%APPDATA%\SynqX\app.log` and `airplay.log` – please attach them to bug reports.
+- **Something else?** Settings → Help → **Create error report …** saves a ZIP on your desktop. Please attach it to a
+  [bug report](https://github.com/eeemyn/SynqX/issues/new/choose). Logs are in `%APPDATA%\SynqX`.
 
 ### Building from source
 Requirements: Windows 10/11 (x64), [Rust](https://rustup.rs), [MSYS2](https://www.msys2.org) in `C:\msys64`
-and the [UxPlay sources](https://github.com/FDH2/UxPlay) in `C:\msys64\home\<user>\UxPlay`.
+and the [UxPlay sources](https://github.com/FDH2/UxPlay) in `C:\msys64\home\<user>\UxPlay`
+(the commit used for releases is in `bridge/uxplay-commit.txt`).
 
 ```bat
 REM 1. Build the AirPlay service (C, UxPlay protocol core) with MSYS2 UCRT64
@@ -126,6 +134,7 @@ paket\paket-bauen.bat
 | `crates/decoder` | Hardware video decoding (Media Foundation, D3D11 video processor) |
 | `crates/audio` | Audio output via WASAPI |
 | `paket/` | Installer (Inno Setup) |
+| `.github/workflows/build.yml` | Builds the installer on GitHub Actions (same script), attaches it with its SHA256 checksum to a draft release |
 
 ### Credits
 SynqX stands on the shoulders of these projects:
@@ -170,10 +179,15 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 - **iPhone per USB-Kabel:** mit persönlichem Hotspot läuft AirPlay über das Kabel statt übers WLAN.
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
 - **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
+- **Mini-Modus:** kleines randloses Fenster in einer Ecke, das nur das Bild zeigt, z. B. für ein Video nebenbei
+  (Strg + M, Kürzel änderbar).
+- **Einfacher Start:** Eine kurze Einrichtungshilfe prüft beim ersten Start Netzwerk und Firewall; per Klick entsteht
+  ein **Fehlerbericht** (ZIP), den man bei Problemen schicken kann.
 - **Automatische Updates** per Klick. Deutsch und Englisch.
 
 ### Installieren
 1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
+   Jedes Release nennt die SHA256-Prüfsumme – prüfen mit `Get-FileHash .\SynqX-Setup-x.y.z.exe` in PowerShell.
 2. Handy und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
 3. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
 
@@ -214,6 +228,7 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 | Strg + F | An Bildschirm anpassen (so groß wie möglich) |
 | Strg + 0 | Fenstergröße zurücksetzen |
 | Strg + , | Einstellungen |
+| Strg + M | Mini-Modus an / aus (zurück per Doppelklick oder Esc) |
 | Leertaste | Pause |
 | M | Ton an / aus |
 | F11 oder Doppelklick | Vollbild (Esc beendet) |
@@ -223,6 +238,7 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 - **Das iPhone findet SynqX nicht:** In Windows das Netzwerkprofil auf **Privat** stellen
   (Einstellungen → Netzwerk und Internet → dein Netzwerk). Handy und PC müssen im selben Netz sein.
 - **Bild oder Ton ruckelt:** 5-GHz-WLAN oder USB-Kabel nutzen.
-- **Protokolle:** `%APPDATA%\SynqX\app.log` und `airplay.log` – bitte bei Fehlermeldungen mitschicken.
+- **Etwas anderes?** Einstellungen → Hilfe → **Fehlerbericht erstellen …** legt eine ZIP auf den Desktop. Bitte an eine
+  [Fehlermeldung](https://github.com/eeemyn/SynqX/issues/new/choose) anhängen. Protokolle liegen in `%APPDATA%\SynqX`.
 
 Selbst bauen, Aufbau, Danksagungen und Lizenz: siehe den [englischen Teil](#english) oben.

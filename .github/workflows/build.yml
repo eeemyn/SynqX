@@ -1,0 +1,145 @@
+# Builds the SynqX installer on GitHub (Windows) – the same way as paket\paket-bauen.bat on your PC.
+#
+# - Pull requests and "Run workflow": the installer is available as a download under the run ("Artifacts").
+# - "Run workflow" with "Create release" ticked, or pushing a tag v1.2.3: additionally creates a DRAFT release
+#   with the installer and its SHA256 checksum. Check the text, then click "Publish release".
+#   Only published releases are seen by the update function in the app.
+#
+# Baut das SynqX-Setup auf GitHub – genauso wie paket\paket-bauen.bat auf dem PC.
+# Mit „Create release“ entsteht ein Release-ENTWURF mit Setup und SHA256-Prüfsumme; erst nach
+# „Publish release“ sehen die Apps das Update.
+
+name: Build installer
+
+on:
+  pull_request:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Create a draft release (tag = version from Cargo.toml) / Release-Entwurf anlegen"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "SynqX $v"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$v" ]]; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match version $v in Cargo.toml"
+            exit 1
+          fi
+
+      # MSYS2 is preinstalled in C:\msys64 on GitHub's Windows machines (same path as on Emin's PC)
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          update: false
+          install: >-
+            git make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libplist
+
+      - name: Get UxPlay sources (pinned commit)
+        shell: msys2 {0}
+        run: |
+          commit=$(tr -d '[:space:]' < bridge/uxplay-commit.txt)
+          rm -rf ~/UxPlay
+          git clone -q https://github.com/FDH2/UxPlay ~/UxPlay
+          git -C ~/UxPlay -c advice.detachedHead=false checkout -q "$commit"
+          git -C ~/UxPlay log -1 --format='UxPlay %h %ci %s'
+
+      - name: Cache slim FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: C:\msys64\home\runneradmin\ffmpeg-mini
+          key: ffmpeg-mini-${{ hashFiles('bridge/ffmpeg-mini.sh') }}
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/paket
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build installer (paket\paket-bauen.bat)
+        shell: cmd
+        run: call paket\paket-bauen.bat
+
+      - name: SHA256 checksum
+        id: sum
+        shell: pwsh
+        run: |
+          $exe = Get-Item "paket/Ausgabe/SynqX-Setup-${{ steps.ver.outputs.version }}.exe"
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($exe.Name)" | Out-File -Encoding ascii -NoNewline "$($exe.FullName).sha256"
+          "hash=$hash" >> $env:GITHUB_OUTPUT
+          Write-Host "$hash  $($exe.Name)  ($([math]::Round($exe.Length / 1MB, 1)) MB)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SynqX-Setup-${{ steps.ver.outputs.version }}
+          path: |
+            paket/Ausgabe/SynqX-Setup-*.exe
+            paket/Ausgabe/SynqX-Setup-*.exe.sha256
+          retention-days: 14
+
+      - name: Release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        shell: bash
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          # section "## <version> ..." up to the next "## "
+          awk -v v="$v" '$0 ~ "^## "v"([ (]|$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "### Download"
+            echo "**SynqX-Setup-$v.exe** – Windows 10/11 (64-bit). Settings and paired devices are kept when updating."
+            echo
+            echo "SmartScreen “Unknown publisher”: click **More info** → **Run anyway** (the setup is not code-signed)."
+            echo
+            echo "### SHA256"
+            echo '```'
+            echo "${{ steps.sum.outputs.hash }}  SynqX-Setup-$v.exe"
+            echo '```'
+            echo "Check / Prüfen: \`Get-FileHash .\\SynqX-Setup-$v.exe\` (PowerShell)"
+          } >> notes.md
+          cat notes.md
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: SynqX ${{ steps.ver.outputs.version }}
+          body_path: notes.md
+          draft: true
+          files: |
+            paket/Ausgabe/SynqX-Setup-${{ steps.ver.outputs.version }}.exe
+            paket/Ausgabe/SynqX-Setup-${{ steps.ver.outputs.version }}.exe.sha256

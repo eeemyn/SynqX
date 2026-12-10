@@ -18,6 +18,7 @@
  *   8  PIN        "1234"  PIN, die am iPhone eingegeben werden muss
  *   9  RESET      (leer)  Video beendet / neu starten
  *  10  READY      name    Dienst ist im Netzwerk sichtbar
+ *  11  STALL      u8      1 = seit 5 s keine Rückmeldung vom iPhone (WLAN weg?), 0 = wieder da
  *
  * Aufruf:  airplay-bridge --name NAME --data ORDNER [--pin] [--size BxH] [--fps N]
  *
@@ -65,6 +66,7 @@ enum {
     MSG_PIN = 8,
     MSG_RESET = 9,
     MSG_READY = 10,
+    MSG_STALL = 11,
 };
 
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -275,7 +277,17 @@ static void cb_conn_destroy(void *cls) {
     }
 }
 
-static void cb_conn_feedback(void *cls) { missed_feedback = 0; }
+static volatile int stalled = 0;
+
+static void cb_conn_feedback(void *cls) {
+    missed_feedback = 0;
+    if (stalled) {
+        stalled = 0;
+        uint8_t v = 0;
+        logf_("Rückmeldung vom iPhone wieder da");
+        send_msg(MSG_STALL, &v, 1);
+    }
+}
 
 static void cb_conn_reset(void *cls, int reason) {
     logf_("Verbindung zurückgesetzt (Grund %d)", reason);
@@ -582,18 +594,28 @@ int main(int argc, char *argv[]) {
         usleep(100 * 1000);
         if (++tick % 10 == 0) {
             if (open_connections > 0) {
-                if (++missed_feedback > 15) {
+                ++missed_feedback;
+                if (missed_feedback == 5 && !stalled) {
+                    /* das iPhone meldet sich normalerweise alle 2 s: Verbindung stockt (WLAN kurz weg?) */
+                    stalled = 1;
+                    uint8_t v = 1;
+                    logf_("seit 5 s keine Rückmeldung vom iPhone, warte ...");
+                    send_msg(MSG_STALL, &v, 1);
+                }
+                if (missed_feedback > 15) {
                     logf_("keine Rückmeldung vom iPhone seit 15 s (offene Verbindungen: %d), Verbindung wird zurückgesetzt", open_connections);
                     reset_httpd = true;
                 }
             } else {
                 missed_feedback = 0;
+                stalled = 0;
             }
         }
         if (reset_httpd) {
             reset_httpd = false;
             logf_("Server wird neu gestartet");
             missed_feedback = 0;
+            stalled = 0;
             raop_stop_httpd(raop);
             raop_remove_known_connections(raop);
             unsigned short p = raop_get_port(raop);

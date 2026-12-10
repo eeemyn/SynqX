@@ -1,0 +1,20 @@
+name: "💡 Feature request / Wunsch"
+description: "Suggest an idea for SynqX / Eine Idee für SynqX vorschlagen"
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: "What would you like? / Was wünschst du dir?"
+      description: "Describe the feature and how you would use it / Beschreibe die Funktion und wofür du sie nutzen würdest"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: "Why is it useful? / Warum ist das hilfreich?"
+  - type: textarea
+    id: extra
+    attributes:
+      label: "Examples or pictures / Beispiele oder Bilder"
+      description: "Optional – e.g. how another app does it / Optional – z. B. wie es eine andere App macht"

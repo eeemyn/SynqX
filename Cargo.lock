@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "airplay"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "android"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "airplay",
  "qrcodegen",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "airplay",
  "android",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "windows",
 ]
@@ -52,7 +52,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "decoder"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "windows",
 ]

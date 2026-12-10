@@ -1,0 +1,53 @@
+name: "🐞 Bug report / Fehler melden"
+description: "Something does not work as expected / Etwas funktioniert nicht wie erwartet"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The quickest way to help: in SynqX open **Settings → Create error report …** (at the very bottom).
+        It saves a ZIP file on your desktop – please attach it below. It contains the logs but **no** pairing keys.
+
+        Danke für die Meldung! Am schnellsten hilft: in SynqX **Einstellungen → Fehlerbericht erstellen …** (ganz unten).
+        Das legt eine ZIP-Datei auf dem Desktop ab – bitte unten anhängen. Sie enthält die Protokolle, aber **keine** Kopplungsschlüssel.
+  - type: textarea
+    id: what
+    attributes:
+      label: "What happened? / Was ist passiert?"
+      description: "What did you do, what did you expect, what happened instead? / Was hast du gemacht, was hast du erwartet, was ist stattdessen passiert?"
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: "Phone / Handy"
+      options:
+        - iPhone (Wi-Fi / WLAN)
+        - iPhone (USB, Personal Hotspot)
+        - Android (USB)
+        - Android (Wi-Fi / WLAN)
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: "Phone model and system version / Handy-Modell und Systemversion"
+      placeholder: "iPhone 17 Pro, iOS 26.2"
+  - type: input
+    id: version
+    attributes:
+      label: "SynqX version"
+      description: "Shown in the error report, or in Windows → Apps / Steht im Fehlerbericht oder unter Windows → Apps"
+      placeholder: "1.5.0"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: "Error report (ZIP) / Fehlerbericht (ZIP)"
+      description: "Drag the ZIP file from your desktop into this box / ZIP-Datei vom Desktop hier hineinziehen"
+  - type: textarea
+    id: extra
+    attributes:
+      label: "Anything else? / Sonst noch etwas?"
+      description: "Screenshots (without private content), Wi-Fi 2.4/5 GHz, VPN … / Bildschirmfotos (ohne private Inhalte), WLAN 2,4/5 GHz, VPN …"

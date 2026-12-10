@@ -16,6 +16,9 @@
 //!   updates=an               beim Start nach neuen Versionen suchen (GitHub), an/aus
 //!   modell=iPhone18,1         zuletzt verbundenes iPhone (Rahmen passt schon beim Start)
 //!   farbe_iphone18,1=Silber   gewählte Gehäusefarbe je Modell (im Menü wählbar)
+//!   mini_taste=1,77           Tastenkürzel für den Mini-Modus: Umschalttasten (1 Strg, 2 Umschalt, 4 Alt), Tastencode
+//!   mini_fenster=x,y,breite   zuletzt benutzte Position/Größe des Mini-Fensters (automatisch)
+//!   einrichtung=fertig        Einrichtungshilfe wurde schon gezeigt
 
 use std::fs;
 use std::io::Write;
@@ -50,7 +53,20 @@ pub struct Settings {
     pub h265: bool,
     /// Sprache: 0 = automatisch, 1 = Deutsch, 2 = Englisch
     pub lang: u8,
+    /// Tastenkürzel Mini-Modus: (Umschalttasten-Bits, virtueller Tastencode)
+    pub mini_key: (u8, u16),
+    /// Mini-Fenster: (x, y, kurze Seite in Pixeln)
+    pub mini: Option<(i32, i32, f32)>,
+    /// Einrichtungshilfe schon gezeigt (bzw. bestehende Installation)
+    pub setup_done: bool,
 }
+
+/// Umschalttasten für Tastenkürzel
+pub const MOD_CTRL: u8 = 1;
+pub const MOD_SHIFT: u8 = 2;
+pub const MOD_ALT: u8 = 4;
+/// Standard für den Mini-Modus: Strg + M
+pub const MINI_KEY_DEFAULT: (u8, u16) = (MOD_CTRL, 0x4D);
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
 pub const AUTO_SIZE: (u32, u32) = (2160, 2160);
@@ -108,7 +124,8 @@ impl Settings {
             }
         }
         let file = dir.join("einstellungen.txt");
-        if !file.exists() {
+        let fresh = !file.exists();
+        if fresh {
             let _ = fs::write(&file, DEFAULT);
         }
         let mut text = fs::read_to_string(&file).unwrap_or_else(|_| DEFAULT.to_string());
@@ -120,7 +137,10 @@ impl Settings {
             text.push_str("drehrichtung=rechts\n");
             let _ = fs::write(&file, &text);
         }
-        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0 };
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, setup_done: false };
+        // Bestehende Installation (Datei schon von einer älteren Version gespeichert, die „einrichtung“ noch
+        // nicht kannte): keine Einrichtungshilfe mehr. Neue Versionen schreiben immer einrichtung=fertig/offen.
+        let mut setup_seen = !fresh && text.contains("lautstaerke=");
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -165,6 +185,22 @@ impl Settings {
                 "modell" if v.starts_with("iPhone") => s.last_model = Some(v.to_string()),
                 k if k.starts_with("farbe_") && !v.is_empty() => s.colors.push((k["farbe_".len()..].to_string(), v.to_string())),
                 "fotos_drehen" => s.media_rotate = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
+                "einrichtung" => setup_seen = v.eq_ignore_ascii_case("fertig"),
+                "mini_taste" => {
+                    if let Some((m, k)) = v.split_once(',') {
+                        if let (Ok(m), Ok(k)) = (m.trim().parse::<u8>(), k.trim().parse::<u16>()) {
+                            if k > 0 && k < 256 {
+                                s.mini_key = (m & (MOD_CTRL | MOD_SHIFT | MOD_ALT), k);
+                            }
+                        }
+                    }
+                }
+                "mini_fenster" => {
+                    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if p.len() == 3 && p[2] > 40.0 {
+                        s.mini = Some((p[0] as i32, p[1] as i32, p[2]));
+                    }
+                }
                 "fenster" => {
                     let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if p.len() == 3 && p[2] > 50.0 {
@@ -174,6 +210,7 @@ impl Settings {
                 _ => {}
             }
         }
+        s.setup_done = setup_seen;
         s
     }
 
@@ -211,6 +248,13 @@ impl Settings {
         if let Some(m) = &self.last_model {
             text += &format!("modell={m}\n");
         }
+        if self.mini_key != MINI_KEY_DEFAULT {
+            text += &format!("mini_taste={},{}\n", self.mini_key.0, self.mini_key.1);
+        }
+        if let Some((x, y, w)) = self.mini {
+            text += &format!("mini_fenster={x},{y},{w:.0}\n");
+        }
+        text += if self.setup_done { "einrichtung=fertig\n" } else { "einrichtung=offen\n" };
         for (id, name) in &self.colors {
             text += &format!("farbe_{id}={name}\n");
         }
