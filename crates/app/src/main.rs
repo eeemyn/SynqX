@@ -672,6 +672,14 @@ pub struct App {
     stream_size: (u32, u32),
     /// H.265 ließ sich auf diesem PC nicht abspielen: bis zum Neustart nur noch H.264 anbieten
     hevc_broken: bool,
+    /// der laufende AirPlay-Dienst bietet H.265 an
+    bridge_h265: bool,
+    /// das iPhone hat in dieser Sitzung H.265 verlangt: ab jetzt immer anbieten
+    want_h265: bool,
+    /// das iPhone verlangt H.265, das lässt sich hier aber nicht abspielen (Hinweis auf dem Warte-Bildschirm)
+    need_hevc: bool,
+    /// USB-Kabel ein-/ausgesteckt: prüfen, ob der Dienst mit/ohne H.265 neu starten muss
+    h265_check: bool,
     /// Decoder ließ sich für diesen Videostrom nicht anlegen (nicht bei jedem Bild neu versuchen)
     decoder_failed: bool,
     /// Standby/Bildschirmschoner gerade gesperrt
@@ -826,6 +834,10 @@ impl App {
             stream_h265: false,
             stream_size: (0, 0),
             hevc_broken: false,
+            bridge_h265: false,
+            want_h265: false,
+            need_hevc: false,
+            h265_check: false,
             decoder_failed: false,
             awake: false,
             mini: false,
@@ -1095,7 +1107,22 @@ impl App {
         if usb != self.usb_logged {
             self.usb_logged = usb;
             self.settings.log(if usb { "iPhone-Hotspot per USB-Kabel erkannt" } else { "USB-Hotspot nicht mehr da" });
+            self.h265_check = true;
+            if !usb {
+                self.need_hevc = false;
+            }
             self.dirty = true;
+        }
+        // Per USB-Kabel schickt das iPhone (ab iOS 27) nur H.265: Dienst passend neu starten,
+        // aber nie mitten in einer Verbindung (dann beim nächsten Durchlauf nach dem Trennen)
+        if self.h265_check && !self.connected && !self.android_on && self.bridge.is_some() && self.restart_at.is_none() {
+            self.h265_check = false;
+            let want = self.offer_h265();
+            if want != self.bridge_h265 {
+                self.settings.log(if want { "AirPlay-Dienst startet mit H.265 neu (USB-Kabel)" } else { "AirPlay-Dienst startet ohne H.265 neu" });
+                self.bridge = None;
+                self.start_bridge();
+            }
         }
         if self.menu.as_ref().is_some_and(|m| m.page == 2) {
             // Netzwerk in Windows umgestellt (der Netz-Thread meldet das): gleich neu prüfen
@@ -2200,6 +2227,19 @@ impl App {
                     format!("In „{net}“ findet das iPhone den PC evtl. nicht.\nWindows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk"),
                 )
             }
+        } else if self.bridge.is_some() && self.need_hevc {
+            // iPhone schickt H.265 (per USB-Kabel ab iOS 27), dieser PC kann es nicht abspielen
+            if english() {
+                (
+                    "iPhone sends H.265".to_string(),
+                    "Install “HEVC Video Extensions” from the Microsoft Store\nor connect without cable over Wi-Fi".to_string(),
+                )
+            } else {
+                (
+                    "iPhone schickt H.265".to_string(),
+                    "„HEVC-Videoerweiterungen“ aus dem Microsoft Store installieren\noder ohne Kabel per WLAN verbinden".to_string(),
+                )
+            }
         } else if self.bridge.is_some() {
             let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
             match (english(), usb) {
@@ -2299,6 +2339,14 @@ impl App {
         ));
     }
 
+    /// Soll der AirPlay-Dienst H.265 anbieten? Ja, wenn eingestellt, wenn das iPhone per USB-Kabel
+    /// verbunden ist (iOS 27 schickt dort nur H.265) oder wenn das iPhone es schon einmal verlangt hat –
+    /// aber nur, wenn dieser PC H.265 abspielen kann.
+    fn offer_h265(&self) -> bool {
+        let wanted = self.settings.h265 || self.want_h265 || self.usb.load(std::sync::atomic::Ordering::Relaxed);
+        wanted && !self.hevc_broken && decoder::hevc_available()
+    }
+
     fn start_bridge(&mut self) {
         let exe_dir = std::env::current_exe()
             .ok()
@@ -2327,7 +2375,7 @@ impl App {
             pin: self.settings.pin,
             size: self.settings.size,
             fps: self.settings.fps,
-            h265: self.settings.h265 && !self.hevc_broken && decoder::hevc_available(),
+            h265: self.offer_h265(),
             debug: self.settings.debug_log,
             dll_dirs,
         };
@@ -2366,8 +2414,9 @@ impl App {
         match result {
             Ok(b) => {
                 self.bridge = Some(b);
+                self.bridge_h265 = opts.h265;
                 self.problem = None;
-                self.settings.log("AirPlay-Dienst gestartet");
+                self.settings.log(if opts.h265 { "AirPlay-Dienst gestartet (mit H.265)" } else { "AirPlay-Dienst gestartet" });
             }
             Err(e) => {
                 self.problem = Some(format!("{} {e}", tr("AirPlay-Dienst startet nicht:", "AirPlay service does not start:")));
@@ -2601,6 +2650,7 @@ impl App {
                         | airplay::Event::Disconnected
                         | airplay::Event::Reset
                         | airplay::Event::Volume(_)
+                        | airplay::Event::NeedH265
                 )
             {
                 continue; // iPhone während Android-Spiegelung ignorieren
@@ -2623,6 +2673,30 @@ impl App {
                     }
                 }
                 airplay::Event::Ready(_) => self.problem = None,
+                airplay::Event::NeedH265 => {
+                    // Das iPhone schickt kein H.264 (z. B. per USB-Kabel ab iOS 27), der Dienst bot H.265 nicht an:
+                    // ohne Bild bricht das iPhone nach ~30 s ab. Gleich trennen und mit H.265 neu starten.
+                    let can = !self.hevc_broken && decoder::hevc_available();
+                    if can && !self.bridge_h265 {
+                        self.settings.log("iPhone verlangt H.265, AirPlay-Dienst startet mit H.265 neu");
+                        self.want_h265 = true;
+                        self.pair_note = Some((
+                            tr("Umstellung auf H.265", "Switching to H.265").into(),
+                            tr("Das iPhone schickt H.265. Bitte am iPhone neu verbinden.", "The iPhone sends H.265. Please reconnect on the iPhone.").into(),
+                            Instant::now(),
+                        ));
+                    } else {
+                        self.settings.log(if self.hevc_broken {
+                            "iPhone verlangt H.265, das lässt sich auf diesem PC nicht abspielen"
+                        } else {
+                            "iPhone verlangt H.265, aber die HEVC-Videoerweiterung fehlt"
+                        });
+                        self.need_hevc = true;
+                    }
+                    self.bridge = None;
+                    self.on_disconnected();
+                    self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+                }
                 airplay::Event::Connected => self.connected = true,
                 airplay::Event::Stall(on) => {
                     if on && self.connected && !self.stalled {
@@ -2684,6 +2758,7 @@ impl App {
                 }
                 airplay::Event::Codec { h265, width, height } => {
                     self.stream_h265 = h265;
+                    self.need_hevc = false;
                     self.stream_size = (width as u32, height as u32);
                     self.decoder_failed = false;
                     self.settings.log(if h265 { "Videoformat: H.265" } else { "Videoformat: H.264" });

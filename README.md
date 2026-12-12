@@ -80,6 +80,8 @@ floating window that looks exactly like your phone. View only – no remote cont
 1. Install **Apple Devices** (Microsoft Store) or iTunes for the USB driver.
 2. iPhone: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
 3. Set the new "iPhone" network to **Private** in Windows and connect via Screen Mirroring as usual.
+4. Since iOS 27 the iPhone sends only H.265 over the cable. Windows needs the **HEVC Video Extensions**
+   (Microsoft Store) for that; SynqX then switches to H.265 by itself.
 </details>
 
 <details>
@@ -210,6 +212,8 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 1. Am PC **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (USB-Treiber).
 2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
 3. Das neue Netzwerk „iPhone“ in Windows auf **Privat** stellen und wie gewohnt verbinden.
+4. Seit iOS 27 schickt das iPhone übers Kabel nur H.265. Dafür braucht Windows die **HEVC-Videoerweiterung**
+   (Microsoft Store); SynqX stellt dann selbst auf H.265 um.
 </details>
 
 <details>

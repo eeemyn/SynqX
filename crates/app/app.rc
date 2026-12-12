@@ -13,8 +13,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "SynqX - iPhone & Android mirroring for Windows"
       VALUE "ProductName", "SynqX"
-      VALUE "FileVersion", "1.5.0"
-      VALUE "ProductVersion", "1.5.0"
+      VALUE "FileVersion", "1.5.1"
+      VALUE "ProductVersion", "1.5.1"
       VALUE "LegalCopyright", "GPL-3.0-or-later"
       VALUE "OriginalFilename", "SynqX.exe"
     END

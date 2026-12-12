@@ -38,7 +38,7 @@ body:
     attributes:
       label: "SynqX version"
       description: "Shown in the error report, or in Windows → Apps / Steht im Fehlerbericht oder unter Windows → Apps"
-      placeholder: "1.5.0"
+      placeholder: "1.5.1"
     validations:
       required: true
   - type: textarea
