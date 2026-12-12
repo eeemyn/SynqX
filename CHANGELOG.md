@@ -8,6 +8,12 @@
   the iPhone is connected by cable (if Windows can play H.265, i.e. the HEVC Video Extensions are installed).
   If the iPhone still asks for H.265, SynqX switches over by itself and asks you to reconnect once.
   Without the HEVC Video Extensions the waiting screen now says what is missing instead of failing silently.
+- **iPhone Duo frame corrected (closed).** The bezel around the outer display was drawn about 5 mm wide all round,
+  which made the closed phone look wrong. It now follows Apple's specifications (84.1 × 117.8 mm body, 5.4″ display
+  with 1398 × 2034 pixels at 460 ppi): thin 2.75 mm bezel, the hinge on the left with a slightly wider metal strip and
+  almost square screen corners on that side, large rounded corners on the right, the round camera hole in the top
+  right corner (always visible, like on the real phone) and the buttons on the right edge. Open, the under-display
+  camera is no longer drawn as a Dynamic Island.
 
 **Deutsch**
 - **Behoben: iPhone per USB-Kabel zeigte kein Bild** (iOS 27, z. B. iPhone 17 Pro). Übers Kabel (Persönlicher Hotspot)
@@ -16,6 +22,12 @@
   sobald das iPhone per Kabel verbunden ist (wenn Windows H.265 abspielen kann, also die HEVC-Videoerweiterung
   installiert ist). Verlangt das iPhone trotzdem H.265, stellt SynqX selbst um und bittet einmal ums Neuverbinden.
   Ohne HEVC-Videoerweiterung sagt der Warte-Bildschirm jetzt, was fehlt, statt still zu scheitern.
+- **iPhone-Duo-Rahmen korrigiert (zugeklappt).** Der Rand um den Außenbildschirm war rundum etwa 5 mm breit
+  gezeichnet, dadurch sah das zugeklappte Handy falsch aus. Jetzt nach Apples technischen Daten (Gehäuse
+  84,1 × 117,8 mm, 5,4″-Bildschirm mit 1398 × 2034 Pixeln bei 460 ppi): schmaler Rand von 2,75 mm, Scharnier links mit
+  etwas breiterer Metallleiste und fast eckigen Bildschirmecken auf dieser Seite, rechts große runde Ecken, das runde
+  Kameraloch oben rechts (immer sichtbar wie am echten Gerät) und die Tasten am rechten Rand. Aufgeklappt wird die
+  Kamera unter dem Display nicht mehr als Dynamic Island gezeichnet.
 
 ## 1.5.0 (10.12.2026)
 **English**

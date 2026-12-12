@@ -27,6 +27,33 @@ pub struct Anzeige {
     pub zoll: f32,
     /// Eckradius des Bildschirms ÷ Bildschirmbreite
     pub ecke: f32,
+    /// Feste Ränder in mm statt gleichmäßigem Rand (faltbares iPhone zugeklappt)
+    pub rand: Option<Rand>,
+    /// Frontkamera: wie beim Stil üblich, keine (unter dem Display) oder ein Kameraloch
+    pub kamera: Kamera,
+}
+
+/// Ränder um den Bildschirm in mm (hochkant, Vorderseite)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rand {
+    /// Seite mit dem Scharnier (links)
+    pub scharnier: f32,
+    /// gegenüberliegende Seite (rechts)
+    pub seite: f32,
+    /// oben und unten
+    pub oben: f32,
+    /// Eckradius des Bildschirms auf der Scharnierseite ÷ Bildschirmbreite
+    pub ecke_scharnier: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kamera {
+    /// Dynamic Island bzw. Notch je nach Stil
+    Stil,
+    /// unsichtbar unter dem Display
+    Keine,
+    /// rundes Kameraloch: Mitte als Anteil von Bildschirmbreite/-höhe, Durchmesser in mm
+    Loch { x: f32, y: f32, d: f32 },
 }
 
 impl Anzeige {
@@ -72,7 +99,7 @@ const fn fw(name: &'static str, rand: u32) -> Farbe {
     Farbe { name, rand, front: 0xf3f3f1 }
 }
 const fn a(w: f32, h: f32, px: (u32, u32), zoll: f32, ecke: f32) -> Anzeige {
-    Anzeige { w, h, px, zoll, ecke }
+    Anzeige { w, h, px, zoll, ecke, rand: None, kamera: Kamera::Stil }
 }
 
 // Eckradien (Punkte ÷ Breite in Punkten)
@@ -161,14 +188,35 @@ pub static MODELLE: &[Modell] = &[
     m(&["iPhone18,5"], "iPhone 17e", NO, a(71.5, 146.7, (1170, 2532), 6.1, E_12), false, F_17E),
     m(&["iPhone19,2"], "iPhone 18 Pro", DI, a(71.9, 150.0, (1206, 2622), 6.3, E_16P), true, F_18P),
     m(&["iPhone19,3", "iPhone19,7"], "iPhone 18 Pro Max", DI, a(78.0, 163.4, (1320, 2868), 6.9, E_16PMAX), true, F_18P),
-    // Faltbar: zugeklappt 84,1 × 117,8 mm (5,4″, 1398 × 2034), aufgeklappt 164,6 × 117,8 mm (7,6″, 2670 × 1878).
-    // Aufgeklappt wird es hier hochkant gehalten gemessen (117,8 × 164,6). Eckradien geschätzt.
+    // Faltbar (Apple Technische Daten): zugeklappt 84,1 × 117,8 mm, Außenbildschirm 5,4″ 1398 × 2034 bei 460 ppi
+    // (= 77,2 × 112,3 mm); aufgeklappt 164,6 × 117,8 mm, Innenbildschirm 7,6″ 1878 × 2670 bei 430 ppi (= 110,9 × 157,7 mm).
+    // Zugeklappt ist es ein breites „Reisepass“-Format (1,4 : 1). Das Scharnier sitzt links: dort ist der Rand breiter
+    // und die Bildschirmecken sind fast eckig, rechts groß gerundet (Pressebilder). Die Außenkamera ist ein Loch
+    // oben rechts, auf einer Linie mit den Bedienelementen am rechten Rand (Apple HIG „Designing for iPhone Duo“).
+    // Die Innenkamera liegt unter dem Display und ist nicht zu sehen.
+    // Aufgeklappt wird es hier hochkant gehalten gemessen (117,8 × 164,6), Falz quer in der Mitte.
     Modell {
         ids: &["iPhone19,4"],
         name: "iPhone Duo",
         style: DI,
-        aussen: a(84.1, 117.8, (1398, 2034), 5.4, 0.12),
-        innen: Some(a(117.8, 164.6, (1878, 2670), 7.6, 0.07)),
+        aussen: Anzeige {
+            w: 84.1,
+            h: 117.8,
+            px: (1398, 2034),
+            zoll: 5.4,
+            ecke: 0.115,
+            rand: Some(Rand { scharnier: 4.17, seite: 2.75, oben: 2.75, ecke_scharnier: 0.03 }),
+            kamera: Kamera::Loch { x: 0.896, y: 0.113, d: 4.6 },
+        },
+        innen: Some(Anzeige {
+            w: 117.8,
+            h: 164.6,
+            px: (1878, 2670),
+            zoll: 7.6,
+            ecke: 0.07,
+            rand: None,
+            kamera: Kamera::Keine,
+        }),
         kamera_taste: false,
         farben: F_DUO,
     },
@@ -192,6 +240,29 @@ pub struct Geo {
     pub screen_r: f32,
     /// sichtbare Metallkante
     pub rim: f32,
+    /// zusätzlicher Rand auf der Scharnierseite (links), 0 bei normalen iPhones
+    pub hinge: f32,
+    /// Eckradius des Bildschirms auf der Scharnierseite ÷ Bildschirmbreite (sonst = screen_r)
+    pub screen_r_hinge: f32,
+    /// Eckradius des Gehäuses auf der Scharnierseite (sonst = body_r)
+    pub body_r_hinge: f32,
+}
+
+impl Geo {
+    /// Normales Gehäuse: rundum gleiche Ecken, kein Scharnier
+    pub const fn even(side: f32, chin: f32, body_r: f32, screen_r: f32, rim: f32) -> Geo {
+        Geo { side, chin, body_r, screen_r, rim, hinge: 0.0, screen_r_hinge: screen_r, body_r_hinge: body_r }
+    }
+
+    /// Bildschirmbreite als Anteil der Gehäusebreite
+    pub fn screen_w(&self) -> f32 {
+        1.0 - 2.0 * self.side - self.hinge
+    }
+
+    /// Gehäuse Höhe/Breite bei Bildschirm-Seitenverhältnis `aspect` (Höhe/Breite)
+    pub fn ratio(&self, aspect: f32) -> f32 {
+        self.screen_w() * aspect + 2.0 * self.side + 2.0 * self.chin
+    }
 }
 
 impl Anzeige {
@@ -202,13 +273,29 @@ impl Anzeige {
             let sw = self.zoll * 25.4 / (1.0 + asp * asp).sqrt();
             let side = ((self.w - sw) / 2.0).max(1.0);
             let chin = ((self.h - sw * asp) / 2.0 - side).max(0.0);
-            Geo { side: side / self.w, chin: chin / self.w, body_r: 0.16, screen_r: 0.0, rim: 0.6 / self.w }
+            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.6 / self.w)
+        } else if let Some(r) = self.rand {
+            // feste Ränder (faltbar zugeklappt): Scharnierseite breiter, Ecken dort fast eckig
+            let side = r.seite / self.w;
+            let hinge = (r.scharnier - r.seite).max(0.0) / self.w;
+            let chin = (r.oben - r.seite).max(0.0) / self.w;
+            let sw = 1.0 - 2.0 * side - hinge;
+            Geo {
+                side,
+                chin,
+                body_r: self.ecke * sw + side,
+                screen_r: self.ecke,
+                rim: 1.1 / self.w,
+                hinge,
+                screen_r_hinge: r.ecke_scharnier,
+                body_r_hinge: r.ecke_scharnier * sw + side,
+            }
         } else {
             // gleichmäßiger Rand rundum, so dass Bildschirm-Seitenverhältnis und Gehäusemaße passen
             let side = ((asp * self.w - self.h) / (2.0 * (asp - 1.0))).clamp(1.2, 6.0);
             let sw = 1.0 - 2.0 * side / self.w;
             let screen_r = self.ecke;
-            Geo { side: side / self.w, chin: 0.0, body_r: screen_r * sw + side / self.w, screen_r, rim: 1.1 / self.w }
+            Geo::even(side / self.w, 0.0, screen_r * sw + side / self.w, screen_r, 1.1 / self.w)
         }
     }
 }
@@ -222,13 +309,43 @@ mod tests {
         for m in MODELLE {
             for d in [Some(m.aussen), m.innen].into_iter().flatten() {
                 let g = d.geo();
-                let ratio = (1.0 - 2.0 * g.side) * d.aspect() + 2.0 * g.side + 2.0 * g.chin;
+                let ratio = g.ratio(d.aspect());
                 let echt = d.h / d.w;
                 assert!((ratio - echt).abs() / echt < 0.04, "{}: {ratio} statt {echt}", m.name);
+                if d.rand.is_some() {
+                    // feste Ränder müssen genau aufgehen (Bildschirm aus Pixeln und ppi)
+                    assert!((ratio - echt).abs() / echt < 0.005, "{}: {ratio} statt {echt}", m.name);
+                }
                 assert!(g.side > 0.01 && g.side < 0.09, "{}: Rand {}", m.name, g.side);
             }
             assert!(!m.farben.is_empty() && m.farben.len() <= 6, "{}", m.name);
         }
         assert_eq!(finden("iPhone18,1").unwrap().name, "iPhone 17 Pro");
+    }
+
+    #[test]
+    fn iphone_duo_zugeklappt() {
+        let m = finden("iPhone19,4").unwrap();
+        let d = m.aussen;
+        // Reisepass-Format: Gehäuse 1,4 : 1, Bildschirm 1398 × 2034
+        assert!((d.h / d.w - 1.40).abs() < 0.01);
+        let g = d.geo();
+        // Bildschirmbreite in mm muss zur Pixelbreite bei 460 ppi passen (77,2 mm)
+        let sw_mm = g.screen_w() * d.w;
+        assert!((sw_mm - 1398.0 / 460.0 * 25.4).abs() < 0.3, "{sw_mm}");
+        // Rand oben/unten = (117,8 − 112,3) / 2
+        let top_mm = (g.side + g.chin) * d.w;
+        assert!((top_mm - 2.75).abs() < 0.1, "{top_mm}");
+        // Scharnierseite: breiterer Rand, kleinere Ecken
+        assert!(g.hinge > 0.0 && g.screen_r_hinge < g.screen_r && g.body_r_hinge < g.body_r);
+        assert!(matches!(d.kamera, Kamera::Loch { x, y, .. } if x > 0.8 && y < 0.2));
+        // aufgeklappt: Kamera unter dem Display, gleichmäßiger Rand
+        let i = m.innen.unwrap();
+        assert_eq!(i.kamera, Kamera::Keine);
+        assert_eq!(i.geo().hinge, 0.0);
+        // Normale iPhones bleiben unverändert symmetrisch
+        let p = finden("iPhone18,1").unwrap().aussen.geo();
+        assert_eq!(p.hinge, 0.0);
+        assert_eq!(p.screen_r_hinge, p.screen_r);
     }
 }
