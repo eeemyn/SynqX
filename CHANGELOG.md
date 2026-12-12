@@ -1,5 +1,22 @@
 # Changelog / Änderungen
 
+## 1.5.1 (12.12.2026)
+**English**
+- **Fixed: iPhone via USB cable showed no picture** (iOS 27, e.g. iPhone 17 Pro). Over the cable (Personal Hotspot) the
+  iPhone now only sends H.265 video, but SynqX offered H.265 only when it was chosen in the settings – the iPhone
+  connected, no picture appeared and it gave up after about 30 seconds. Now SynqX offers H.265 automatically as soon as
+  the iPhone is connected by cable (if Windows can play H.265, i.e. the HEVC Video Extensions are installed).
+  If the iPhone still asks for H.265, SynqX switches over by itself and asks you to reconnect once.
+  Without the HEVC Video Extensions the waiting screen now says what is missing instead of failing silently.
+
+**Deutsch**
+- **Behoben: iPhone per USB-Kabel zeigte kein Bild** (iOS 27, z. B. iPhone 17 Pro). Übers Kabel (Persönlicher Hotspot)
+  schickt das iPhone jetzt nur noch H.265, SynqX bot H.265 aber nur an, wenn es in den Einstellungen gewählt war – das
+  iPhone verband sich, es kam kein Bild und nach etwa 30 Sekunden brach es ab. Jetzt bietet SynqX H.265 automatisch an,
+  sobald das iPhone per Kabel verbunden ist (wenn Windows H.265 abspielen kann, also die HEVC-Videoerweiterung
+  installiert ist). Verlangt das iPhone trotzdem H.265, stellt SynqX selbst um und bittet einmal ums Neuverbinden.
+  Ohne HEVC-Videoerweiterung sagt der Warte-Bildschirm jetzt, was fehlt, statt still zu scheitern.
+
 ## 1.5.0 (10.12.2026)
 **English**
 - **Mini mode:** SynqX shrinks to a small borderless window in a corner of the screen that shows only the picture –

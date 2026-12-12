@@ -1,6 +1,6 @@
 @echo off
 REM Baut die fertige Installationsdatei für Freunde:
-REM   paket\Ausgabe\SynqX-Setup-1.5.0.exe
+REM   paket\Ausgabe\SynqX-Setup-1.5.1.exe
 REM Voraussetzungen wie beim Entwickeln: MSYS2 + UxPlay (Phase 1), Rust.
 REM Inno Setup wird bei Bedarf automatisch per winget installiert.
 setlocal
@@ -66,7 +66,7 @@ if not defined ISCC goto kein_iscc
 if errorlevel 1 goto fehler
 
 echo.
-echo FERTIG: paket\Ausgabe\SynqX-Setup-1.5.0.exe
+echo FERTIG: paket\Ausgabe\SynqX-Setup-1.5.1.exe
 echo Diese eine Datei an deine Freunde schicken.
 REM Auf GitHub (Actions, CI=true) kein Explorer und kein Warten auf Tastendruck
 if not defined CI explorer paket\Ausgabe

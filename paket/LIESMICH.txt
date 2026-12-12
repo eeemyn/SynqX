@@ -1,4 +1,4 @@
-﻿SynqX 1.5.0
+﻿SynqX 1.5.1
 ===========
 
 Zeigt dein iPhone (per AirPlay über WLAN) oder Android-Handy auf dem PC an.

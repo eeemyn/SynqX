@@ -43,6 +43,8 @@ pub enum Event {
     Notice(Option<String>),
     /// Verbindung stockt: seit einigen Sekunden keine Rückmeldung vom iPhone (true) bzw. wieder da (false)
     Stall(bool),
+    /// Das iPhone will H.265 schicken, der Dienst bietet es aber nicht an (z. B. per USB-Kabel ab iOS 27)
+    NeedH265,
 }
 
 pub struct Bridge {
@@ -175,6 +177,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>))
             9 => on_event(Event::Reset),
             10 => on_event(Event::Ready(String::from_utf8_lossy(&buf).into_owned())),
             11 if len >= 1 => on_event(Event::Stall(buf[0] != 0)),
+            12 => on_event(Event::NeedH265),
             _ => {}
         }
     }

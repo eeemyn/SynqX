@@ -19,6 +19,7 @@
  *   9  RESET      (leer)  Video beendet / neu starten
  *  10  READY      name    Dienst ist im Netzwerk sichtbar
  *  11  STALL      u8      1 = seit 5 s keine Rückmeldung vom iPhone (WLAN weg?), 0 = wieder da
+ *  12  NEED_H265  (leer)  iPhone will H.265 schicken, Dienst läuft aber ohne --h265 (z. B. per USB-Kabel)
  *
  * Aufruf:  airplay-bridge --name NAME --data ORDNER [--pin] [--size BxH] [--fps N]
  *
@@ -67,6 +68,7 @@ enum {
     MSG_RESET = 9,
     MSG_READY = 10,
     MSG_STALL = 11,
+    MSG_NEED_H265 = 12,
 };
 
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -402,6 +404,9 @@ static int log_level = LOGGER_INFO;
 
 static void cb_log(void *cls, int level, const char *msg) {
     if (level <= log_level) logf_("%s", msg);
+    /* UxPlay meldet so, dass das iPhone kein H.264 schickt (iOS 27 per USB-Kabel schickt H.265),
+       Feature-Bit 42 aber fehlt: App Bescheid geben, damit sie den Dienst mit H.265 neu startet */
+    if (msg && strstr(msg, "SupportsScreenMultiCodec")) send_msg(MSG_NEED_H265, NULL, 0);
 }
 
 #ifdef _WIN32
