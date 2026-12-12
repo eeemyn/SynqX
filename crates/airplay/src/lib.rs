@@ -183,12 +183,16 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>))
     }
 }
 
-/// Sucht `airplay-bridge.exe`: neben der App, oder im Projektordner `bridge/build`.
+/// Sucht `airplay-bridge(.exe)`: neben der App, oder im Projektordner `bridge/build`
+/// (macOS/Linux: `bridge/build-unix` aus `paket/unix-bauen.sh`).
 pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "airplay-bridge.exe" } else { "airplay-bridge" };
     let mut candidates = vec![exe_dir.join(name)];
     // target/release/SynqX.exe → Projektordner ist zwei Ebenen höher
     if let Some(root) = exe_dir.parent().and_then(|p| p.parent()) {
+        if !cfg!(windows) {
+            candidates.push(root.join("bridge").join("build-unix").join(name));
+        }
         candidates.push(root.join("bridge").join("build").join(name));
     }
     candidates.into_iter().find(|p| p.exists())

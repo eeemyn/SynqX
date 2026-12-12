@@ -1,13 +1,17 @@
 # Changelog / Änderungen
 
-## 1.5.1 (12.12.2026)
+## 1.6.0
 **English**
-- **Fixed: iPhone via USB cable showed no picture** (iOS 27, e.g. iPhone 17 Pro). Over the cable (Personal Hotspot) the
-  iPhone now only sends H.265 video, but SynqX offered H.265 only when it was chosen in the settings – the iPhone
-  connected, no picture appeared and it gave up after about 30 seconds. Now SynqX offers H.265 automatically as soon as
-  the iPhone is connected by cable (if Windows can play H.265, i.e. the HEVC Video Extensions are installed).
-  If the iPhone still asks for H.265, SynqX switches over by itself and asks you to reconnect once.
-  Without the HEVC Video Extensions the waiting screen now says what is missing instead of failing silently.
+- **New: SynqX for macOS and Linux.** Every release now contains three downloads: the Windows setup, a macOS app
+  (`SynqX-<version>-macos.zip`, Apple Silicon M1 or newer, macOS 12+) and a Linux AppImage
+  (`SynqX-<version>-linux-x86_64.AppImage`, Ubuntu 22.04+, Debian 12+, Fedora 36+ and others). They work like the
+  Windows version: iPhone over Wi-Fi or USB cable (Personal Hotspot), Android over USB or wireless pairing, the real
+  device frame for every model, sound with volume control, smoothing against Wi-Fi stutter, photo/video mode,
+  rotation, full screen, mini mode, the same settings and shortcuts (on the Mac with ⌘ instead of Ctrl) and updates
+  from GitHub – each app downloads its own file and replaces itself. The picture is decoded with FFmpeg, on the Mac
+  on the graphics chip (VideoToolbox). The Windows version is unchanged.
+  The Mac app is not signed by Apple (that needs a paid developer account): macOS asks once on the first start –
+  see the README for the two clicks it takes.
 - **iPhone Duo frame corrected (closed).** The bezel around the outer display was drawn about 5 mm wide all round,
   which made the closed phone look wrong. It now follows Apple's specifications (84.1 × 117.8 mm body, 5.4″ display
   with 1398 × 2034 pixels at 460 ppi): thin 2.75 mm bezel, the hinge on the left with a slightly wider metal strip and
@@ -16,18 +20,39 @@
   camera is no longer drawn as a Dynamic Island.
 
 **Deutsch**
-- **Behoben: iPhone per USB-Kabel zeigte kein Bild** (iOS 27, z. B. iPhone 17 Pro). Übers Kabel (Persönlicher Hotspot)
-  schickt das iPhone jetzt nur noch H.265, SynqX bot H.265 aber nur an, wenn es in den Einstellungen gewählt war – das
-  iPhone verband sich, es kam kein Bild und nach etwa 30 Sekunden brach es ab. Jetzt bietet SynqX H.265 automatisch an,
-  sobald das iPhone per Kabel verbunden ist (wenn Windows H.265 abspielen kann, also die HEVC-Videoerweiterung
-  installiert ist). Verlangt das iPhone trotzdem H.265, stellt SynqX selbst um und bittet einmal ums Neuverbinden.
-  Ohne HEVC-Videoerweiterung sagt der Warte-Bildschirm jetzt, was fehlt, statt still zu scheitern.
+- **Neu: SynqX für macOS und Linux.** Jedes Release enthält jetzt drei Downloads: das Windows-Setup, eine Mac-App
+  (`SynqX-<Version>-macos.zip`, Apple Silicon ab M1, ab macOS 12) und ein Linux-AppImage
+  (`SynqX-<Version>-linux-x86_64.AppImage`, Ubuntu ab 22.04, Debian ab 12, Fedora ab 36 u. a.). Sie können dasselbe
+  wie die Windows-Version: iPhone per WLAN oder USB-Kabel (Persönlicher Hotspot), Android per USB oder kabellos, echter
+  Gerätrahmen je Modell, Ton mit Lautstärkeregler, Glättung gegen WLAN-Ruckler, Foto-/Video-Modus, Drehen, Vollbild,
+  Mini-Modus, dieselben Einstellungen und Tastenkürzel (am Mac mit ⌘ statt Strg) und Updates über GitHub – jede App
+  lädt ihre eigene Datei und ersetzt sich selbst. Das Bild wird mit FFmpeg dekodiert, am Mac auf dem Grafikchip
+  (VideoToolbox). Die Windows-Version bleibt unverändert.
+  Die Mac-App ist nicht von Apple signiert (dafür bräuchte es ein bezahltes Entwicklerkonto): macOS fragt beim
+  ersten Start einmal nach – im README steht, welche zwei Klicks nötig sind.
 - **iPhone-Duo-Rahmen korrigiert (zugeklappt).** Der Rand um den Außenbildschirm war rundum etwa 5 mm breit
   gezeichnet, dadurch sah das zugeklappte Handy falsch aus. Jetzt nach Apples technischen Daten (Gehäuse
   84,1 × 117,8 mm, 5,4″-Bildschirm mit 1398 × 2034 Pixeln bei 460 ppi): schmaler Rand von 2,75 mm, Scharnier links mit
   etwas breiterer Metallleiste und fast eckigen Bildschirmecken auf dieser Seite, rechts große runde Ecken, das runde
   Kameraloch oben rechts (immer sichtbar wie am echten Gerät) und die Tasten am rechten Rand. Aufgeklappt wird die
   Kamera unter dem Display nicht mehr als Dynamic Island gezeichnet.
+
+## 1.5.1 (12.12.2026)
+**English**
+- **Fixed: iPhone via USB cable showed no picture** (iOS 27, e.g. iPhone 17 Pro). Over the cable (Personal Hotspot) the
+  iPhone now only sends H.265 video, but SynqX offered H.265 only when it was chosen in the settings – the iPhone
+  connected, no picture appeared and it gave up after about 30 seconds. Now SynqX offers H.265 automatically as soon as
+  the iPhone is connected by cable (if Windows can play H.265, i.e. the HEVC Video Extensions are installed).
+  If the iPhone still asks for H.265, SynqX switches over by itself and asks you to reconnect once.
+  Without the HEVC Video Extensions the waiting screen now says what is missing instead of failing silently.
+
+**Deutsch**
+- **Behoben: iPhone per USB-Kabel zeigte kein Bild** (iOS 27, z. B. iPhone 17 Pro). Übers Kabel (Persönlicher Hotspot)
+  schickt das iPhone jetzt nur noch H.265, SynqX bot H.265 aber nur an, wenn es in den Einstellungen gewählt war – das
+  iPhone verband sich, es kam kein Bild und nach etwa 30 Sekunden brach es ab. Jetzt bietet SynqX H.265 automatisch an,
+  sobald das iPhone per Kabel verbunden ist (wenn Windows H.265 abspielen kann, also die HEVC-Videoerweiterung
+  installiert ist). Verlangt das iPhone trotzdem H.265, stellt SynqX selbst um und bittet einmal ums Neuverbinden.
+  Ohne HEVC-Videoerweiterung sagt der Warte-Bildschirm jetzt, was fehlt, statt still zu scheitern.
 
 ## 1.5.0 (10.12.2026)
 **English**

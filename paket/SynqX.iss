@@ -1,8 +1,8 @@
 ﻿; Installer für SynqX (Inno Setup 6), früher „iPhoneSpiegel“
-; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\SynqX-Setup-1.5.1.exe
+; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\SynqX-Setup-1.6.0.exe
 
 #define AppName "SynqX"
-#define AppVersion "1.5.1"
+#define AppVersion "1.6.0"
 
 [Setup]
 AppId={{6C1E0B5A-3F2D-4E8B-9A41-1F0D7E2C5B93}

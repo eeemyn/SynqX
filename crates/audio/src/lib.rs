@@ -1,4 +1,4 @@
-//! Ton-Ausgabe für SynqX: PCM (s16, Stereo, 44,1 kHz) über WASAPI.
+//! Ton-Ausgabe für SynqX: PCM (s16, Stereo, 44,1 kHz) über WASAPI (Windows) bzw. cpal (macOS, Linux).
 //!
 //! Eigener Thread, anpassender Puffer: klein bei gutem WLAN, größer wenn der Ton abreißt.
 //! Läuft zu viel Ton auf, wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.
@@ -54,9 +54,224 @@ impl Player {
     }
 }
 
+/// macOS / Linux: Ausgabe über cpal (CoreAudio bzw. ALSA/PulseAudio/PipeWire).
+/// Gleiche Pufferlogik wie unter Windows: anfangs 40 ms sammeln, bei Aussetzern bis 300 ms,
+/// nach 20 s ohne Aussetzer langsam zurück. Zu viel Aufgelaufenes wird verworfen.
 #[cfg(not(windows))]
-fn run(rx: Receiver<Cmd>, _gain: Arc<AtomicU32>) {
-    while rx.recv().is_ok() {}
+fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
+    use std::sync::Mutex;
+    let shared = Arc::new(Mutex::new(unix::Queue::new()));
+    loop {
+        let out = unix::open(shared.clone(), gain.clone());
+        if out.is_none() {
+            // kein Gerät: Ton verwerfen, in 1 s erneut versuchen
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while std::time::Instant::now() < deadline {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            if let Ok(mut q) = shared.lock() {
+                q.clear();
+            }
+            continue;
+        }
+        let out = out.unwrap();
+        loop {
+            let cmd = match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let mut q = shared.lock().unwrap_or_else(|e| e.into_inner());
+            match cmd {
+                Some(Cmd::Pcm(s)) => q.push(&s),
+                Some(Cmd::Flush) => q.clear(),
+                None => {}
+            }
+            while let Ok(c) = rx.try_recv() {
+                match c {
+                    Cmd::Pcm(s) => q.push(&s),
+                    Cmd::Flush => q.clear(),
+                }
+            }
+            if q.failed {
+                // Gerät weg (z. B. Kopfhörer abgesteckt): neu öffnen
+                q.failed = false;
+                break;
+            }
+        }
+        drop(out);
+    }
+}
+
+#[cfg(not(windows))]
+mod unix {
+    use super::*;
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::Mutex;
+
+    const MS: usize = RATE / 1000 * 2; // Werte pro Millisekunde (Stereo)
+    const BASE: usize = 40 * MS;
+    const MAX: usize = 300 * MS;
+
+    pub struct Queue {
+        data: VecDeque<i16>,
+        target: usize,
+        playing: bool,
+        calm: std::time::Instant,
+        pub failed: bool,
+    }
+
+    impl Queue {
+        pub fn new() -> Self {
+            Self { data: VecDeque::with_capacity(RATE), target: BASE, playing: false, calm: std::time::Instant::now(), failed: false }
+        }
+
+        pub fn clear(&mut self) {
+            self.data.clear();
+            self.playing = false;
+            self.target = BASE;
+        }
+
+        pub fn push(&mut self, s: &[i16]) {
+            self.data.extend(s.iter().copied());
+            // viel zu viel aufgelaufen: auf den Zielwert kürzen, damit der Ton nicht hinter dem Bild herläuft
+            if self.data.len() > self.target + 150 * MS {
+                let n = self.data.len() - self.target;
+                self.data.drain(..n - n % 2);
+            }
+        }
+
+        /// Gerätepuffer füllen: `out` hat `channels` Kanäle, Quelle ist immer Stereo
+        pub fn fill(&mut self, out: &mut [f32], channels: usize, gain: f32) {
+            let frames = out.len() / channels.max(1);
+            if !self.playing && self.data.len() >= self.target {
+                self.playing = true;
+            }
+            let mut i = 0;
+            if self.playing {
+                while i < frames && self.data.len() >= 2 {
+                    let l = self.data.pop_front().unwrap_or(0) as f32 / 32768.0 * gain;
+                    let r = self.data.pop_front().unwrap_or(0) as f32 / 32768.0 * gain;
+                    let o = &mut out[i * channels..(i + 1) * channels];
+                    match channels {
+                        1 => o[0] = (l + r) * 0.5,
+                        _ => {
+                            o[0] = l;
+                            o[1] = r;
+                            for x in o.iter_mut().skip(2) {
+                                *x = 0.0;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                if i < frames {
+                    // Aussetzer: Puffer vergrößern und neu sammeln
+                    self.playing = false;
+                    self.target = (self.target + 40 * MS).min(MAX);
+                    self.calm = std::time::Instant::now();
+                } else if self.target > BASE && self.calm.elapsed() > Duration::from_secs(20) {
+                    self.target -= 10 * MS;
+                    self.calm = std::time::Instant::now();
+                }
+            }
+            for x in out[i * channels..].iter_mut() {
+                *x = 0.0;
+            }
+        }
+    }
+
+    /// Standard-Ausgabegerät mit 44,1 kHz öffnen (sonst mit dessen Rate, dann wird umgerechnet)
+    pub fn open(q: Arc<Mutex<Queue>>, gain: Arc<AtomicU32>) -> Option<cpal::Stream> {
+        let host = cpal::default_host();
+        let dev = host.default_output_device()?;
+        let def = dev.default_output_config().ok()?;
+        let channels = def.channels().max(1);
+        // 44,1 kHz, wenn das Gerät es kann; sonst die Geräterate mit einfacher Umrechnung
+        let can_44 = dev
+            .supported_output_configs()
+            .ok()?
+            .any(|c| c.channels() == channels && c.min_sample_rate() <= RATE as u32 && c.max_sample_rate() >= RATE as u32);
+        let rate = if can_44 { RATE as u32 } else { def.sample_rate() };
+        let config = cpal::StreamConfig { channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+        let q2 = q.clone();
+        let step = RATE as f64 / rate as f64;
+        let mut tmp: Vec<f32> = Vec::new();
+        let mut pos = 0.0f64;
+        let stream = dev
+            .build_output_stream(
+                config,
+                move |out: &mut [f32], _| {
+                    let g = f32::from_bits(gain.load(Ordering::Relaxed));
+                    let ch = channels as usize;
+                    let mut q = q.lock().unwrap_or_else(|e| e.into_inner());
+                    if (step - 1.0).abs() < 1e-9 {
+                        q.fill(out, ch, g);
+                        return;
+                    }
+                    // andere Geräterate: lineare Umrechnung aus einem Zwischenpuffer (Stereo, 44,1 kHz)
+                    let frames = out.len() / ch;
+                    let need = ((frames as f64) * step).ceil() as usize + 2;
+                    tmp.resize(need * 2, 0.0);
+                    q.fill(&mut tmp, 2, g);
+                    for f in 0..frames {
+                        let x = pos + f as f64 * step;
+                        let i = x as usize;
+                        let t = (x - i as f64) as f32;
+                        let j = (i + 1).min(need - 1);
+                        let l = tmp[i * 2] * (1.0 - t) + tmp[j * 2] * t;
+                        let r = tmp[i * 2 + 1] * (1.0 - t) + tmp[j * 2 + 1] * t;
+                        let o = &mut out[f * ch..(f + 1) * ch];
+                        if ch == 1 {
+                            o[0] = (l + r) * 0.5;
+                        } else {
+                            o[0] = l;
+                            o[1] = r;
+                        }
+                    }
+                    pos = 0.0;
+                },
+                move |_e| {
+                    if let Ok(mut q) = q2.lock() {
+                        q.failed = true;
+                    }
+                },
+                None,
+            )
+            .ok()?;
+        stream.play().ok()?;
+        Some(stream)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn puffer_sammelt_erst_und_spielt_dann() {
+            let mut q = Queue::new();
+            let mut out = vec![1.0f32; 64];
+            q.push(&[1000; 100]);
+            q.fill(&mut out, 2, 1.0);
+            assert!(out.iter().all(|x| *x == 0.0), "unter 40 ms: Stille");
+            q.push(&vec![16384; BASE]);
+            q.fill(&mut out, 2, 1.0);
+            assert!(out.iter().all(|x| *x > 0.0));
+            // Aussetzer vergrößert den Puffer
+            q.clear();
+            q.push(&vec![16384; BASE]);
+            let mut big = vec![0.0f32; BASE * 2];
+            q.fill(&mut big, 2, 1.0);
+            assert!(q.target > BASE);
+            // zu viel aufgelaufen: wird gekürzt
+            q.clear();
+            q.push(&vec![1; BASE + 200 * MS]);
+            assert!(q.data.len() <= BASE + 150 * MS + 2 * MS);
+        }
+    }
 }
 
 #[cfg(windows)]

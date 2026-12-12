@@ -5,12 +5,12 @@
 <h1 align="center">SynqX</h1>
 
 <p align="center">
-  <b>Mirror your iPhone and Android screen to your Windows PC – smooth, with sound, inside a realistic device frame.</b>
+  <b>Mirror your iPhone and Android screen to your computer (Windows, macOS, Linux) – smooth, with sound, inside a realistic device frame.</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/eeemyn/SynqX/releases/latest"><img src="https://img.shields.io/github/v/release/eeemyn/SynqX?label=download&color=7c3aed" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078d4" alt="Windows | macOS | Linux">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0"></a>
   <img src="https://img.shields.io/badge/made%20with-Rust-dea584" alt="Rust">
 </p>
@@ -36,13 +36,13 @@
 <a id="english"></a>
 ## English
 
-SynqX (formerly *iPhoneSpiegel*) is a free, open-source screen mirroring app for Windows 10/11.
+SynqX (formerly *iPhoneSpiegel*) is a free, open-source screen mirroring app for Windows 10/11, macOS and Linux.
 Tap **Screen Mirroring** on your iPhone, or plug in your Android phone, and your screen appears in a
 floating window that looks exactly like your phone. View only – no remote control.
 
 ### Features
-- **Low latency** – hardware decoding on the GPU (Media Foundation + Direct3D 11), up to 120 fps,
-  optional smoothing against Wi-Fi jitter, H.264 or H.265.
+- **Low latency** – hardware decoding on the GPU (Windows: Media Foundation + Direct3D 11, macOS: VideoToolbox;
+  Linux: FFmpeg), up to 120 fps, optional smoothing against Wi-Fi jitter, H.264 or H.265.
 - **Sound** with volume control; the iPhone's volume buttons work too. The audio buffer adapts
   automatically to unstable Wi-Fi.
 - **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max (including the foldable iPhone Duo),
@@ -59,8 +59,9 @@ floating window that looks exactly like your phone. View only – no remote cont
 - **Easy start** – a short setup guide on first start checks the network and firewall for you; one click creates an
   **error report** (ZIP) you can send if something goes wrong.
 - **Automatic updates** with one click. English and German.
+- **Windows, macOS and Linux** – one release, three downloads, the same features.
 
-### Installation
+### Installation (Windows)
 1. Download `SynqX-Setup-x.y.z.exe` from the [**latest release**](https://github.com/eeemyn/SynqX/releases/latest) and run it.
    Each release lists the SHA256 checksum – check it with `Get-FileHash .\SynqX-Setup-x.y.z.exe` in PowerShell.
 2. Put your phone and PC on the same home network. In Windows the network must be set to **Private**.
@@ -74,14 +75,49 @@ floating window that looks exactly like your phone. View only – no remote cont
 >
 > <img src="docs/bilder/smartscreen-en.png" width="600" alt="SmartScreen: click More info, then Run anyway">
 
+### Installation (macOS)
+1. Download `SynqX-x.y.z-macos.zip` from the [**latest release**](https://github.com/eeemyn/SynqX/releases/latest)
+   (Apple Silicon: M1 or newer, macOS 12 or newer). Check it with `shasum -a 256 SynqX-x.y.z-macos.zip` if you like.
+2. Unzip it and drag **SynqX.app** into **Applications**.
+3. Open SynqX. Allow **local network** access and, if asked, incoming connections for `airplay-bridge` (firewall).
+4. **iPhone:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
+
+> [!IMPORTANT]
+> **“SynqX” cannot be opened / Apple could not verify it?** That is expected: the app is not signed and notarized by
+> Apple, because that requires a paid Apple developer account (99 $/year). Do this **once**:
+> - **macOS 15 Sequoia and newer:** try to open SynqX, click **Done**, then open **System Settings → Privacy & Security**,
+>   scroll down to *“SynqX” was blocked …* and click **Open Anyway** (confirm with your password / Touch ID).
+> - **macOS 14 and older:** right-click (or Control-click) **SynqX.app** → **Open** → **Open**.
+>
+> If macOS says the app is *damaged*, the download was quarantined: run
+> `xattr -dr com.apple.quarantine /Applications/SynqX.app` in Terminal once. Updates from inside the app do not ask
+> again. Only download SynqX from this repository's [Releases](https://github.com/eeemyn/SynqX/releases/latest) page.
+
+### Installation (Linux)
+1. Download `SynqX-x.y.z-linux-x86_64.AppImage` from the [**latest release**](https://github.com/eeemyn/SynqX/releases/latest)
+   (x86_64; Ubuntu 22.04+, Debian 12+, Fedora 36+ and similar).
+2. Make it executable and start it: `chmod +x SynqX-*.AppImage && ./SynqX-*.AppImage`
+   (or file manager → Properties → *Allow executing file as program*). If it does not start, install FUSE
+   (`sudo apt install libfuse2` on Ubuntu/Debian) or run it with `--appimage-extract-and-run`.
+3. If a firewall is active, allow AirPlay: UDP 5353 (device discovery) and TCP/UDP 7000–7100, e.g.
+   `sudo ufw allow 5353/udp && sudo ufw allow 7000:7100/tcp && sudo ufw allow 7000:7100/udp`.
+4. **iPhone:** Control Center → **Screen Mirroring** → **SynqX**.
+
+The transparent window around the phone needs a compositing desktop (GNOME, KDE Plasma, Cinnamon, Xfce with
+compositing …). Settings and logs are in `~/.config/SynqX` (Linux) or `~/Library/Application Support/SynqX` (macOS).
+
 <details>
 <summary><b>iPhone via USB cable</b></summary>
 
+**Windows:**
 1. Install **Apple Devices** (Microsoft Store) or iTunes for the USB driver.
 2. iPhone: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
 3. Set the new "iPhone" network to **Private** in Windows and connect via Screen Mirroring as usual.
 4. Since iOS 27 the iPhone sends only H.265 over the cable. Windows needs the **HEVC Video Extensions**
    (Microsoft Store) for that; SynqX then switches to H.265 by itself.
+
+**macOS / Linux:** turn on Personal Hotspot on the iPhone and plug in the cable – no driver needed (Linux: the
+`ipheth` driver and `usbmuxd`, included in most distributions). H.265 works out of the box.
 </details>
 
 <details>
@@ -110,12 +146,15 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 | F11 or double-click | Full screen (Esc to exit) |
 | Mouse wheel over the speaker icon | Volume |
 
+On the Mac use **⌘** instead of Ctrl (⌘ + M, ⌘ + F, ⌘ + 0, ⌘ + ,); full screen is also **⌃⌘F**, ⌘Q quits.
+
 ### Troubleshooting
 - **The iPhone doesn't find SynqX:** set the Windows network profile to **Private**
   (Settings → Network & Internet → your network). Phone and PC must be on the same network.
 - **Stuttering picture or sound:** use 5 GHz Wi-Fi or a USB cable.
 - **Something else?** Settings → Help → **Create error report …** saves a ZIP on your desktop. Please attach it to a
-  [bug report](https://github.com/eeemyn/SynqX/issues/new/choose). Logs are in `%APPDATA%\SynqX`.
+  [bug report](https://github.com/eeemyn/SynqX/issues/new/choose). Logs are in `%APPDATA%\SynqX` (Windows),
+  `~/Library/Application Support/SynqX` (macOS) or `~/.config/SynqX` (Linux).
 
 ### Building from source
 Requirements: Windows 10/11 (x64), [Rust](https://rustup.rs), [MSYS2](https://www.msys2.org) in `C:\msys64`
@@ -131,16 +170,23 @@ REM 3. Optional: build the installer (Inno Setup)
 paket\paket-bauen.bat
 ```
 
+**macOS / Linux:** Rust, git, cmake, ninja, pkg-config, curl and a C compiler (macOS: Xcode command line tools and
+`brew install cmake ninja pkgconf autoconf automake libtool`; Ubuntu: `build-essential cmake ninja-build pkg-config nasm
+libssl-dev libasound2-dev`). Then `bash paket/unix-bauen.sh` builds the static libraries once, the AirPlay service, the
+app and the finished `.zip` / `.AppImage` in `paket/Ausgabe`. For development, `cargo run -p synqx-desktop` uses the
+FFmpeg packages of the system (e.g. `libavcodec-dev libswscale-dev`) and `airplay-bridge` from `bridge/build-unix/` (built by the script).
+
 | Part | Purpose |
 |---|---|
 | `bridge/` | `airplay-bridge.exe`: AirPlay receiver based on UxPlay, sends video, audio and events to the app |
-| `crates/app` | Window, UI, device models, main loop (Win32, DirectComposition, Direct2D) |
+| `crates/app` | Windows app: window, UI, device models, main loop (Win32, DirectComposition, Direct2D) |
+| `crates/desktop` | macOS / Linux app: same logic and look with [egui](https://github.com/emilk/egui) (OpenGL); shares device models, settings and updates with `crates/app` |
 | `crates/airplay` | Starts the AirPlay service and reads its messages |
 | `crates/android` | Android mirroring via adb and scrcpy-server |
-| `crates/decoder` | Hardware video decoding (Media Foundation, D3D11 video processor) |
-| `crates/audio` | Audio output via WASAPI |
-| `paket/` | Installer (Inno Setup) |
-| `.github/workflows/build.yml` | Builds the installer on GitHub Actions (same script), attaches it with its SHA256 checksum to a draft release |
+| `crates/decoder` | Video decoding: Windows Media Foundation (GPU); macOS/Linux FFmpeg (macOS with VideoToolbox) |
+| `crates/audio` | Audio output: WASAPI (Windows), [cpal](https://github.com/RustAudio/cpal) (macOS CoreAudio, Linux ALSA/PulseAudio/PipeWire) |
+| `paket/` | Windows installer (Inno Setup), `unix-bauen.sh` for the macOS app and the Linux AppImage |
+| `.github/workflows/build.yml` | Builds all three downloads on GitHub Actions and attaches them with their SHA256 checksums to one draft release |
 
 ### Credits
 SynqX stands on the shoulders of these projects:
@@ -148,7 +194,11 @@ SynqX stands on the shoulders of these projects:
   based on [RPiPlay](https://github.com/FD-/RPiPlay) and [shairplay](https://github.com/juhovh/shairplay)
 - [**scrcpy**](https://github.com/Genymobile/scrcpy) by Genymobile / Romain Vimont (Apache-2.0) – Android screen and audio capture
 - [**Android SDK Platform-Tools**](https://developer.android.com/tools/releases/platform-tools) – `adb`
-- [**FFmpeg**](https://ffmpeg.org) (LGPL-2.1) – audio decoding (AAC-ELD, AAC, ALAC), slim static build via `bridge/ffmpeg-mini.sh`
+- [**FFmpeg**](https://ffmpeg.org) (LGPL-2.1) – audio decoding (AAC-ELD, AAC, ALAC), slim static build via `bridge/ffmpeg-mini.sh`;
+  on macOS/Linux also video decoding (`paket/unix-abhaengigkeiten.sh`)
+- [**egui / eframe**](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and
+  [cpal](https://github.com/RustAudio/cpal) (MIT/Apache-2.0) – window, drawing and sound on macOS/Linux;
+  [libplist](https://github.com/libimobiledevice/libplist) (LGPL-2.1), [AppImage](https://appimage.org) tools
 - mDNS part of UxPlay (kgbook, LGPL-2.1) – adapted copy in `bridge/mdnsd`
 - [**OpenSSL**](https://www.openssl.org), [llhttp](https://github.com/nodejs/llhttp), [windows-rs](https://github.com/microsoft/windows-rs),
   [MSYS2](https://www.msys2.org) and [Inno Setup](https://jrsoftware.org/isinfo.php)
@@ -157,8 +207,8 @@ Developed by [Emin](https://github.com/eeemyn) together with [Claude](https://cl
 [Anthropic](https://www.anthropic.com) (Claude Code).
 
 ### License
-[GPL-3.0-or-later](LICENSE), because the AirPlay part is based on UxPlay (GPL-3.0). The installer
-includes the complete source code.
+[GPL-3.0-or-later](LICENSE), because the AirPlay part is based on UxPlay (GPL-3.0). The installer, the macOS app
+and the AppImage include the complete source code.
 
 AirPlay and iPhone are trademarks of Apple Inc. Android is a trademark of Google LLC.
 This project is not affiliated with Apple or Google.
@@ -168,13 +218,13 @@ This project is not affiliated with Apple or Google.
 <a id="deutsch"></a>
 ## Deutsch
 
-SynqX (früher *iPhoneSpiegel*) ist eine kostenlose Open-Source-App für Windows 10/11, die den Bildschirm
-deines iPhones oder Android-Handys auf den PC spiegelt. Am iPhone **Bildschirmsynchronisierung** antippen
+SynqX (früher *iPhoneSpiegel*) ist eine kostenlose Open-Source-App für Windows 10/11, macOS und Linux, die den Bildschirm
+deines iPhones oder Android-Handys auf den Computer spiegelt. Am iPhone **Bildschirmsynchronisierung** antippen
 oder das Android-Handy anstecken – das Bild erscheint in einem schwebenden Fenster, das genau wie dein
 Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 
 ### Funktionen
-- **Geringe Verzögerung:** Dekodierung auf der Grafikkarte, bis 120 Bilder/s, optionale Glättung gegen
+- **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Windows, macOS; Linux mit FFmpeg), bis 120 Bilder/s, optionale Glättung gegen
   WLAN-Schwankungen, H.264 oder H.265.
 - **Ton** mit Lautstärkeregler, die Lautstärketasten des iPhones steuern mit. Der Ton-Puffer passt sich
   automatisch an wackliges WLAN an.
@@ -190,8 +240,9 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 - **Einfacher Start:** Eine kurze Einrichtungshilfe prüft beim ersten Start Netzwerk und Firewall; per Klick entsteht
   ein **Fehlerbericht** (ZIP), den man bei Problemen schicken kann.
 - **Automatische Updates** per Klick. Deutsch und Englisch.
+- **Windows, macOS und Linux:** ein Release, drei Downloads, dieselben Funktionen.
 
-### Installieren
+### Installieren (Windows)
 1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
    Jedes Release nennt die SHA256-Prüfsumme – prüfen mit `Get-FileHash .\SynqX-Setup-x.y.z.exe` in PowerShell.
 2. Handy und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
@@ -206,14 +257,52 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 >
 > <img src="docs/bilder/smartscreen-de.png" width="600" alt="SmartScreen: Weitere Informationen, dann Trotzdem ausführen">
 
+### Installieren (macOS)
+1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-x.y.z-macos.zip` herunterladen
+   (Apple Silicon: ab M1, ab macOS 12). Prüfen auf Wunsch mit `shasum -a 256 SynqX-x.y.z-macos.zip`.
+2. Entpacken und **SynqX.app** in den Ordner **Programme** ziehen.
+3. SynqX öffnen. Zugriff aufs **lokale Netzwerk** erlauben und, falls gefragt, eingehende Verbindungen für
+   `airplay-bridge` (Firewall).
+4. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
+
+> [!IMPORTANT]
+> **„SynqX“ kann nicht geöffnet werden / Apple konnte es nicht überprüfen?** Das ist normal: Die App ist nicht von
+> Apple signiert und beglaubigt, dafür bräuchte es ein kostenpflichtiges Apple-Entwicklerkonto (99 $/Jahr).
+> **Einmalig** so öffnen:
+> - **ab macOS 15 Sequoia:** SynqX öffnen, **Fertig** klicken, dann **Systemeinstellungen → Datenschutz & Sicherheit**
+>   öffnen, nach unten zu *„SynqX“ wurde blockiert …* scrollen und **Dennoch öffnen** klicken (mit Passwort/Touch ID bestätigen).
+> - **bis macOS 14:** **SynqX.app** mit Rechtsklick (oder Ctrl-Klick) → **Öffnen** → **Öffnen**.
+>
+> Meldet macOS, die App sei *beschädigt*, hängt noch die Download-Sperre dran: im Terminal einmal
+> `xattr -dr com.apple.quarantine /Applications/SynqX.app` ausführen. Updates aus der App heraus fragen nicht erneut.
+> SynqX nur über die [Releases](https://github.com/eeemyn/SynqX/releases/latest) dieses Repos herunterladen.
+
+### Installieren (Linux)
+1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-x.y.z-linux-x86_64.AppImage`
+   herunterladen (x86_64; Ubuntu ab 22.04, Debian ab 12, Fedora ab 36 u. Ä.).
+2. Ausführbar machen und starten: `chmod +x SynqX-*.AppImage && ./SynqX-*.AppImage`
+   (oder Dateimanager → Eigenschaften → *Datei als Programm ausführen*). Startet es nicht, FUSE installieren
+   (`sudo apt install libfuse2` unter Ubuntu/Debian) oder mit `--appimage-extract-and-run` starten.
+3. Ist eine Firewall aktiv, AirPlay freigeben: UDP 5353 (Gerätesuche) und TCP/UDP 7000–7100, z. B.
+   `sudo ufw allow 5353/udp && sudo ufw allow 7000:7100/tcp && sudo ufw allow 7000:7100/udp`.
+4. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX**.
+
+Das durchsichtige Fenster um das Handy braucht einen Desktop mit Compositing (GNOME, KDE Plasma, Cinnamon, Xfce mit
+Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX` (Linux) bzw.
+`~/Library/Application Support/SynqX` (macOS).
+
 <details>
 <summary><b>iPhone per USB-Kabel</b></summary>
 
+**Windows:**
 1. Am PC **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (USB-Treiber).
 2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
 3. Das neue Netzwerk „iPhone“ in Windows auf **Privat** stellen und wie gewohnt verbinden.
 4. Seit iOS 27 schickt das iPhone übers Kabel nur H.265. Dafür braucht Windows die **HEVC-Videoerweiterung**
    (Microsoft Store); SynqX stellt dann selbst auf H.265 um.
+
+**macOS / Linux:** am iPhone „Persönlicher Hotspot“ einschalten und Kabel anstecken – kein Treiber nötig (Linux:
+Treiber `ipheth` und `usbmuxd`, bei den meisten Distributionen dabei). H.265 geht ohne Zusatz.
 </details>
 
 <details>
@@ -242,11 +331,14 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 | F11 oder Doppelklick | Vollbild (Esc beendet) |
 | Mausrad über dem Lautsprecher-Symbol | Lautstärke |
 
+Am Mac **⌘** statt Strg (⌘ + M, ⌘ + F, ⌘ + 0, ⌘ + ,); Vollbild auch mit **⌃⌘F**, ⌘Q beendet.
+
 ### Hilfe bei Problemen
 - **Das iPhone findet SynqX nicht:** In Windows das Netzwerkprofil auf **Privat** stellen
   (Einstellungen → Netzwerk und Internet → dein Netzwerk). Handy und PC müssen im selben Netz sein.
 - **Bild oder Ton ruckelt:** 5-GHz-WLAN oder USB-Kabel nutzen.
 - **Etwas anderes?** Einstellungen → Hilfe → **Fehlerbericht erstellen …** legt eine ZIP auf den Desktop. Bitte an eine
-  [Fehlermeldung](https://github.com/eeemyn/SynqX/issues/new/choose) anhängen. Protokolle liegen in `%APPDATA%\SynqX`.
+  [Fehlermeldung](https://github.com/eeemyn/SynqX/issues/new/choose) anhängen. Protokolle liegen in `%APPDATA%\SynqX` (Windows),
+  `~/Library/Application Support/SynqX` (macOS) bzw. `~/.config/SynqX` (Linux).
 
 Selbst bauen, Aufbau, Danksagungen und Lizenz: siehe den [englischen Teil](#english) oben.

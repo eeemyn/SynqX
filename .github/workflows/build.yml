@@ -1,13 +1,15 @@
-# Builds the SynqX installer on GitHub (Windows) – the same way as paket\paket-bauen.bat on your PC.
+# Builds SynqX on GitHub for all three systems:
+#   Windows: SynqX-Setup-<v>.exe            (paket\paket-bauen.bat, same as on your PC)
+#   macOS:   SynqX-<v>-macos.zip            (paket/unix-bauen.sh, Apple Silicon)
+#   Linux:   SynqX-<v>-linux-x86_64.AppImage (paket/unix-bauen.sh, built on Ubuntu 22.04 for wide compatibility)
 #
-# - Pull requests and "Run workflow": the installer is available as a download under the run ("Artifacts").
-# - "Run workflow" with "Create release" ticked, or pushing a tag v1.2.3: additionally creates a DRAFT release
-#   with the installer and its SHA256 checksum. Check the text, then click "Publish release".
-#   Only published releases are seen by the update function in the app.
+# - Pull requests and "Run workflow": the files are available as downloads under the run ("Artifacts").
+# - "Run workflow" with "Create release" ticked, or pushing a tag v1.2.3: additionally creates ONE DRAFT release
+#   with all three downloads and their SHA256 checksums. Check the text, then click "Publish release".
+#   Only published releases are seen by the update function in the apps (each app takes its own file).
 #
-# Baut das SynqX-Setup auf GitHub – genauso wie paket\paket-bauen.bat auf dem PC.
-# Mit „Create release“ entsteht ein Release-ENTWURF mit Setup und SHA256-Prüfsumme; erst nach
-# „Publish release“ sehen die Apps das Update.
+# Baut SynqX für Windows, macOS und Linux. Mit „Create release“ entsteht EIN Release-ENTWURF mit allen
+# drei Downloads und Prüfsummen; erst nach „Publish release“ sehen die Apps das Update.
 
 name: Build installer
 
@@ -31,6 +33,7 @@ concurrency:
 
 jobs:
   build:
+    name: build (Windows)
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -92,13 +95,11 @@ jobs:
         run: call paket\paket-bauen.bat
 
       - name: SHA256 checksum
-        id: sum
         shell: pwsh
         run: |
           $exe = Get-Item "paket/Ausgabe/SynqX-Setup-${{ steps.ver.outputs.version }}.exe"
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           "$hash  $($exe.Name)" | Out-File -Encoding ascii -NoNewline "$($exe.FullName).sha256"
-          "hash=$hash" >> $env:GITHUB_OUTPUT
           Write-Host "$hash  $($exe.Name)  ($([math]::Round($exe.Length / 1MB, 1)) MB)"
 
       - uses: actions/upload-artifact@v4
@@ -109,30 +110,142 @@ jobs:
             paket/Ausgabe/SynqX-Setup-*.exe.sha256
           retention-days: 14
 
+  macos:
+    name: build (macOS)
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew install ninja pkgconf autoconf automake libtool || true
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Cache static libraries
+        uses: actions/cache@v4
+        with:
+          path: ~/synqx-deps
+          key: deps-macos-arm64-${{ hashFiles('paket/unix-abhaengigkeiten.sh') }}
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build app (paket/unix-bauen.sh)
+        run: bash paket/unix-bauen.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SynqX-macos
+          path: |
+            paket/Ausgabe/SynqX-*-macos.zip
+            paket/Ausgabe/SynqX-*-macos.zip.sha256
+          retention-days: 14
+
+  linux:
+    name: build (Linux)
+    runs-on: ubuntu-24.04
+    # Built inside Ubuntu 22.04: the AppImage then also runs on older distributions (glibc 2.35+)
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    steps:
+      - name: Packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends \
+            ca-certificates git curl unzip file zip build-essential cmake ninja-build pkg-config nasm \
+            libssl-dev libasound2-dev
+          git config --global --add safe.directory '*'
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache static libraries
+        uses: actions/cache@v4
+        with:
+          path: ~/synqx-deps
+          key: deps-linux-x86_64-${{ hashFiles('paket/unix-abhaengigkeiten.sh') }}
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-linux-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build AppImage (paket/unix-bauen.sh)
+        run: bash paket/unix-bauen.sh
+
+      - name: Tests (macOS/Linux parts)
+        run: SYNQX_FFMPEG="$HOME/synqx-deps" cargo test --release -p synqx-desktop -p decoder -p audio
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SynqX-linux
+          path: |
+            paket/Ausgabe/SynqX-*-linux-x86_64.AppImage
+            paket/Ausgabe/SynqX-*-linux-x86_64.AppImage.sha256
+          retention-days: 14
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+    needs: [build, macos, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
       - name: Release notes from CHANGELOG.md
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        id: ver
         shell: bash
         run: |
-          v="${{ steps.ver.outputs.version }}"
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          ls -l files
           # section "## <version> ..." up to the next "## "
           awk -v v="$v" '$0 ~ "^## "v"([ (]|$)" {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md > notes.md
           {
             echo
             echo "### Download"
-            echo "**SynqX-Setup-$v.exe** – Windows 10/11 (64-bit). Settings and paired devices are kept when updating."
+            echo "| System | File |"
+            echo "|---|---|"
+            echo "| Windows 10/11 (64-bit) | **SynqX-Setup-$v.exe** |"
+            echo "| macOS 12 or newer, Apple Silicon (M1 or newer) | **SynqX-$v-macos.zip** |"
+            echo "| Linux x86_64 (Ubuntu 22.04+, Debian 12+, Fedora 36+ …) | **SynqX-$v-linux-x86_64.AppImage** |"
             echo
-            echo "SmartScreen “Unknown publisher”: click **More info** → **Run anyway** (the setup is not code-signed)."
+            echo "Settings and paired devices are kept when updating. None of the files is code-signed (no paid developer accounts):"
+            echo "- **Windows:** SmartScreen “Unknown publisher” → **More info** → **Run anyway**."
+            echo "- **macOS:** unzip, move **SynqX.app** to *Applications*, open it once. When macOS blocks it: **System Settings → Privacy & Security → Open Anyway** (on macOS 14 and older also: right-click → **Open**)."
+            echo "- **Linux:** make the file executable (\`chmod +x SynqX-$v-linux-x86_64.AppImage\`) and start it."
             echo
             echo "### SHA256"
             echo '```'
-            echo "${{ steps.sum.outputs.hash }}  SynqX-Setup-$v.exe"
+            for f in files/*.sha256; do cat "$f"; echo; done | grep -v '^$'
             echo '```'
-            echo "Check / Prüfen: \`Get-FileHash .\\SynqX-Setup-$v.exe\` (PowerShell)"
+            echo "Check / Prüfen: \`Get-FileHash .\\SynqX-Setup-$v.exe\` (Windows PowerShell), \`shasum -a 256 <file>\` (macOS), \`sha256sum <file>\` (Linux)"
           } >> notes.md
           cat notes.md
 
       - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
@@ -140,6 +253,4 @@ jobs:
           name: SynqX ${{ steps.ver.outputs.version }}
           body_path: notes.md
           draft: true
-          files: |
-            paket/Ausgabe/SynqX-Setup-${{ steps.ver.outputs.version }}.exe
-            paket/Ausgabe/SynqX-Setup-${{ steps.ver.outputs.version }}.exe.sha256
+          files: files/*

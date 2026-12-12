@@ -4,3 +4,6 @@ paket/Ausgabe/
 bridge/build/
 /android/
 *.log
+bridge/build-unix/
+paket/dist-unix/
+/android-unix/
