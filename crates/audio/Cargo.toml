@@ -13,3 +13,7 @@ features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
 ]
+
+# macOS: CoreAudio, Linux: ALSA (läuft auch über PulseAudio/PipeWire)
+[target.'cfg(not(windows))'.dependencies]
+cpal = "0.18"
