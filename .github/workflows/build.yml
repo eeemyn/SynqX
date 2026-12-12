@@ -7,6 +7,8 @@
 # - "Run workflow" with "Create release" ticked, or pushing a tag v1.2.3: additionally creates ONE DRAFT release
 #   with all three downloads and their SHA256 checksums. Check the text, then click "Publish release".
 #   Only published releases are seen by the update function in the apps (each app takes its own file).
+# - macOS is optional for "Run workflow": tick "Also build the macOS app" to include it (tags always include it).
+#   Without it the release has the Windows and Linux files only (GitHub's Mac runners are sometimes busy).
 #
 # Baut SynqX für Windows, macOS und Linux. Mit „Create release“ entsteht EIN Release-ENTWURF mit allen
 # drei Downloads und Prüfsummen; erst nach „Publish release“ sehen die Apps das Update.
@@ -21,6 +23,10 @@ on:
     inputs:
       release:
         description: "Create a draft release (tag = version from Cargo.toml) / Release-Entwurf anlegen"
+        type: boolean
+        default: false
+      macos:
+        description: "Also build the macOS app / macOS-App mitbauen"
         type: boolean
         default: false
 
@@ -112,6 +118,7 @@ jobs:
 
   macos:
     name: build (macOS)
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -203,7 +210,11 @@ jobs:
 
   release:
     name: draft release
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+    # macOS may be skipped (switch off), but if it ran it must have succeeded
+    if: >-
+      always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release) &&
+      needs.build.result == 'success' && needs.linux.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     needs: [build, macos, linux]
     runs-on: ubuntu-24.04
     steps:
@@ -229,12 +240,14 @@ jobs:
             echo "| System | File |"
             echo "|---|---|"
             echo "| Windows 10/11 (64-bit) | **SynqX-Setup-$v.exe** |"
-            echo "| macOS 12 or newer, Apple Silicon (M1 or newer) | **SynqX-$v-macos.zip** |"
+            if [ -f "files/SynqX-$v-macos.zip" ]; then
+              echo "| macOS 12 or newer, Apple Silicon (M1 or newer) | **SynqX-$v-macos.zip** |"
+            fi
             echo "| Linux x86_64 (Ubuntu 22.04+, Debian 12+, Fedora 36+ …) | **SynqX-$v-linux-x86_64.AppImage** |"
             echo
             echo "Settings and paired devices are kept when updating. None of the files is code-signed (no paid developer accounts):"
             echo "- **Windows:** SmartScreen “Unknown publisher” → **More info** → **Run anyway**."
-            echo "- **macOS:** unzip, move **SynqX.app** to *Applications*, open it once. When macOS blocks it: **System Settings → Privacy & Security → Open Anyway** (on macOS 14 and older also: right-click → **Open**)."
+            [ -f "files/SynqX-$v-macos.zip" ] && echo "- **macOS:** unzip, move **SynqX.app** to *Applications*, open it once. When macOS blocks it: **System Settings → Privacy & Security → Open Anyway** (on macOS 14 and older also: right-click → **Open**)."
             echo "- **Linux:** make the file executable (\`chmod +x SynqX-$v-linux-x86_64.AppImage\`) and start it."
             echo
             echo "### SHA256"
