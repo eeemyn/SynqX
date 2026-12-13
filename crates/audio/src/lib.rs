@@ -1,4 +1,4 @@
-//! Ton-Ausgabe für SynqX: PCM (s16, Stereo, 44,1 kHz) über WASAPI (Windows) bzw. cpal (macOS, Linux).
+//! Ton-Ausgabe für SynqX: PCM (s16, Stereo, 44,1 kHz) über WASAPI (Windows) bzw. cpal (Linux).
 //!
 //! Eigener Thread, anpassender Puffer: klein bei gutem WLAN, größer wenn der Ton abreißt.
 //! Läuft zu viel Ton auf, wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.
@@ -54,7 +54,7 @@ impl Player {
     }
 }
 
-/// macOS / Linux: Ausgabe über cpal (CoreAudio bzw. ALSA/PulseAudio/PipeWire).
+/// Linux: Ausgabe über cpal (ALSA/PulseAudio/PipeWire).
 /// Gleiche Pufferlogik wie unter Windows: anfangs 40 ms sammeln, bei Aussetzern bis 300 ms,
 /// nach 20 s ohne Aussetzer langsam zurück. Zu viel Aufgelaufenes wird verworfen.
 #[cfg(not(windows))]

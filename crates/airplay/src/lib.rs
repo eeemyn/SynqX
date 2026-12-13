@@ -184,7 +184,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>))
 }
 
 /// Sucht `airplay-bridge(.exe)`: neben der App, oder im Projektordner `bridge/build`
-/// (macOS/Linux: `bridge/build-unix` aus `paket/unix-bauen.sh`).
+/// (Linux: `bridge/build-unix` aus `paket/unix-bauen.sh`).
 pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "airplay-bridge.exe" } else { "airplay-bridge" };
     let mut candidates = vec![exe_dir.join(name)];

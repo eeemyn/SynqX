@@ -1,4 +1,4 @@
-//! App-Zustand und Ablauf von SynqX für macOS und Linux.
+//! App-Zustand und Ablauf von SynqX für Linux.
 //!
 //! Entspricht `crates/app/src/main.rs` (Windows): gleiche Verbindungslogik (AirPlay-Dienst,
 //! Android, H.265 per USB-Kabel, Glättung gegen WLAN-Ruckler, Foto-Modus, Mini-Modus),
@@ -178,7 +178,7 @@ fn vk_label(vk: u16) -> String {
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         0x60..=0x69 => format!("Num {}", vk - 0x60),
         0x20 => tr("Leertaste", "Space").into(),
-        0x0D => if cfg!(target_os = "macos") { "↩".into() } else { "Enter".into() },
+        0x0D => "Enter".into(),
         0x1B => "Esc".into(),
         0x09 => "Tab".into(),
         0x08 => "⌫".into(),
@@ -207,27 +207,25 @@ fn vk_label(vk: u16) -> String {
     }
 }
 
-/// Name eines Tastenkürzels für die Anzeige, z. B. „Strg + M“ bzw. „⌘ + M“ auf dem Mac
+/// Name eines Tastenkürzels für die Anzeige, z. B. „Strg + M“
 pub fn key_name((mods, vk): (u8, u16)) -> String {
-    let mac = cfg!(target_os = "macos");
     let mut parts: Vec<String> = vec![];
     if mods & settings::MOD_CTRL != 0 {
-        parts.push(if mac { "⌘".into() } else { tr("Strg", "Ctrl").into() });
+        parts.push(tr("Strg", "Ctrl").into());
     }
     if mods & settings::MOD_SHIFT != 0 {
-        parts.push(if mac { "⇧".into() } else { tr("Umschalt", "Shift").into() });
+        parts.push(tr("Umschalt", "Shift").into());
     }
     if mods & settings::MOD_ALT != 0 {
-        parts.push(if mac { "⌥".into() } else { "Alt".into() });
+        parts.push("Alt".into());
     }
     parts.push(vk_label(vk));
     parts.join(" + ")
 }
 
-/// Umschalttasten als Bits. MOD_CTRL ist auf dem Mac die Befehlstaste (⌘), sonst Strg.
+/// Umschalttasten als Bits.
 fn mods_bits(m: egui::Modifiers) -> u8 {
-    let ctrl = if cfg!(target_os = "macos") { m.mac_cmd } else { m.ctrl };
-    (if ctrl { settings::MOD_CTRL } else { 0 }) | (if m.shift { settings::MOD_SHIFT } else { 0 }) | (if m.alt { settings::MOD_ALT } else { 0 })
+    (if m.ctrl { settings::MOD_CTRL } else { 0 }) | (if m.shift { settings::MOD_SHIFT } else { 0 }) | (if m.alt { settings::MOD_ALT } else { 0 })
 }
 
 fn resize_dir(e: u8) -> Option<ResizeDirection> {
@@ -521,10 +519,10 @@ impl App {
         pos2((c.x / self.monitor.x).floor() * self.monitor.x, (c.y / self.monitor.y).floor() * self.monitor.y)
     }
 
-    /// nutzbare Fläche: Bildschirm ohne Menüleiste/Dock bzw. Leisten (geschätzt)
+    /// nutzbare Fläche: Bildschirm ohne Leisten (geschätzt)
     fn work_area(&self) -> Rect {
         let o = self.monitor_origin();
-        let (top, bottom) = if cfg!(target_os = "macos") { (28.0, 70.0) } else { (32.0, 48.0) };
+        let (top, bottom) = (32.0, 48.0);
         Rect::from_min_max(pos2(o.x, o.y + top), pos2(o.x + self.monitor.x, o.y + self.monitor.y - bottom))
     }
 
@@ -945,7 +943,7 @@ impl App {
         }
         let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
         let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
-        // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste; Strg/⌘ + 0, F, Komma, Q, W, H
+        // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste; Strg + 0, F, Komma, Q, W, H
         let taken = (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48));
         let name = key_name((mods, vk));
         if taken {
@@ -1756,8 +1754,7 @@ impl App {
         }
     }
 
-    fn key(&mut self, vk: u16, mods: u8, m: egui::Modifiers) {
-        let mac = cfg!(target_os = "macos");
+    fn key(&mut self, vk: u16, mods: u8) {
         if self.menu.as_ref().is_some_and(|m| m.capture) {
             return self.capture_key(vk, mods);
         }
@@ -1780,25 +1777,18 @@ impl App {
         if (mods, vk) == self.settings.mini_key {
             return self.toggle_mini();
         }
-        // Mac: ⌃⌘F = Vollbild (wie in macOS üblich)
-        if mac && m.mac_cmd && m.ctrl && vk == 0x46 {
-            return self.toggle_fullscreen();
-        }
         if mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0 {
             match vk {
                 0x30 => self.reset_size(),
                 0x46 => self.fit_screen(),
                 0xBC => self.press(Button::Settings),
-                // Mac: ⌘Q beenden, ⌘W Fenster schließen, ⌘H ausblenden (gewohnte Kürzel)
-                0x51 | 0x57 if mac => self.quit(),
-                0x48 if mac => self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                // Linux: Strg+Q beenden
+                // Strg+Q beenden
                 0x51 => self.quit(),
                 _ => {}
             }
             return;
         }
-        if mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0 && !(mac && m.ctrl) {
+        if mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0 {
             match vk {
                 0x4D => {
                     self.muted = !self.muted;
@@ -1812,7 +1802,7 @@ impl App {
         }
     }
 
-    /// Mausrad: Strg/⌘ = Fenster größer/kleiner, über 🔊 = Lautstärke
+    /// Mausrad: Strg = Fenster größer/kleiner, über 🔊 = Lautstärke
     fn wheel(&mut self, notches: f32, resize: bool) {
         if notches == 0.0 {
             return;
@@ -1849,7 +1839,7 @@ impl App {
             self.outer = Some(r);
         }
         if vp.close_requested() && !self.quitting {
-            // Fenster vom System geschlossen (z. B. ⌘Q, Abmelden): Zustand speichern
+            // Fenster vom System geschlossen (z. B. Abmelden): Zustand speichern
             self.quitting = true;
             self.save_window();
         }
@@ -1955,7 +1945,7 @@ impl App {
                         continue;
                     }
                     if let Some(vk) = vk_from_key(key) {
-                        self.key(vk, mods_bits(modifiers), modifiers);
+                        self.key(vk, mods_bits(modifiers));
                     }
                 }
                 Event::MouseWheel { unit, delta, modifiers, .. } if !over_menu => {
@@ -1964,8 +1954,7 @@ impl App {
                         egui::MouseWheelUnit::Page => delta.y * 3.0,
                         egui::MouseWheelUnit::Point => delta.y / 40.0,
                     };
-                    let resize = if cfg!(target_os = "macos") { modifiers.mac_cmd } else { modifiers.ctrl };
-                    self.wheel(notches, resize);
+                    self.wheel(notches, modifiers.ctrl);
                 }
                 _ => {}
             }

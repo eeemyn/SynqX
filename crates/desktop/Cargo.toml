@@ -1,11 +1,11 @@
 [package]
 name = "synqx-desktop"
-description = "SynqX für macOS und Linux"
+description = "SynqX für Linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Programm heißt „synqx“; im macOS-Paket wird es zu SynqX.app/Contents/MacOS/SynqX
+# Programm heißt „synqx“ (im AppImage: usr/bin/synqx)
 [[bin]]
 name = "synqx"
 path = "src/main.rs"

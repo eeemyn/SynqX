@@ -1,4 +1,4 @@
-//! macOS / Linux: `src/shim.c` übersetzen und gegen FFmpeg (libavcodec, libswscale, libavutil) linken.
+//! Linux: `src/shim.c` übersetzen und gegen FFmpeg (libavcodec, libswscale, libavutil) linken.
 //!
 //! - `SYNQX_FFMPEG=/pfad` (Release-Build): statische FFmpeg-Version aus `paket/unix-abhaengigkeiten.sh`,
 //!   wird fest in die App eingebaut (keine FFmpeg-Bibliotheken auf dem Zielrechner nötig).
@@ -10,8 +10,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/shim.c");
     println!("cargo:rerun-if-env-changed=SYNQX_FFMPEG");
     println!("cargo:rerun-if-env-changed=SYNQX_CHECK_ONLY");
-    // Windows: Media Foundation statt FFmpeg. SYNQX_CHECK_ONLY=1: nur `cargo check` für ein anderes
-    // System (z. B. macOS-Code unter Linux prüfen), ohne C-Teil
+    // Windows: Media Foundation statt FFmpeg. SYNQX_CHECK_ONLY=1: nur `cargo check` (z. B. ohne
+    // installiertes FFmpeg), ohne C-Teil
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") || std::env::var_os("SYNQX_CHECK_ONLY").is_some() {
         return;
     }
@@ -34,10 +34,4 @@ fn main() {
         b.include(i);
     }
     b.compile("synqx_dec");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        // VideoToolbox-Dekodierung (Grafikkarte) braucht diese System-Frameworks
-        for f in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation", "CoreServices", "Security"] {
-            println!("cargo:rustc-link-lib=framework={f}");
-        }
-    }
 }

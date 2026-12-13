@@ -1,4 +1,4 @@
-//! Oberfläche von SynqX für macOS und Linux (gezeichnet mit egui).
+//! Oberfläche von SynqX für Linux (gezeichnet mit egui).
 //!
 //! Gleicher Aufbau wie unter Windows (crates/app/src/ui.rs): Handy mit echtem Rahmen je Modell,
 //! daneben die Glas-Leiste mit Ampel und Knöpfen, Warte-Bildschirm im SynqX-Verlauf.
@@ -1074,7 +1074,7 @@ fn draw_bar_open(p: &Painter, l: &Layout, st: &DrawState, a: f32) {
         p.line_segment([pos2(b.left() + 13.0, r1.bottom() + 4.0), pos2(b.right() - 13.0, r1.bottom() + 4.0)], s);
         p.line_segment([pos2(b.left() + 13.0, r2.top() - 3.0), pos2(b.right() - 13.0, r2.top() - 3.0)], s);
     }
-    // Ampel wie bei macOS: rot = beenden, gelb = minimieren, grün = Vollbild
+    // Fensterknöpfe in Ampelfarben: rot = beenden, gelb = minimieren, grün = Vollbild
     let tl_a = st.fx.tl.clamp(0.0, 1.0);
     for (btn, rgb) in [(Button::Close, 0xff5f57), (Button::Minimize, 0xfebc2e), (Button::Fullscreen, 0x28c840)] {
         let Some(r) = l.button_rect_open(btn) else { continue };
@@ -1218,12 +1218,11 @@ fn draw_bar_open(p: &Painter, l: &Layout, st: &DrawState, a: f32) {
 }
 
 pub fn tooltip_text(btn: Button, st: &DrawState, collapsed: bool) -> String {
-    let fs = if cfg!(target_os = "macos") { "⌃⌘F" } else { "F11" };
     match btn {
         Button::Minimize => tr("Minimieren", "Minimize").into(),
         Button::Close => tr("Beenden", "Quit").into(),
         Button::Fullscreen if st.fullscreen_on => tr("Vollbild beenden (Esc)", "Exit full screen (Esc)").into(),
-        Button::Fullscreen => format!("{} ({fs})", tr("Vollbild", "Full screen")),
+        Button::Fullscreen => format!("{} (F11)", tr("Vollbild", "Full screen")),
         Button::Pause if st.paused => tr("Fortsetzen (Leertaste)", "Resume (Space)").into(),
         Button::Pause => tr("Pause (Leertaste)", "Pause (Space)").into(),
         Button::Rotate if st.can_rotate => tr("Drehen", "Rotate").into(),

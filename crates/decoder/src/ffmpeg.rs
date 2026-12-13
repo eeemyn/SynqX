@@ -1,4 +1,4 @@
-//! Video-Dekodierung unter macOS und Linux: FFmpeg über `shim.c`.
+//! Video-Dekodierung unter Linux: FFmpeg über `shim.c`.
 //!
 //! Gleiche Aufgabe wie `mf.rs` unter Windows: eine Zugriffseinheit (Annex B) rein, neuestes Bild raus.
 //! Hier liegt das Bild als RGBA im Speicher (die Oberfläche lädt es als Textur hoch).
@@ -49,7 +49,7 @@ impl Decoder {
     }
 
     /// Decoder für H.264 (`hevc` = false) oder H.265 (`hevc` = true).
-    /// Unter macOS zuerst mit VideoToolbox (Grafikkarte), sonst Software.
+    /// Dekodiert in Software (FFmpeg).
     pub fn new(hevc: bool) -> Result<Self, String> {
         let mut err = [0 as c_char; 256];
         let raw = unsafe { synqx_dec_open(hevc as c_int, 1, err.as_mut_ptr(), err.len() as c_int) };

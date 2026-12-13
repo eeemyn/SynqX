@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio", "crates/desktop"]
 # Windows: `cargo build --release` baut wie bisher nur die Windows-App (crates/app).
-# macOS / Linux: `cargo build --release -p synqx-desktop` (siehe paket/unix-bauen.sh).
+# Linux: `cargo build --release -p synqx-desktop` (siehe paket/unix-bauen.sh).
 default-members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio"]
 
 [workspace.package]

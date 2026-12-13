@@ -1,4 +1,4 @@
-//! Fehlerbericht (macOS / Linux): packt die Protokolle und ein paar Angaben zum Rechner in eine
+//! Fehlerbericht (Linux): packt die Protokolle und ein paar Angaben zum Rechner in eine
 //! ZIP-Datei auf dem Schreibtisch – wie unter Windows (crates/app/src/bericht.rs).
 //!
 //! Enthalten: app.log, airplay.log (auch die älteren .alt.log), einstellungen.txt und info.txt.

@@ -1,16 +1,14 @@
 //! Update-Funktion: schaut beim Start auf GitHub nach einer neueren Version und installiert
 //! sie auf Wunsch (Setup lädt still herunter, ersetzt die alte Version, startet die App neu).
 //!
-//! Für die Abfrage wird `curl` benutzt (Windows ab 10 1803 eingebaut, macOS immer, Linux fast immer),
+//! Für die Abfrage wird `curl` benutzt (Windows ab 10 1803 eingebaut, Linux fast immer),
 //! damit die App keine eigene HTTP-Bibliothek braucht. Es werden nur Dateien aus den
 //! Releases des eigenen Repos angenommen.
 //!
 //! Jede Plattform nimmt ihre eigene Datei aus dem Release:
 //! - Windows: `SynqX-Setup-<v>.exe` (Setup läuft still und startet die App neu)
-//! - macOS: `SynqX-<v>-macos.zip` (App wird ersetzt und neu gestartet)
 //! - Linux: `SynqX-<v>-linux-x86_64.AppImage` (AppImage wird ersetzt und neu gestartet)
 
-#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -52,7 +50,7 @@ fn curl() -> Command {
 
 #[cfg(not(windows))]
 fn curl() -> Command {
-    // macOS: immer unter /usr/bin, Linux: meist dort, sonst über PATH
+    // meist unter /usr/bin, sonst über PATH
     let p = std::path::Path::new("/usr/bin/curl");
     Command::new(if p.exists() { p.as_os_str() } else { std::ffi::OsStr::new("curl") })
 }
@@ -62,8 +60,6 @@ fn asset_fits(name: &str) -> bool {
     let name = name.to_lowercase();
     if cfg!(windows) {
         name.contains("setup") && name.ends_with(".exe")
-    } else if cfg!(target_os = "macos") {
-        name.ends_with("-macos.zip")
     } else {
         name.ends_with(&format!("-linux-{}.appimage", std::env::consts::ARCH))
     }
@@ -187,49 +183,9 @@ fn download(url: &str, file: &std::path::Path, min: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// macOS: ZIP laden, entpacken und die laufende App (SynqX.app) austauschen.
-/// Ein kleines Skript wartet, bis die App beendet ist, ersetzt sie und startet sie neu.
-#[cfg(target_os = "macos")]
-pub fn download_and_run(url: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    // …/SynqX.app/Contents/MacOS/SynqX → …/SynqX.app
-    let bundle = exe
-        .ancestors()
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .ok_or("SynqX läuft nicht als App (SynqX.app) – bitte neu herunterladen")?
-        .to_path_buf();
-    let work = std::env::temp_dir().join("SynqX-Update");
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let zip = work.join("SynqX.zip");
-    download(url, &zip, 1_000_000)?;
-    let st = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&zip).arg(&work).status().map_err(|e| format!("ditto: {e}"))?;
-    let new_app = work.join("SynqX.app");
-    if !st.success() || !new_app.join("Contents").join("MacOS").join("SynqX").exists() {
-        return Err("Update-Datei ist beschädigt".into());
-    }
-    let script = r#"
-pid="$1"; old="$2"; new="$3"
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-rm -rf "$old.alt" && mv "$old" "$old.alt" && mv "$new" "$old" && rm -rf "$old.alt" || { [ -d "$old" ] || mv "$old.alt" "$old"; }
-xattr -dr com.apple.quarantine "$old" 2>/dev/null
-open "$old"
-"#;
-    Command::new("/bin/sh")
-        .arg("-c")
-        .arg(script)
-        .arg("synqx-update")
-        .arg(std::process::id().to_string())
-        .arg(&bundle)
-        .arg(&new_app)
-        .spawn()
-        .map_err(|e| format!("Update startet nicht: {e}"))?;
-    Ok(())
-}
-
 /// Linux: neues AppImage neben das laufende laden, austauschen und neu starten.
 /// Geht nur, wenn SynqX als AppImage läuft (Umgebungsvariable APPIMAGE).
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 pub fn download_and_run(url: &str) -> Result<(), String> {
     let target = std::env::var_os("APPIMAGE")
         .map(PathBuf::from)
@@ -289,9 +245,8 @@ mod tests {
         let t = format!(
             r#"{{"tag_name": "v9.2.0","assets":[
             {{"browser_download_url":"{base}SynqX-Setup-9.2.0.exe.sha256"}},
-            {{"browser_download_url":"{base}SynqX-9.2.0-macos.zip.sha256"}},
             {{"browser_download_url":"{base}SynqX-Setup-9.2.0.exe"}},
-            {{"browser_download_url":"{base}SynqX-9.2.0-macos.zip"}},
+            {{"browser_download_url":"{base}SynqX-9.2.0-linux-x86_64.AppImage.sha256"}},
             {{"browser_download_url":"{base}SynqX-9.2.0-linux-x86_64.AppImage"}},
             {{"browser_download_url":"{base}SynqX-9.2.0-linux-aarch64.AppImage"}}]}}"#
         );
@@ -299,8 +254,6 @@ mod tests {
         assert_eq!(v, "9.2.0");
         let want = if cfg!(windows) {
             "SynqX-Setup-9.2.0.exe".to_string()
-        } else if cfg!(target_os = "macos") {
-            "SynqX-9.2.0-macos.zip".to_string()
         } else {
             format!("SynqX-9.2.0-linux-{}.AppImage", std::env::consts::ARCH)
         };

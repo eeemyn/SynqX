@@ -1,4 +1,4 @@
-//! Einstellungsmenü, Tastenkürzel-Seite und Einrichtungshilfe (macOS / Linux).
+//! Einstellungsmenü, Tastenkürzel-Seite und Einrichtungshilfe (Linux).
 //!
 //! Inhalt und Reihenfolge wie unter Windows (Gerät, Bild, Verhalten, Fenster, Verbindungen, Hilfe),
 //! dargestellt als dunkle Glas-Karte über dem Handy-Bildschirm.
@@ -85,13 +85,12 @@ fn rows() -> &'static [(&'static str, &'static [&'static str]); 9] {
 
 /// Tastenkürzel: (was es macht, Taste). `mini` = gewähltes Kürzel für den Mini-Modus.
 pub fn shortcuts(mini: &str) -> Vec<(&'static str, String)> {
-    let mac = cfg!(target_os = "macos");
-    let ctrl = if mac { "⌘" } else { tr("Strg", "Ctrl") };
+    let ctrl = tr("Strg", "Ctrl");
     let mut v: Vec<(&'static str, String)> = vec![
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space").into()),
         (
             tr("Vollbild", "Full screen"),
-            if mac { format!("⌃⌘F · {}", tr("Doppelklick", "Double-click")) } else { tr("F11 · Doppelklick", "F11 · Double-click").into() },
+            tr("F11 · Doppelklick", "F11 · Double-click").into(),
         ),
         (tr("Vollbild / Menü verlassen", "Exit full screen / menu"), "Esc".into()),
         (tr("Größer / kleiner", "Bigger / smaller"), format!("{ctrl} + {}", tr("Mausrad", "Wheel"))),
@@ -384,23 +383,14 @@ fn keys_page(ui: &mut Ui, info: &Info) {
     });
 }
 
-/// Einrichtungshilfe für macOS / Linux: gleiches Netz, Firewall, am iPhone verbinden
+/// Einrichtungshilfe für Linux: gleiches Netz, Firewall, am iPhone verbinden
 fn setup_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Action>) {
-    let mac = cfg!(target_os = "macos");
     let (title, text) = match m.step {
         0 => (
             tr("1  Gleiches Netzwerk", "1  Same network"),
             tr(
                 "iPhone und Computer müssen im selben WLAN sein (oder das iPhone per USB-Kabel mit eingeschaltetem „Persönlicher Hotspot“).\n\nGast-WLANs und manche Firmen-Netze blockieren die Gerätesuche.",
                 "iPhone and computer must be on the same Wi-Fi (or the iPhone on a USB cable with “Personal Hotspot” turned on).\n\nGuest Wi-Fi and some company networks block device discovery.",
-            )
-            .to_string(),
-        ),
-        1 if mac => (
-            tr("2  Firewall", "2  Firewall"),
-            tr(
-                "Fragt macOS, ob „airplay-bridge“ eingehende Verbindungen annehmen darf: „Erlauben“ klicken.\n\nSpäter ändern: Systemeinstellungen → Netzwerk → Firewall → Optionen.",
-                "If macOS asks whether “airplay-bridge” may accept incoming connections: click “Allow”.\n\nChange later: System Settings → Network → Firewall → Options.",
             )
             .to_string(),
         ),

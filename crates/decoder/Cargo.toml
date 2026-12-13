@@ -17,7 +17,7 @@ features = [
   "Win32_System_Variant",
 ]
 
-# macOS / Linux: FFmpeg über eine kleine C-Schicht (siehe build.rs)
+# Linux: FFmpeg über eine kleine C-Schicht (siehe build.rs)
 [build-dependencies]
 cc = "1"
 pkg-config = "0.3"
