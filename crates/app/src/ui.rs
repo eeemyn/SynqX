@@ -1239,7 +1239,7 @@ unsafe fn draw_bar_open(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l
         line(dc, brush, b.left + 13.0 * s, y, b.right - 13.0 * s, y, 1.0);
     }
 
-    // Ampel wie bei macOS: rot = schließen, gelb = minimieren, grün = Vollbild.
+    // Ampel-Knöpfe: rot = schließen, gelb = minimieren, grün = Vollbild.
     // Zeichen erscheinen, sobald die Maus über einem der drei steht.
     let tl_a = st.fx.tl.clamp(0.0, 1.0);
     for (btn, rgb) in [(Button::Close, 0xff5f57), (Button::Minimize, 0xfebc2e), (Button::Fullscreen, 0x28c840)] {

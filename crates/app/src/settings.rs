@@ -81,15 +81,12 @@ glaettung=auto\n\
 fotos_drehen=an\n";
 
 /// Ordner für Einstellungen und Protokolle (darin der Unterordner „SynqX“):
-/// Windows %APPDATA%, macOS ~/Library/Application Support, Linux $XDG_CONFIG_HOME bzw. ~/.config
+/// Windows %APPDATA%, Linux $XDG_CONFIG_HOME bzw. ~/.config
 pub fn config_base() -> PathBuf {
     if cfg!(windows) {
         return std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    if cfg!(target_os = "macos") {
-        return home.join("Library").join("Application Support");
-    }
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"))
 }
 
