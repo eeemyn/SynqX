@@ -56,6 +56,9 @@ floating window that looks exactly like your phone. View only – no remote cont
   tray icon and keyboard shortcuts.
 - **Mini mode** – a small borderless window in a corner that shows only the picture, e.g. for a video on the side
   (Ctrl + M, shortcut adjustable).
+- **Presentation mode** – for demos, screen recordings and presentations: the phone with its frame fills the screen,
+  centered in front of a calm background (Dark, SynqX violet or Black). The side bar and the mouse pointer stay out of
+  sight until you need them (Ctrl + P or Settings → Window, shortcut adjustable).
 - **Easy start** – a short setup guide on first start checks the network and firewall for you; one click creates an
   **error report** (ZIP) you can send if something goes wrong.
 - **Automatic updates** with one click. English and German.
@@ -123,6 +126,7 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 | Ctrl + 0 | Reset window size |
 | Ctrl + , | Settings |
 | Ctrl + M | Mini mode on / off (double-click or Esc to return) |
+| Ctrl + P | Presentation mode on / off (Esc to exit) |
 | Space | Pause |
 | M | Mute / unmute |
 | F11 or double-click | Full screen (Esc to exit) |
@@ -218,6 +222,9 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 - **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
 - **Mini-Modus:** kleines randloses Fenster in einer Ecke, das nur das Bild zeigt, z. B. für ein Video nebenbei
   (Strg + M, Kürzel änderbar).
+- **Präsentationsmodus:** für Vorführungen, Bildschirmaufnahmen und Präsentationen – das Handy mit Rahmen steht groß
+  und mittig vor einem ruhigen Hintergrund (Dunkel, SynqX-Violett oder Schwarz). Seitenleiste und Mauszeiger bleiben
+  unsichtbar, bis man sie braucht (Strg + P oder Einstellungen → Fenster, Kürzel änderbar).
 - **Einfacher Start:** Eine kurze Einrichtungshilfe prüft beim ersten Start Netzwerk und Firewall; per Klick entsteht
   ein **Fehlerbericht** (ZIP), den man bei Problemen schicken kann.
 - **Automatische Updates** per Klick. Deutsch und Englisch.
@@ -286,6 +293,7 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 | Strg + 0 | Fenstergröße zurücksetzen |
 | Strg + , | Einstellungen |
 | Strg + M | Mini-Modus an / aus (zurück per Doppelklick oder Esc) |
+| Strg + P | Präsentationsmodus an / aus (Esc beendet) |
 | Leertaste | Pause |
 | M | Ton an / aus |
 | F11 oder Doppelklick | Vollbild (Esc beendet) |
