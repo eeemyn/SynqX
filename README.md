@@ -127,6 +127,8 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 | Ctrl + , | Settings |
 | Ctrl + M | Mini mode on / off (double-click or Esc to return) |
 | Ctrl + P | Presentation mode on / off (Esc to exit) |
+| Ctrl + I | Performance overlay on / off (frame rate, gaps, buffer, decoder) |
+| Ctrl + T | Always on top on / off |
 | Space | Pause |
 | M | Mute / unmute |
 | F11 or double-click | Full screen (Esc to exit) |
@@ -294,6 +296,8 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 | Strg + , | Einstellungen |
 | Strg + M | Mini-Modus an / aus (zurück per Doppelklick oder Esc) |
 | Strg + P | Präsentationsmodus an / aus (Esc beendet) |
+| Strg + I | Leistungsanzeige an / aus (Bildrate, Lücken, Puffer, Decoder) |
+| Strg + T | Immer im Vordergrund an / aus |
 | Leertaste | Pause |
 | M | Ton an / aus |
 | F11 oder Doppelklick | Vollbild (Esc beendet) |

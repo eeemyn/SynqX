@@ -296,26 +296,46 @@ fn parse_devices(text: &str) -> Vec<(String, String)> {
 #[allow(clippy::too_many_arguments)]
 fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicBool>, emit: Emit, pcm: Pcm, log: Log) {
     // ADB-Dienst starten (läuft er schon, z. B. von Android Studio, wird er mitbenutzt)
-    match run(adb(&opts.tools.adb).arg("start-server")) {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-            if text.contains("started successfully") {
-                started.store(true, Ordering::SeqCst);
-            }
-            log("Android: ADB bereit");
-        }
-        Err(e) => {
-            log(&format!("Android: ADB startet nicht ({e})"));
-            return;
-        }
+    if let Err(e) = start_server(&opts.tools.adb, &started) {
+        log(&format!("Android: ADB startet nicht ({e})"));
+        return;
     }
+    log("Android: ADB bereit");
+    // ADB-Dienst verschwunden (z. B. „adb kill-server“ eines anderen Programms): neu starten, mit Wartezeit
+    let mut adb_down = 0u32;
+    let mut adb_retry = Instant::now();
     let mut notice: Option<String> = None;
     // Fehlversuche je Gerät: (Anzahl, nächster Versuch)
     let mut fails: Vec<(String, u32, Instant)> = vec![];
     let mut tried: Vec<(String, Instant)> = vec![];
     let mut tick = 0u32;
     while !shared.stop.load(Ordering::SeqCst) {
-        let mut devices = list_devices().unwrap_or_default();
+        let mut devices = match list_devices() {
+            Ok(d) => {
+                if adb_down > 0 {
+                    log("Android: ADB wieder da");
+                }
+                adb_down = 0;
+                d
+            }
+            Err(e) => {
+                // selbst starten (nicht nebenbei durch ein anderes adb-Kommando), damit ihn die App beim
+                // Beenden wieder stoppt und ein Update adb.exe ersetzen kann
+                if shared.stop.load(Ordering::SeqCst) {
+                    break; // App wird beendet (stoppt den Dienst gerade selbst)
+                }
+                if Instant::now() >= adb_retry {
+                    adb_down += 1;
+                    adb_retry = Instant::now() + retry_delay(adb_down);
+                    log(&format!("Android: ADB antwortet nicht ({e}), starte neu (Versuch {adb_down})"));
+                    if let Err(e) = start_server(&opts.tools.adb, &started) {
+                        log(&format!("Android: ADB startet nicht ({e})"));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+                continue;
+            }
+        };
         // kabellos: beim Koppeln jede Runde, sonst alle 4,5 s nach gekoppelten Handys schauen
         tick = tick.wrapping_add(1);
         let pairing = matches!(shared.pairing.lock().as_deref(), Ok(Pairing::Waiting { .. }));
@@ -329,9 +349,13 @@ fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicB
                 *skip = None;
             }
         }
+        // ausgesteckt (oder ADB neu gestartet): Fehlversuche vergessen, beim Wiederkommen gleich verbinden
         fails.retain(|(s, _, _)| devices.iter().any(|(d, _)| d == s));
         let now_notice = if devices.iter().any(|(_, st)| st == "unauthorized") {
             Some(tr("Android-Handy gefunden: Auf dem Handy „USB-Debugging zulassen“ bestätigen", "Android phone found: confirm “Allow USB debugging” on the phone").to_string())
+        } else if fails.iter().any(|(_, n, _)| *n >= NOTICE_AFTER) {
+            // bleibt stehen, solange das Handy dran ist und es nicht klappt (es wird weiter versucht)
+            Some(tr("Android: Spiegeln klappt nicht. Handy entsperren und neu einstecken", "Android: mirroring failed. Unlock the phone and plug it in again").to_string())
         } else {
             None
         };
@@ -341,9 +365,7 @@ fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicB
         }
         let skip = shared.skip.lock().ok().and_then(|s| s.clone());
         let ready = devices.iter().find(|(d, st)| {
-            st == "device"
-                && skip.as_deref() != Some(d.as_str())
-                && !fails.iter().any(|(s, n, t)| s == d && (*n >= 3 || Instant::now() < *t))
+            st == "device" && skip.as_deref() != Some(d.as_str()) && !fails.iter().any(|(s, _, t)| s == d && Instant::now() < *t)
         });
         if let Some((serial, _)) = ready.cloned() {
             log(&format!("Android: verbinde mit {serial}"));
@@ -353,19 +375,36 @@ fn watch(opts: Options, now_ns: Clock, shared: Arc<Shared>, started: Arc<AtomicB
                     fails.retain(|(s, _, _)| *s != serial);
                 }
                 Err(e) => {
-                    log(&format!("Android: {e}"));
                     let n = fails.iter().find(|(s, _, _)| *s == serial).map(|f| f.1).unwrap_or(0) + 1;
+                    let wait = retry_delay(n);
+                    log(&format!("Android: {e} (Versuch {n}, nächster in {} s)", wait.as_secs()));
                     fails.retain(|(s, _, _)| *s != serial);
-                    fails.push((serial.clone(), n, Instant::now() + Duration::from_secs(3 * n as u64)));
-                    if n >= 3 {
-                        emit(Event::Notice(Some(tr("Android: Spiegeln klappt nicht. Handy entsperren und neu einstecken", "Android: mirroring failed. Unlock the phone and plug it in again").into())));
-                        notice = Some(String::new());
-                    }
+                    fails.push((serial.clone(), n, Instant::now() + wait));
                 }
             }
         }
         std::thread::sleep(Duration::from_millis(1500));
     }
+}
+
+/// Ab so vielen Fehlversuchen in Folge gibt es einen Hinweis auf dem Warte-Bildschirm
+const NOTICE_AFTER: u32 = 3;
+
+/// Wartezeit nach dem n-ten Fehlversuch (n ab 1): 3 s, 6 s, 12 s, 24 s, dann alle 30 s.
+/// Es wird weiter versucht (z. B. bis das Handy entsperrt ist), aber ohne Dauerlast.
+fn retry_delay(n: u32) -> Duration {
+    let secs = 3u64.saturating_mul(1u64 << n.saturating_sub(1).min(16));
+    Duration::from_secs(secs.min(30))
+}
+
+/// `adb start-server`; merkt sich, ob die App den Dienst selbst gestartet hat (dann beim Beenden stoppen)
+fn start_server(adb_path: &Path, started: &AtomicBool) -> io::Result<()> {
+    let out = run(adb(adb_path).arg("start-server"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if text.contains("started successfully") {
+        started.store(true, Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 fn read_u32(s: &mut impl Read) -> io::Result<u32> {
@@ -410,17 +449,19 @@ fn session(opts: &Options, now_ns: Clock, serial: &str, shared: &Shared, emit: &
         });
     }
     let pretty = pretty_name(&tools.adb, serial);
-    let result = stream(now_ns, serial, port, shared, emit, pcm, &mut child, pretty);
+    let mut shown = false;
+    let result = stream(now_ns, serial, port, shared, emit, pcm, &mut child, pretty, &mut shown);
     if let Ok(mut cur) = shared.current.lock() {
         *cur = None;
     }
     drop(child);
     let _ = adb(&tools.adb).args(["-s", serial, "forward", "--remove", &tunnel]).output();
-    let had_video = result?;
-    if had_video {
+    // Die App hat das Handy schon angezeigt: immer abmelden, auch nach einem Fehler mitten im Strom
+    // (sonst bliebe sie mit stehendem Bild „verbunden“)
+    if shown {
         emit(Event::Disconnected);
     }
-    Ok(())
+    result
 }
 
 /// Verkaufsname des Handys (z. B. „Xiaomi 14“ statt „23127PN0CG“), sonst Hersteller + Modell
@@ -458,7 +499,8 @@ impl Drop for ServerProcess {
     }
 }
 
-/// Sockets öffnen und Bild/Ton lesen. Gibt zurück, ob die App schon ein Handy angezeigt bekam.
+/// Sockets öffnen und Bild/Ton lesen. `shown` = die App bekam das Handy schon angezeigt (Client gemeldet).
+/// Ok = getrennt/ausgesteckt, Err = kam nicht zustande oder kaputter Datenstrom.
 #[allow(clippy::too_many_arguments)]
 fn stream(
     now_ns: Clock,
@@ -469,13 +511,14 @@ fn stream(
     pcm: &Pcm,
     child: &mut ServerProcess,
     pretty: Option<String>,
-) -> io::Result<bool> {
+    shown: &mut bool,
+) -> io::Result<()> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     // Der Server braucht kurz zum Starten: bis zu 10 s lang versuchen
     let mut video = None;
     for _ in 0..100 {
         if shared.stop.load(Ordering::SeqCst) {
-            return Ok(false);
+            return Ok(());
         }
         if let Ok(Some(st)) = child.0.try_wait() {
             return Err(io::Error::other(format!("scrcpy-Server beendet ({st})")));
@@ -512,6 +555,7 @@ fn stream(
         name: pretty.unwrap_or(if name.is_empty() { tr("Android-Handy", "Android phone").into() } else { name }),
         device_id: serial.to_string(),
     });
+    *shown = true;
 
     if let Some(a) = audio {
         let pcm = pcm.clone();
@@ -523,7 +567,7 @@ fn stream(
     let mut header = [0u8; 12];
     loop {
         if video.read_exact(&mut header).is_err() {
-            return Ok(true); // getrennt, ausgesteckt oder Server beendet
+            return Ok(()); // getrennt, ausgesteckt oder Server beendet
         }
         if header[0] & 0x80 != 0 {
             // neue Aufnahme-Sitzung (z. B. Handy gedreht): Bildgröße
@@ -543,7 +587,7 @@ fn stream(
         }
         let mut data = vec![0u8; size];
         if video.read_exact(&mut data).is_err() {
-            return Ok(true);
+            return Ok(());
         }
         if pts_flags & (1 << 62) != 0 {
             config = Some(data); // SPS/PPS: vor das nächste Bild setzen
@@ -647,6 +691,13 @@ mod tests {
         let m = parse_mdns(t);
         assert_eq!(m.len(), 2);
         assert_eq!(m[1], ("SynqX-1a2b3c".into(), "_adb-tls-pairing._tcp".into(), "192.168.2.50:41234".into()));
+    }
+
+    #[test]
+    fn wartezeit_nach_fehlversuch() {
+        let w: Vec<u64> = (1..=7).map(|n| retry_delay(n).as_secs()).collect();
+        assert_eq!(w, vec![3, 6, 12, 24, 30, 30, 30]);
+        assert_eq!(retry_delay(u32::MAX).as_secs(), 30);
     }
 
     #[test]

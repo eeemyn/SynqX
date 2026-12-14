@@ -61,23 +61,19 @@ impl Player {
 fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
     use std::sync::Mutex;
     let shared = Arc::new(Mutex::new(unix::Queue::new()));
+    let mut quick = 0u32;
     loop {
-        let out = unix::open(shared.clone(), gain.clone());
-        if out.is_none() {
+        let Some(out) = unix::open(shared.clone(), gain.clone()) else {
             // kein Gerät: Ton verwerfen, in 1 s erneut versuchen
-            let deadline = std::time::Instant::now() + Duration::from_secs(1);
-            while std::time::Instant::now() < deadline {
-                match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
+            if !idle(&rx, Duration::from_secs(1)) {
+                return;
             }
             if let Ok(mut q) = shared.lock() {
                 q.clear();
             }
             continue;
-        }
-        let out = out.unwrap();
+        };
+        let opened = std::time::Instant::now();
         loop {
             let cmd = match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(c) => Some(c),
@@ -103,6 +99,53 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
             }
         }
         drop(out);
+        // Gerät fällt gleich nach dem Öffnen wieder aus: nicht ständig neu öffnen
+        let wait = reopen_wait(&mut quick, opened.elapsed());
+        if !wait.is_zero() && !idle(&rx, wait) {
+            return;
+        }
+    }
+}
+
+/// Wartet (Ton wird verworfen). Gibt false zurück, wenn die App beendet wurde.
+fn idle(rx: &Receiver<Cmd>, wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+    true
+}
+
+/// Pause vor dem erneuten Öffnen: lief das Gerät nur kurz (unter 2 s), wächst sie (0,5 s, 1 s … höchstens 5 s),
+/// sonst sofort neu öffnen (normaler Gerätewechsel). `quick` zählt kurze Läufe in Folge.
+fn reopen_wait(quick: &mut u32, ran: Duration) -> Duration {
+    if ran >= Duration::from_secs(2) {
+        *quick = 0;
+        return Duration::ZERO;
+    }
+    *quick = quick.saturating_add(1);
+    Duration::from_millis(500u64.saturating_mul(*quick as u64).min(5000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neu_oeffnen_ohne_dauerschleife() {
+        let mut q = 0;
+        // normaler Wechsel (Kopfhörer eingesteckt): sofort
+        assert_eq!(reopen_wait(&mut q, Duration::from_secs(30)), Duration::ZERO);
+        // fällt immer gleich wieder aus: wachsende Pause, höchstens 5 s
+        let w: Vec<u64> = (0..12).map(|_| reopen_wait(&mut q, Duration::from_millis(10)).as_millis() as u64).collect();
+        assert_eq!(&w[..3], &[500, 1000, 1500]);
+        assert_eq!(*w.last().unwrap(), 5000);
+        // läuft wieder stabil: zurückgesetzt
+        assert_eq!(reopen_wait(&mut q, Duration::from_secs(3)), Duration::ZERO);
+        assert_eq!(reopen_wait(&mut q, Duration::ZERO).as_millis(), 500);
     }
 }
 
@@ -281,22 +324,29 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut queue: VecDeque<i16> = VecDeque::with_capacity(RATE);
+    let mut quick = 0u32;
     loop {
         match wasapi::Out::open() {
             Ok(out) => {
+                let opened = std::time::Instant::now();
                 if !pump(&out, &rx, &gain, &mut queue) {
                     return; // App beendet
                 }
-                // Gerät weg (z. B. Kopfhörer abgesteckt): neu öffnen
+                // Gerät weg (z. B. Kopfhörer abgesteckt, AUDCLNT_E_DEVICE_INVALIDATED) oder anderes
+                // Standardgerät: neu öffnen. Fällt es gleich wieder aus, erst kurz warten (keine Dauerschleife).
+                drop(out);
+                let wait = reopen_wait(&mut quick, opened.elapsed());
+                if !wait.is_zero() {
+                    if !idle(&rx, wait) {
+                        return;
+                    }
+                    queue.clear();
+                }
             }
             Err(_) => {
                 // kein Gerät: Ton verwerfen, in 1 s erneut versuchen
-                let deadline = std::time::Instant::now() + Duration::from_secs(1);
-                while std::time::Instant::now() < deadline {
-                    match rx.recv_timeout(Duration::from_millis(100)) {
-                        Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
+                if !idle(&rx, Duration::from_secs(1)) {
+                    return;
                 }
                 queue.clear();
             }

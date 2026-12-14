@@ -13,3 +13,6 @@ pub use mf::*;
 mod ffmpeg;
 #[cfg(not(windows))]
 pub use ffmpeg::*;
+
+mod recovery;
+pub use recovery::Recovery;
