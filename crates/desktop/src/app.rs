@@ -17,7 +17,7 @@ use crate::menu::{self, Action, MenuState};
 use crate::settings::{self, Settings};
 use crate::ui::{self, Button, Hit, Layout, Shape, Style};
 use crate::video::{self, Cmd, Note};
-use crate::{anim, bericht, modelle, sys, update};
+use crate::{anim, bericht, leistung, modelle, sys, update};
 
 /// Ereignisse vom Android-Handy tragen diese Kennung statt der AirPlay-Generation
 const ANDROID_GEN: u32 = u32::MAX;
@@ -243,7 +243,8 @@ fn shortcut_taken(mods: u8, vk: u16, other: (u8, u16)) -> bool {
     let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
     let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
     // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste, Esc; Strg + 0, F, Komma, Q, W, H
-    (mods, vk) == other || (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08 | 0x1B)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48))
+    // sowie Strg + I (Leistungsanzeige) und Strg + T (immer im Vordergrund)
+    (mods, vk) == other || (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08 | 0x1B)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48 | 0x49 | 0x54))
 }
 
 /// Verschiebung/Skalierung des Inhalts bei der Minimier-Animation (`v` = 1 normal, 0 ganz minimiert):
@@ -358,6 +359,8 @@ pub struct App {
     epoch: u32,
     /// offener Decoder (H.265?) im Video-Thread
     dec_hevc: Option<bool>,
+    /// Decoder bereit: (H.265, Hardware) – für die Leistungsanzeige
+    dec_ready: Option<(bool, bool)>,
     decoder_used: bool,
     decoder_failed: bool,
     /// neues Bild, wird beim nächsten Zeichnen hochgeladen
@@ -410,6 +413,15 @@ pub struct App {
     stalled: bool,
     lost: Option<(String, Instant)>,
     banner: Option<(String, Option<Instant>)>,
+    // ---- Leistungsanzeige (Strg + I) ----
+    /// zählt dekodierte Bilder und Lücken für die Anzeige
+    perf: leistung::Meter,
+    /// angezeigter Text (None = Anzeige gerade nicht sichtbar); nur bei geänderten Werten neu erzeugt
+    perf_text: Option<String>,
+    /// zuletzt angezeigte Messwerte
+    perf_values: leistung::Werte,
+    /// kurze Rückmeldung beim Umschalten (Text, bis wann), unten im Bild wie der Verbindungs-Hinweis
+    toast: Option<(String, Instant)>,
     usb: Arc<AtomicBool>,
     usb_logged: bool,
     // ---- Fenster ----
@@ -496,6 +508,7 @@ impl App {
             worker,
             epoch: 0,
             dec_hevc: None,
+            dec_ready: None,
             decoder_used: false,
             decoder_failed: false,
             pending_frame: None,
@@ -532,6 +545,10 @@ impl App {
             stalled: false,
             lost: None,
             banner: None,
+            perf: leistung::Meter::default(),
+            perf_text: None,
+            perf_values: leistung::Werte::default(),
+            toast: None,
             usb: Default::default(),
             usb_logged: false,
             win: Vec2::ZERO,
@@ -739,6 +756,9 @@ impl App {
                 self.phone_w = self.saved_pw;
             }
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            if self.settings.topmost {
+                self.apply_window_level();
+            }
             // Größe nach dem Verlassen nochmal setzen (das Handy kann im Vollbild gedreht worden sein)
             let s = self.window_size_for(self.landscape);
             self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(s));
@@ -952,6 +972,9 @@ impl App {
         // alte Größe passend zur aktuellen Lage und zum (evtl. neuen) Modell, alte Mitte (falls bekannt;
         // sonst stellt das Fenstersystem die Position her, z. B. unter Wayland)
         self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        if self.settings.topmost {
+            self.apply_window_level();
+        }
         let s = self.window_size_for(self.landscape);
         self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(s));
         if let Some(c) = self.normal_center {
@@ -1022,6 +1045,113 @@ impl App {
             self.present_tex = Some((key, self.ctx.load_texture("present-bg", img, TextureOptions::LINEAR)));
         }
         self.present_tex.as_ref().map(|(_, t)| t.id())
+    }
+
+    // -----------------------------------------------------------------------
+    // Leistungsanzeige (Strg + I) und Immer im Vordergrund (Strg + T)
+    // -----------------------------------------------------------------------
+
+    /// Leistungsanzeige gerade sichtbar? Nur mit Videobild und nie im Präsentationsmodus (der ist für Aufnahmen)
+    fn perf_visible(&self) -> bool {
+        self.settings.perf_overlay && !self.present && self.video.is_some()
+    }
+
+    /// Leistungsanzeige fortschreiben: etwa zweimal pro Sekunde neue Werte, Text nur bei Änderung neu erzeugen
+    fn step_perf(&mut self) {
+        if self.toast.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) {
+            self.toast = None;
+        }
+        if !self.perf_visible() {
+            self.perf_text = None;
+            return;
+        }
+        let now = Instant::now();
+        let mut v = self.perf_values;
+        if self.perf_text.is_none() {
+            // gerade eingeblendet: alte Messung verwerfen, sofort mit „– fps“ beginnen
+            self.perf.reset();
+            self.perf.tick(now);
+            v.fps = None;
+            v.gap_ms = None;
+        } else if let Some((fps, gap)) = self.perf.tick(now) {
+            v.fps = Some(fps);
+            v.gap_ms = gap;
+        }
+        v.buffer_ms = self.smooth_ns() as f32 / 1e6;
+        v.hevc = self.dec_ready.map(|(h, _)| h);
+        v.hardware = self.dec_ready.map(|(_, hw)| hw);
+        v.en = english();
+        v.size = self.video.unwrap_or((0, 0));
+        // Werte auf die angezeigte Genauigkeit runden: kleine Schwankungen erzeugen keinen neuen Text
+        let shown = |x: Option<f32>| x.map(|x| x.round());
+        let old = self.perf_values;
+        let same = self.perf_text.is_some()
+            && shown(v.fps) == shown(old.fps)
+            && shown(v.gap_ms) == shown(old.gap_ms)
+            && v.buffer_ms.round() == old.buffer_ms.round()
+            && (v.hevc, v.hardware, v.size, v.en) == (old.hevc, old.hardware, old.size, old.en);
+        if !same {
+            self.perf_values = v;
+            self.perf_text = Some(leistung::text(&v));
+        }
+    }
+
+    /// Wartezeit bis zum nächsten Auffrischen der Leistungsanzeige bzw. Ausblenden der Rückmeldung
+    fn perf_wait(&self) -> Option<Duration> {
+        let toast = self.toast.as_ref().map(|(_, until)| until.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+        let perf = self.perf_visible().then_some(leistung::INTERVAL);
+        match (toast, perf) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Kurze Rückmeldung unten im Bild (und im offenen Menü)
+    fn show_toast(&mut self, t: String) {
+        self.note(t.clone());
+        self.toast = Some((t, Instant::now() + Duration::from_millis(1600)));
+    }
+
+    fn set_perf_overlay(&mut self, on: bool) {
+        if self.settings.perf_overlay == on {
+            return;
+        }
+        self.settings.perf_overlay = on;
+        self.settings.save();
+        self.settings.log(if on { "Leistungsanzeige an" } else { "Leistungsanzeige aus" });
+    }
+
+    fn toggle_perf_overlay(&mut self) {
+        let on = !self.settings.perf_overlay;
+        self.set_perf_overlay(on);
+        let mut t = if on { tr("Leistungsanzeige an", "Performance overlay on") } else { tr("Leistungsanzeige aus", "Performance overlay off") }.to_string();
+        if on && self.present {
+            t += tr(" (im Präsentationsmodus ausgeblendet)", " (hidden in presentation mode)");
+        }
+        self.show_toast(t);
+    }
+
+    /// Fensterebene setzen (immer im Vordergrund bzw. normal). Nach dem Verlassen von Vollbild/Präsentation
+    /// erneut, falls der Fenstermanager sie dabei zurückgesetzt hat.
+    fn apply_window_level(&self) {
+        let level = if self.settings.topmost { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+        self.ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+    }
+
+    fn set_topmost(&mut self, on: bool) {
+        if self.settings.topmost == on {
+            return;
+        }
+        self.settings.topmost = on;
+        self.apply_window_level();
+        self.settings.save();
+        self.settings.log(if on { "Immer im Vordergrund an" } else { "Immer im Vordergrund aus" });
+    }
+
+    fn toggle_topmost(&mut self) {
+        let on = !self.settings.topmost;
+        self.set_topmost(on);
+        self.show_toast(if on { tr("Immer im Vordergrund: an", "Always on top: on") } else { tr("Immer im Vordergrund: aus", "Always on top: off") }.into());
     }
 
     // ---- Minimier-Animation: Inhalt schrumpft Richtung Taskleiste und blendet aus, danach minimieren;
@@ -1103,6 +1233,8 @@ impl App {
         let mut c = [255u8; menu::ROWS_N];
         c[..9].copy_from_slice(&self.settings.menu_choices());
         c[9] = self.settings.present_bg.min(2);
+        c[10] = self.settings.perf_overlay as u8;
+        c[11] = self.settings.topmost as u8;
         c
     }
 
@@ -1191,6 +1323,14 @@ impl App {
                     (9, o) => {
                         restart = false;
                         self.settings.present_bg = o.min(2);
+                    }
+                    (10, o) => {
+                        restart = false;
+                        self.set_perf_overlay(o == 1);
+                    }
+                    (11, o) => {
+                        restart = false;
+                        self.set_topmost(o == 1);
                     }
                     _ => restart = false,
                 }
@@ -1583,6 +1723,7 @@ impl App {
         self.epoch = self.epoch.wrapping_add(1);
         self.worker.send(Cmd::Open { hevc, epoch: self.epoch });
         self.dec_hevc = Some(hevc);
+        self.dec_ready = None;
         self.decoder_used = false;
     }
 
@@ -1590,6 +1731,7 @@ impl App {
         self.epoch = self.epoch.wrapping_add(1);
         self.worker.send(Cmd::Close { epoch: self.epoch });
         self.dec_hevc = None;
+        self.dec_ready = None;
         self.pending_frame = None;
     }
 
@@ -1678,6 +1820,7 @@ impl App {
         }
         self.stat_last = Some(now);
         self.stat_frames += 1;
+        self.perf.frame(now);
         let el = self.stat_start.elapsed().as_secs_f32();
         if el >= 10.0 {
             self.settings.log(&format!(
@@ -1700,6 +1843,7 @@ impl App {
         for n in notes {
             match n {
                 Note::Ready { epoch, hevc, hardware } if epoch == self.epoch => {
+                    self.dec_ready = Some((hevc, hardware));
                     self.settings.log(&format!(
                         "Decoder bereit ({}, Hardware: {})",
                         if hevc { "H.265" } else { "H.264" },
@@ -2126,6 +2270,9 @@ impl App {
                 0xBC => self.press(Button::Settings),
                 // Strg+Q beenden
                 0x51 => self.quit(),
+                // Strg + I: Leistungsanzeige, Strg + T: immer im Vordergrund
+                0x49 => self.toggle_perf_overlay(),
+                0x54 => self.toggle_topmost(),
                 _ => {}
             }
             return;
@@ -2317,6 +2464,7 @@ impl App {
         self.last_frame = now;
         let mut busy = self.tip.is_some_and(|(_, t)| t.elapsed().as_secs_f32() < 0.7);
         busy |= self.step_present(dt);
+        self.step_perf();
         if let Some(a) = &self.rot_anim {
             let (v, done) = a.value();
             self.angle = v;
@@ -2483,12 +2631,17 @@ impl App {
             update: if self.video.is_none() { self.update_text() } else { None },
             update_hover: layout.update_rect().is_some_and(|r| r.contains(self.mouse)),
             pair_hover: self.pair_qr.is_some() && self.menu.is_none() && layout.pair_close_hit(self.mouse),
-            banner: self.banner.as_ref().filter(|_| self.video.is_some()).map(|(t, _)| t.clone()),
+            // kurze Rückmeldung (Strg + I / Strg + T) vor dem Verbindungs-Hinweis
+            banner: match &self.toast {
+                Some((t, until)) if Instant::now() < *until => Some(t.clone()),
+                _ => self.banner.as_ref().filter(|_| self.video.is_some()).map(|(t, _)| t.clone()),
+            },
             mini_hover: layout.mini_exit_hit(self.mouse),
             mini_tip: format!("{} ({})", tr("Mini-Modus", "Mini mode"), key_name(self.settings.mini_key)),
             present_style: self.settings.present_bg,
             present_bg,
             present_hint: self.present_hint_alpha(),
+            perf: self.perf_text.as_deref(),
         };
         // Minimier-Animation: alles weich ausblenden (die Skalierung kommt über die Ebenen, siehe apply_minimize_fx)
         let min_a = self.min_v.clamp(0.0, 1.0);
@@ -2549,6 +2702,10 @@ impl App {
         // Präsentationsmodus: rechtzeitig aufwachen, um den Mauszeiger auszublenden
         if let Some(s) = self.present_cursor_wait().filter(|s| *s > 0.0) {
             wait = wait.min(Duration::from_secs_f32(s + 0.02));
+        }
+        // Leistungsanzeige auffrischen, Rückmeldung rechtzeitig ausblenden
+        if let Some(d) = self.perf_wait() {
+            wait = wait.min(d);
         }
         if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || self.pair_qr.is_some() || (self.connected && self.video.is_none()) || self.update_text().is_some() {
             wait = wait.min(Duration::from_secs(1));
@@ -2653,6 +2810,20 @@ mod tests {
         assert!(!shortcut_taken(MOD_ALT, 0x50, MINI_KEY_DEFAULT));
         // Strg + P ist auch unter Linux der Tastencode aus settings.rs
         assert_eq!(PRESENT_KEY_DEFAULT, (MOD_CTRL, vk_from_key(Key::P).unwrap()));
+        // feste Kürzel Leistungsanzeige (Strg + I) und Immer im Vordergrund (Strg + T), Tastencodes wie unter Windows
+        assert_eq!(settings::PERF_KEY, (MOD_CTRL, vk_from_key(Key::I).unwrap()));
+        assert_eq!(settings::TOPMOST_KEY, (MOD_CTRL, vk_from_key(Key::T).unwrap()));
+        for k in [settings::PERF_KEY, settings::TOPMOST_KEY] {
+            assert!(shortcut_taken(k.0, k.1, MINI_KEY_DEFAULT));
+            assert!(shortcut_taken(k.0, k.1, PRESENT_KEY_DEFAULT));
+            assert!(![MINI_KEY_DEFAULT, PRESENT_KEY_DEFAULT, PRESENT_KEY_ALT].contains(&k));
+        }
+        assert!(!shortcut_taken(0, 0x49, MINI_KEY_DEFAULT));
+        assert!(!shortcut_taken(MOD_ALT, 0x54, MINI_KEY_DEFAULT));
+        // Tastenkürzel-Seite nennt beide
+        let list = crate::menu::shortcuts("M", "P");
+        assert!(list.iter().any(|(_, k)| k.ends_with(" + I")));
+        assert!(list.iter().any(|(_, k)| k.ends_with(" + T")));
     }
 
     #[test]

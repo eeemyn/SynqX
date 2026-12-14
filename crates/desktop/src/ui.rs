@@ -462,6 +462,8 @@ pub struct DrawState<'a> {
     pub present_bg: Option<TextureId>,
     /// Hinweis „Esc zum Beenden“ beim Einschalten des Präsentationsmodus (Deckkraft 0..1)
     pub present_hint: f32,
+    /// Leistungsanzeige oben links im Bild (Text, None = aus)
+    pub perf: Option<&'a str>,
 }
 
 // ---------------------------------------------------------------------------
@@ -854,6 +856,10 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
             p.rect_filled(Rect::from_center_size(pos2(x, l.cy), vec2(u * 0.6, u * 2.0)), u * 0.15, rgba(1.0, 1.0, 1.0, 0.9));
         }
     }
+    // Leistungsanzeige oben links im Bild (egui merkt sich das Textlayout, solange der Text gleich bleibt)
+    if let (Some(t), Some(_), true) = (st.perf, st.video, steady) {
+        draw_perf(p, l, t, content, screen_r);
+    }
     if let (Some(t), true) = (&st.banner, steady) {
         let size = (cw.min(ch) * 0.045).clamp(9.0, 15.0);
         let gal = p.layout_no_wrap(t.clone(), FontId::proportional(size), Color32::WHITE);
@@ -915,6 +921,26 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     if l.present && st.present_hint > 0.01 {
         draw_present_hint(p, l, st.present_hint);
     }
+}
+
+/// Größe der Schrift der Leistungsanzeige: klein und dezent, im Mini-Modus noch kleiner (wie unter Windows)
+pub fn perf_font_size(short_side: f32, mini: bool) -> f32 {
+    if mini {
+        (short_side * 0.028).clamp(7.0, 9.0)
+    } else {
+        (short_side * 0.03).clamp(8.5, 12.0)
+    }
+}
+
+/// Leistungsanzeige: halbtransparente Karte in der Ecke oben links des Bildschirms
+fn draw_perf(p: &Painter, l: &Layout, t: &str, content: Rect, screen_r: f32) {
+    let size = perf_font_size(content.width().min(content.height()), l.mini);
+    let gal = p.layout_no_wrap(t.to_string(), FontId::proportional(size), rgba(1.0, 1.0, 1.0, 0.85));
+    let pad = size * 0.55;
+    let inset = (screen_r * 0.32).max(size * 0.6);
+    let r = Rect::from_min_size(content.min + vec2(inset, inset), gal.size() + vec2(2.0 * pad, 1.4 * pad));
+    p.rect_filled(r, size * 0.6, rgba(0.0, 0.0, 0.0, 0.5));
+    p.galley(r.min + vec2(pad, 0.7 * pad), gal, Color32::WHITE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1495,5 +1521,14 @@ mod tests {
         let mid = img[(32, 18)];
         assert!(mid.b() > mid.g() + 20 && mid.r() > mid.g() + 10, "{mid:?}");
         assert_eq!(img.resolution(), [64, 36]);
+    }
+
+    #[test]
+    fn leistungsanzeige_schrift() {
+        // dezent: höchstens 12 Punkte, im Mini-Modus kleiner
+        let normal = perf_font_size(360.0, false);
+        assert!((8.5..=12.0).contains(&normal));
+        assert!(perf_font_size(360.0, true) < normal);
+        assert_eq!(perf_font_size(4000.0, false), 12.0);
     }
 }

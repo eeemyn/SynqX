@@ -15,6 +15,9 @@ mod app;
 #[cfg(unix)]
 mod bericht;
 #[cfg(unix)]
+#[path = "../../app/src/leistung.rs"]
+mod leistung;
+#[cfg(unix)]
 mod menu;
 #[cfg(unix)]
 #[path = "../../app/src/modelle.rs"]
@@ -82,6 +85,10 @@ fn main() {
         .with_icon(std::sync::Arc::new(icon));
     if let Some((x, y, _)) = settings.window {
         viewport = viewport.with_position([x as f32, y as f32]);
+    }
+    if settings.topmost {
+        // immer im Vordergrund (Strg + T); unter Wayland entscheidet der Compositor
+        viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnTop);
     }
     let options = eframe::NativeOptions {
         viewport,

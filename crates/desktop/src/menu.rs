@@ -63,7 +63,7 @@ pub struct Info<'a> {
 pub const SETUP_STEPS: u8 = 3;
 
 /// Anzahl der Zeilen mit Auswahlknöpfen (die ersten 9 kommen aus `Settings::menu_choices`)
-pub const ROWS_N: usize = 10;
+pub const ROWS_N: usize = 12;
 
 const ROWS_DE: [(&str, &[&str]); ROWS_N] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
@@ -76,6 +76,8 @@ const ROWS_DE: [(&str, &[&str]); ROWS_N] = [
     ("Videoformat", &["H.264", "H.265 (schärfer)"]),
     ("Sprache", &["Automatisch", "Deutsch", "English"]),
     ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
+    ("Leistungsanzeige", &["Aus", "An"]),
+    ("Immer im Vordergrund", &["Aus", "An"]),
 ];
 const ROWS_EN: [(&str, &[&str]); ROWS_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
@@ -88,6 +90,8 @@ const ROWS_EN: [(&str, &[&str]); ROWS_N] = [
     ("Video format", &["H.264", "H.265 (sharper)"]),
     ("Language", &["Automatic", "Deutsch", "English"]),
     ("Presentation background", &["Dark", "SynqX", "Black"]),
+    ("Performance overlay", &["Off", "On"]),
+    ("Always on top", &["Off", "On"]),
 ];
 
 fn rows() -> &'static [(&'static str, &'static [&'static str]); ROWS_N] {
@@ -117,6 +121,8 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
         (tr("Einstellungen", "Settings"), format!("{ctrl} + ,")),
         (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊").into()),
         (tr("Ton an / aus", "Mute / unmute"), "M".into()),
+        (tr("Leistungsanzeige an / aus", "Performance overlay on / off"), format!("{ctrl} + I")),
+        (tr("Immer im Vordergrund an / aus", "Always on top on / off"), format!("{ctrl} + T")),
     ];
     v.shrink_to_fit();
     v
@@ -357,6 +363,11 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
             }
             ui.add_space(4.0);
         }
+        // Leistungsanzeige (an bei Option 1)
+        let on = info.chosen[10] == 1;
+        if switch(ui, rows[10].0, on) {
+            acts.push(Action::Choice(10, if on { 0 } else { 1 }));
+        }
     });
     header(ui, tr("Verhalten", "Behavior"));
     card(ui, |ui| {
@@ -391,6 +402,11 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
         }
         if row_button(ui, tr("Fenstergröße zurücksetzen", "Reset window size"), None) {
             acts.push(Action::ResetSize);
+        }
+        // Immer im Vordergrund (an bei Option 1)
+        let on = info.chosen[11] == 1;
+        if switch(ui, rows[11].0, on) {
+            acts.push(Action::Choice(11, if on { 0 } else { 1 }));
         }
         let key = if m.capture && !m.capture_present { tr("Taste drücken …", "Press keys …").to_string() } else { info.mini_key.clone() };
         if row_button(ui, tr("Mini-Modus-Kürzel", "Mini mode shortcut"), Some(&key)) {
