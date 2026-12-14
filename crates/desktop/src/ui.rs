@@ -148,6 +148,8 @@ pub struct Layout {
     pub update: bool,
     pub pair: bool,
     pub mini: bool,
+    /// Präsentationsmodus: ganzer Monitor, Handy mit Rahmen mittig vor ruhigem Hintergrund
+    pub present: bool,
 }
 
 fn r4(l: f32, t: f32, r: f32, b: f32) -> Rect {
@@ -202,7 +204,28 @@ impl Layout {
             update: false,
             pair: false,
             mini: false,
+            present: false,
         }
+    }
+
+    /// Präsentationsmodus: Handy genau in die Mitte, Leiste wie im Vollbild an den rechten Rand
+    pub fn set_present(&mut self) {
+        self.present = true;
+        self.cx = self.w / 2.0;
+        self.cy = self.h / 2.0;
+        let dx = self.w - (BAR_W + 16.0) - self.bar_open.left();
+        for r in [&mut self.bar, &mut self.bar_open, &mut self.bar_closed] {
+            *r = r.translate(vec2(dx, 0.0));
+        }
+    }
+
+    /// Handybreite (Hochformat-Maß) im Präsentationsmodus: Gehäuse ca. 88 % der Monitorhöhe,
+    /// höchstens 90 % der Breite – in der aktuellen Lage (quer liegt die Gehäusehöhe waagerecht)
+    pub fn present_phone_w(w: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
+        let ratio = ratio.max(0.1);
+        let (max_w, max_h) = (w * 0.9, h * 0.88);
+        let pw = if landscape { (max_w / ratio).min(max_h) } else { max_w.min(max_h / ratio) };
+        pw.max(1.0)
     }
 
     pub fn set_mini(&mut self) {
@@ -357,7 +380,7 @@ impl Layout {
         if self.pair && !self.menu && self.screen_rect().contains(p) {
             return Hit::Client;
         }
-        if self.fullscreen {
+        if self.fullscreen || self.present {
             return Hit::Client;
         }
         let b = self.phone_box();
@@ -428,6 +451,12 @@ pub struct DrawState<'a> {
     pub banner: Option<String>,
     pub mini_hover: bool,
     pub mini_tip: String,
+    /// Hintergrund im Präsentationsmodus (0 dunkel, 1 SynqX, 2 schwarz) …
+    pub present_style: u8,
+    /// … als fertige Textur (siehe `present_bg_image`), solange sie fehlt nur die Grundfarbe
+    pub present_bg: Option<TextureId>,
+    /// Hinweis „Esc zum Beenden“ beim Einschalten des Präsentationsmodus (Deckkraft 0..1)
+    pub present_hint: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -657,7 +686,9 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     let rim_c = farbe.map(|f| f.rand).unwrap_or(if style == Style::Generic { 0x2a2c30 } else { 0x1c1d20 });
     let front_c = farbe.map(|f| f.front).unwrap_or(0x000000);
 
-    if l.fullscreen {
+    if l.present {
+        draw_present_bg(p, l, st);
+    } else if l.fullscreen {
         p.rect_filled(r4(0.0, 0.0, l.w, l.h), 0.0, Color32::BLACK);
     }
 
@@ -876,6 +907,107 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         draw_bar(p, l, st);
         draw_tooltip(p, l, st);
     }
+    if l.present && st.present_hint > 0.01 {
+        draw_present_hint(p, l, st.present_hint);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Präsentationsmodus: Hintergrund und Hinweis (Farben und Verläufe wie unter Windows)
+// ---------------------------------------------------------------------------
+
+/// Grundfarbe je Hintergrund (auch Ersatz, solange die Textur fehlt)
+pub fn present_base(style: u8) -> u32 {
+    match style {
+        1 => 0x160e29,
+        2 => 0x000000,
+        _ => 0x1c1c1e,
+    }
+}
+
+/// Hintergrund des Präsentationsmodus als Bild (`w` × `h` Pixel). Wird nur bei neuer Größe/neuem Stil
+/// berechnet (halbe Auflösung reicht, die Verläufe sind weich) und danach nur noch als Textur gezeichnet.
+/// Wie Direct2D unter Windows: Verläufe und Überblenden im sRGB-Raum (D2D1_GAMMA_2_2).
+pub fn present_bg_image(w: usize, h: usize, style: u8) -> egui::ColorImage {
+    let (w, h) = (w.max(1), h.max(1));
+    let rgb = |c: u32| [((c >> 16) & 0xff) as f32, ((c >> 8) & 0xff) as f32, (c & 0xff) as f32];
+    if style == 2 {
+        return egui::ColorImage::filled([w, h], Color32::BLACK);
+    }
+    let base = rgb(present_base(style));
+    let (top, bottom) = (rgb(0x120c22), rgb(0x1a1030));
+    let (glow0, glow1) = (rgb(0x7a1bc4), rgb(0x3510a8));
+    let (fw, fh) = (w as f32, h as f32);
+    let (cx, cy) = (fw / 2.0, fh / 2.0);
+    // weicher lila Lichtschein hinter dem Handy (Ellipse 1,1 : 1)
+    let r = fh * 0.62;
+    let (rx, ry) = (r * 1.1, r);
+    // leichte Vignette: Ecken etwas dunkler
+    let edge = if style == 1 { 0.28 } else { 0.32 };
+    let d = (fw * fw + fh * fh).sqrt() / 2.0;
+    // „über“ mischen: Farbe `c` mit Deckkraft `a` auf `dst`
+    let over = |dst: &mut [f32; 3], c: [f32; 3], a: f32| {
+        for i in 0..3 {
+            dst[i] = dst[i] * (1.0 - a) + c[i] * a;
+        }
+    };
+    // 4×4-Bayer-Raster gegen Stufen in den dunklen Verläufen (±½ Farbstufe)
+    const BAYER: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0];
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let fy = y as f32 + 0.5;
+        let t = (fy / fh).clamp(0.0, 1.0);
+        let row = if style == 1 { [0, 1, 2].map(|i| top[i] + (bottom[i] - top[i]) * t) } else { base };
+        for x in 0..w {
+            let fx = x as f32 + 0.5;
+            let mut c = row;
+            if style == 1 {
+                let g = (((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2)).sqrt();
+                // Stufen: 0 → #7a1bc4 (30 %), 0,4 → #3510a8 (16 %), 1 → #3510a8 (0 %)
+                let (gc, ga) = if g < 0.4 {
+                    let f = g / 0.4;
+                    ([0, 1, 2].map(|i| glow0[i] + (glow1[i] - glow0[i]) * f), 0.30 + (0.16 - 0.30) * f)
+                } else {
+                    (glow1, 0.16 * (1.0 - ((g - 0.4) / 0.6).min(1.0)))
+                };
+                over(&mut c, gc, ga);
+            }
+            let v = (((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() / d - 0.55) / 0.45;
+            if v > 0.0 {
+                over(&mut c, [0.0; 3], edge * v.min(1.0));
+            }
+            let dither = (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16.0 - 0.5;
+            let q = |v: f32| (v + dither).round().clamp(0.0, 255.0) as u8;
+            px.push(Color32::from_rgb(q(c[0]), q(c[1]), q(c[2])));
+        }
+    }
+    egui::ColorImage::new([w, h], px)
+}
+
+/// Hintergrund über das ganze Fenster: fertige Textur, sonst nur die Grundfarbe
+fn draw_present_bg(p: &Painter, l: &Layout, st: &DrawState) {
+    let full = r4(0.0, 0.0, l.w, l.h);
+    match st.present_bg {
+        Some(tex) => {
+            p.image(tex, full, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            p.rect_filled(full, 0.0, hex(present_base(st.present_style), 1.0));
+        }
+    }
+}
+
+/// Dezenter Hinweis „Esc zum Beenden“ oben in der Mitte (nur kurz nach dem Einschalten)
+fn draw_present_hint(p: &Painter, l: &Layout, a: f32) {
+    let a = a.clamp(0.0, 1.0);
+    let t = tr("Esc zum Beenden", "Press Esc to exit");
+    let g = p.layout_no_wrap(t.to_string(), FontId::proportional(13.0), rgba(1.0, 1.0, 1.0, 0.9 * a));
+    let (pw, ph) = (g.size().x + 32.0, 30.0);
+    let top = 28.0 - (1.0 - a) * 6.0;
+    let r = r4(l.w / 2.0 - pw / 2.0, top, l.w / 2.0 + pw / 2.0, top + ph);
+    p.rect_filled(r, ph / 2.0, rgba(0.11, 0.11, 0.13, 0.82 * a));
+    p.rect_stroke(r.shrink(0.5), ph / 2.0, Stroke::new(1.0, rgba(1.0, 1.0, 1.0, 0.14 * a)), egui::StrokeKind::Inside);
+    p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
 }
 
 /// Notch: Rechteck mit runden unteren Ecken, oben in den Rand übergehend
@@ -1296,5 +1428,52 @@ mod tests {
         let sr = l.screen_rect();
         assert!((sr.height() / sr.width() - m.aussen.aspect()).abs() < 0.01);
         assert!(l.phone_box().contains_rect(sr));
+    }
+
+    #[test]
+    fn praesentation_handy_hochkant_und_quer() {
+        // 1920 × 1080, Gehäuse doppelt so hoch wie breit: Höhe begrenzt (88 %)
+        let pw = Layout::present_phone_w(1920.0, 1080.0, 2.0, false);
+        assert!((pw * 2.0 - 1080.0 * 0.88).abs() < 0.01);
+        // sehr schmaler Monitor: Breite begrenzt (90 %)
+        assert!((Layout::present_phone_w(400.0, 1080.0, 2.0, false) - 360.0).abs() < 0.01);
+        // quer: Gehäusehöhe liegt waagerecht
+        let pw = Layout::present_phone_w(1920.0, 1080.0, 2.1, true);
+        assert!(pw * 2.1 <= 1920.0 * 0.9 + 0.01 && pw <= 1080.0 * 0.88 + 0.01);
+        assert!(Layout::present_phone_w(0.0, 0.0, 2.0, false) >= 1.0);
+    }
+
+    #[test]
+    fn praesentation_layout_mittig() {
+        let s = Shape::DEFAULT;
+        let pw = Layout::present_phone_w(1707.0, 960.0, s.ratio(), false);
+        let mut l = Layout::new(1707.0, 960.0, pw, s, false, false, false);
+        l.set_present();
+        assert_eq!((l.cx, l.cy), (853.5, 480.0));
+        // Leiste am rechten Rand wie im Vollbild, ganz im Fenster
+        assert!(l.bar_open.right() <= 1707.0 && l.bar_open.left() > 1707.0 - 140.0);
+        assert_eq!(l.bar.left(), l.bar_open.left());
+        assert!(l.phone_h <= 960.0 * 0.88 + 0.01);
+        // kein Ziehen / Größe ändern, Leiste nur am rechten Rand
+        assert_eq!(l.hit_test(pos2(l.cx, l.cy), None), Hit::Client);
+        assert!(l.near_bar(pos2(1700.0, 480.0)));
+        assert!(!l.near_bar(pos2(853.0, 480.0)));
+    }
+
+    #[test]
+    fn praesentation_hintergrund() {
+        // schwarz: einfarbig; dunkel: Mitte ≈ Grundfarbe, Ecken dunkler (Vignette)
+        let img = present_bg_image(64, 36, 2);
+        assert!(img.pixels().iter().all(|c| *c == Color32::BLACK));
+        let img = present_bg_image(64, 36, 0);
+        let mid = img[(32, 18)];
+        let corner = img[(0, 0)];
+        assert!((mid.r() as i32 - 0x1c).abs() <= 1 && (mid.b() as i32 - 0x1e).abs() <= 1);
+        assert!(corner.r() < mid.r());
+        // SynqX: in der Mitte deutlich lila (Blau und Rot über Grün)
+        let img = present_bg_image(64, 36, 1);
+        let mid = img[(32, 18)];
+        assert!(mid.b() > mid.g() + 20 && mid.r() > mid.g() + 10, "{mid:?}");
+        assert_eq!(img.resolution(), [64, 36]);
     }
 }

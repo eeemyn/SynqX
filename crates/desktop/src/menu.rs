@@ -22,6 +22,10 @@ pub enum Action {
     FitScreen,
     Page(u8),
     MiniKey,
+    /// Präsentationsmodus starten / beenden (linker Teil der Zeile)
+    PresentStart,
+    /// Tastenkürzel für den Präsentationsmodus neu festlegen (rechter Teil der Zeile)
+    PresentKey,
     Setup,
     Report,
     SetupBack,
@@ -34,25 +38,34 @@ pub struct MenuState {
     pub page: u8,
     pub name: String,
     pub note: String,
-    /// wartet auf die neue Taste für den Mini-Modus
+    /// wartet auf ein neues Tastenkürzel (für den Mini-Modus bzw. mit `capture_present` für die Präsentation)
     pub capture: bool,
+    /// das Kürzel, auf das gewartet wird, ist das des Präsentationsmodus
+    pub capture_present: bool,
     pub step: u8,
 }
 
 /// Was das Menü anzeigen soll (aus dem App-Zustand)
 pub struct Info<'a> {
-    pub chosen: [u8; 9],
+    pub chosen: [u8; ROWS_N],
     pub model: Option<&'a str>,
     pub colors: Vec<(&'a str, u32)>,
     pub color: Option<&'a str>,
     pub mini_key: String,
+    /// Tastenkürzel des Präsentationsmodus (Anzeige, z. B. „Strg + P“)
+    pub present_key: String,
+    /// Präsentationsmodus ist an (Zeile heißt dann „Präsentation beenden“)
+    pub present_on: bool,
     pub airplay_name: String,
     pub has_android: bool,
 }
 
 pub const SETUP_STEPS: u8 = 3;
 
-const ROWS_DE: [(&str, &[&str]); 9] = [
+/// Anzahl der Zeilen mit Auswahlknöpfen (die ersten 9 kommen aus `Settings::menu_choices`)
+pub const ROWS_N: usize = 10;
+
+const ROWS_DE: [(&str, &[&str]); ROWS_N] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
     ("Bildrate (max.)", &["60", "120"]),
     ("Glättung gegen WLAN-Ruckler", &["Aus", "Auto", "Stark"]),
@@ -62,8 +75,9 @@ const ROWS_DE: [(&str, &[&str]); 9] = [
     ("Nach Updates suchen", &["Automatisch", "Aus"]),
     ("Videoformat", &["H.264", "H.265 (schärfer)"]),
     ("Sprache", &["Automatisch", "Deutsch", "English"]),
+    ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
 ];
-const ROWS_EN: [(&str, &[&str]); 9] = [
+const ROWS_EN: [(&str, &[&str]); ROWS_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
     ("Frame rate (max.)", &["60", "120"]),
     ("Smoothing for Wi-Fi stutter", &["Off", "Auto", "Strong"]),
@@ -73,9 +87,10 @@ const ROWS_EN: [(&str, &[&str]); 9] = [
     ("Check for updates", &["Automatic", "Off"]),
     ("Video format", &["H.264", "H.265 (sharper)"]),
     ("Language", &["Automatic", "Deutsch", "English"]),
+    ("Presentation background", &["Dark", "SynqX", "Black"]),
 ];
 
-fn rows() -> &'static [(&'static str, &'static [&'static str]); 9] {
+fn rows() -> &'static [(&'static str, &'static [&'static str]); ROWS_N] {
     if english() {
         &ROWS_EN
     } else {
@@ -83,8 +98,8 @@ fn rows() -> &'static [(&'static str, &'static [&'static str]); 9] {
     }
 }
 
-/// Tastenkürzel: (was es macht, Taste). `mini` = gewähltes Kürzel für den Mini-Modus.
-pub fn shortcuts(mini: &str) -> Vec<(&'static str, String)> {
+/// Tastenkürzel: (was es macht, Taste). `mini`/`present` = gewählte Kürzel für Mini- und Präsentationsmodus.
+pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     let ctrl = tr("Strg", "Ctrl");
     let mut v: Vec<(&'static str, String)> = vec![
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space").into()),
@@ -98,6 +113,7 @@ pub fn shortcuts(mini: &str) -> Vec<(&'static str, String)> {
         (tr("Fenstergröße zurücksetzen", "Reset window size"), format!("{ctrl} + 0")),
         (tr("Mini-Modus an / aus", "Mini mode on / off"), mini.to_string()),
         (tr("Mini-Modus verlassen", "Exit mini mode"), tr("Doppelklick", "Double-click").into()),
+        (tr("Präsentationsmodus an / aus", "Presentation mode on / off"), present.to_string()),
         (tr("Einstellungen", "Settings"), format!("{ctrl} + ,")),
         (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊").into()),
         (tr("Ton an / aus", "Mute / unmute"), "M".into()),
@@ -181,6 +197,33 @@ fn row_button(ui: &mut Ui, label: &str, right: Option<&str>) -> bool {
     resp.clicked()
 }
 
+/// Zeile mit zwei Teilen: links eine Aktion (blau), rechts ein Wert, der sich per Klick ändern lässt
+/// (grau, z. B. ein Tastenkürzel). Gibt zurück, welcher Teil geklickt wurde.
+fn split_row(ui: &mut Ui, label: &str, right: &str) -> (bool, bool) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let split = rect.left() + w * 0.58;
+    let left_r = Rect::from_min_max(rect.min, pos2(split, rect.bottom()));
+    let right_r = Rect::from_min_max(pos2(split, rect.top()), rect.max);
+    let l = ui.interact(left_r, ui.scope_id().with(("split-l", label)), Sense::click());
+    let r = ui.interact(right_r, ui.scope_id().with(("split-r", label)), Sense::click());
+    for (resp, area) in [(&l, left_r.expand2(vec2(6.0, 0.0))), (&r, right_r.expand2(vec2(6.0, 0.0)))] {
+        if resp.hovered() {
+            ui.painter().rect_filled(area, 6.0, Color32::from_white_alpha(14));
+        }
+    }
+    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), BLUE);
+    ui.painter().text(pos2(rect.right(), rect.center().y), egui::Align2::RIGHT_CENTER, right, FontId::proportional(13.0), Color32::from_gray(160));
+    (l.clicked(), r.clicked())
+}
+
+const MENU_ID: &str = "synqx-menu";
+
+/// Ebene, auf der das Menü liegt (für die Minimier-Animation)
+pub fn layer_id() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(MENU_ID))
+}
+
 /// Menü zeichnen. Gibt die gewählten Aktionen und das Rechteck der Karte zurück.
 pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alpha: f32) -> (Vec<Action>, Rect) {
     let mut acts = vec![];
@@ -191,7 +234,7 @@ pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alp
     .min(area.width() - 8.0)
     .max(160.0);
     let max_h = (area.height() - 8.0).max(120.0);
-    let resp = egui::Area::new(egui::Id::unique("synqx-menu"))
+    let resp = egui::Area::new(egui::Id::unique(MENU_ID))
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(area.center().x - width / 2.0, area.top() + 4.0))
         .show(ctx, |ui| {
@@ -329,10 +372,26 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
         if row_button(ui, tr("Fenstergröße zurücksetzen", "Reset window size"), None) {
             acts.push(Action::ResetSize);
         }
-        let key = if m.capture { tr("Taste drücken …", "Press keys …").to_string() } else { info.mini_key.clone() };
+        let key = if m.capture && !m.capture_present { tr("Taste drücken …", "Press keys …").to_string() } else { info.mini_key.clone() };
         if row_button(ui, tr("Mini-Modus-Kürzel", "Mini mode shortcut"), Some(&key)) {
             acts.push(Action::MiniKey);
         }
+        // Präsentationsmodus: links starten/beenden, rechts Kürzel ändern
+        let key = if m.capture && m.capture_present { tr("Taste drücken …", "Press keys …").to_string() } else { format!("{}  ›", info.present_key) };
+        let label = if info.present_on { tr("Präsentation beenden", "Exit presentation") } else { tr("Präsentationsmodus", "Presentation mode") };
+        let (start, change) = split_row(ui, label, &key);
+        if start {
+            acts.push(Action::PresentStart);
+        }
+        if change {
+            acts.push(Action::PresentKey);
+        }
+        let (label, opts) = rows[9];
+        ui.label(RichText::new(label).size(12.0).color(Color32::from_gray(170)));
+        if let Some(o) = segments(ui, opts, info.chosen[9]) {
+            acts.push(Action::Choice(9, o));
+        }
+        ui.add_space(4.0);
         if row_button(ui, tr("Tastenkürzel", "Keyboard shortcuts"), Some("›")) {
             acts.push(Action::Page(1));
         }
@@ -367,7 +426,7 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
 
 fn keys_page(ui: &mut Ui, info: &Info) {
     card(ui, |ui| {
-        for (i, (what, key)) in shortcuts(&info.mini_key).iter().enumerate() {
+        for (i, (what, key)) in shortcuts(&info.mini_key, &info.present_key).iter().enumerate() {
             if i > 0 {
                 ui.separator();
             }
