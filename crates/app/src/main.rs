@@ -9,6 +9,7 @@
 //!   Leertaste  Pause an/aus
 //!   F11 / Doppelklick aufs Handy   Vollbild an/aus,  Esc  Vollbild/Präsentation/Menü verlassen
 //!   Strg + P (änderbar)  Präsentationsmodus: Handy mit Rahmen mittig vor ruhigem Hintergrund, Esc beendet ihn
+//!   Strg + I  Leistungsanzeige an/aus,  Strg + T  immer im Vordergrund an/aus
 //!   Mausrad über dem Lautsprecher  Lautstärke,  Klick darauf  stumm
 //!   Schieberegler-Symbol  Einstellungsmenü;  Tray-Symbol  Anzeigen/Einstellungen/Beenden
 
@@ -16,6 +17,7 @@
 
 mod anim;
 mod bericht;
+mod leistung;
 mod modelle;
 mod netz;
 mod settings;
@@ -184,7 +186,7 @@ fn shortcut_taken(mods: u8, vk: u16, other: (u8, u16)) -> bool {
     let alt = mods & settings::MOD_ALT != 0;
     (mods, vk) == other
         || (plain && matches!(k, VK_SPACE | VK_F11 | VK_M | VK_RETURN | VK_TAB | VK_BACK | VK_ESCAPE))
-        || (ctrl && matches!(k, VK_0 | VK_NUMPAD0 | VK_F | VK_OEM_COMMA))
+        || (ctrl && matches!(k, VK_0 | VK_NUMPAD0 | VK_F | VK_OEM_COMMA | VK_I | VK_T))
         || (alt && matches!(k, VK_F4 | VK_SPACE | VK_TAB))
 }
 
@@ -452,6 +454,9 @@ fn run_app() -> Result<()> {
         let mut app = App::new(hwnd)?;
         app.place_initial()?;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        if app.settings.topmost {
+            app.apply_topmost();
+        }
         TASKBAR_MSG.with(|m| m.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
         app.tray(true);
         // Fenster-/Taskleisten-Symbol
@@ -843,6 +848,15 @@ pub struct App {
     present_bg_failed: Option<(u32, u32, u8)>,
     /// Monitor/DPI änderte sich, während das Fenster minimiert war: beim Wiederherstellen neu einpassen
     present_refit: bool,
+    // ---- Leistungsanzeige (Strg + I) ----
+    /// zählt dekodierte Bilder und Lücken für die Anzeige
+    perf: leistung::Meter,
+    /// angezeigter Text (None = Anzeige gerade nicht sichtbar); nur bei geänderten Werten neu erzeugt
+    perf_text: Option<String>,
+    /// zuletzt angezeigte Messwerte
+    perf_values: leistung::Werte,
+    /// kurze Rückmeldung beim Umschalten (Text, bis wann), unten im Bild wie der Verbindungs-Hinweis
+    toast: Option<(String, Instant)>,
     // ---- Minimier-Animation ----
     /// laufende Animation (Ziel 0 = ausblenden und dann minimieren, 1 = nach dem Wiederherstellen einblenden)
     min_anim: Option<Anim>,
@@ -1014,6 +1028,10 @@ impl App {
             present_mouse_at: Instant::now(),
             present_bg_failed: None,
             present_refit: false,
+            perf: leistung::Meter::default(),
+            perf_text: None,
+            perf_values: leistung::Werte::default(),
+            toast: None,
             min_anim: None,
             min_v: 1.0,
             min_hidden: false,
@@ -1301,6 +1319,11 @@ impl App {
                 Some(ms) => timeout.min(ms.max(50)),
                 None => timeout,
             };
+            // Leistungsanzeige auffrischen, Rückmeldung rechtzeitig ausblenden
+            let timeout = match self.perf_wait() {
+                Some(ms) => timeout.min(ms),
+                None => timeout,
+            };
             self.wait(timeout);
         }
         Ok(())
@@ -1448,6 +1471,7 @@ impl App {
 
         busy |= self.step_fx(dt);
         busy |= self.step_present(dt);
+        self.step_perf();
         busy |= self.step_minimize();
 
         let target = if self.present {
@@ -1725,6 +1749,9 @@ impl App {
                 VK_F => self.fit_screen()?,
                 // öffnet/schließt das Menü: gehalten nur einmal
                 VK_OEM_COMMA if !repeat => self.press(Button::Settings)?,
+                // Strg + I: Leistungsanzeige, Strg + T: immer im Vordergrund (Umschalter: gehalten nur einmal)
+                VK_I if !repeat => self.toggle_perf_overlay(),
+                VK_T if !repeat => self.toggle_topmost(),
                 _ => {}
             },
             // Umschalter (stumm, Pause, Vollbild) reagieren nicht auf die Tastenwiederholung
@@ -1951,6 +1978,14 @@ impl App {
                         restart = false;
                         self.settings.present_bg = o.min(2);
                     }
+                    (10, o) => {
+                        restart = false;
+                        self.set_perf_overlay(o == 1);
+                    }
+                    (11, o) => {
+                        restart = false;
+                        self.set_topmost(o == 1);
+                    }
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
@@ -2117,6 +2152,8 @@ impl App {
         let mut c = [255u8; ui::MENU_N];
         c[..9].copy_from_slice(&self.settings.menu_choices());
         c[9] = self.settings.present_bg.min(2);
+        c[10] = self.settings.perf_overlay as u8;
+        c[11] = self.settings.topmost as u8;
         c
     }
 
@@ -2505,6 +2542,132 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
+    // Leistungsanzeige (Strg + I) und Immer im Vordergrund (Strg + T)
+    // -----------------------------------------------------------------------
+
+    /// Leistungsanzeige gerade sichtbar? Nur mit Videobild und nie im Präsentationsmodus (der ist für Aufnahmen)
+    fn perf_visible(&self) -> bool {
+        self.settings.perf_overlay && !self.present && self.video.is_some()
+    }
+
+    /// Leistungsanzeige fortschreiben: etwa zweimal pro Sekunde neue Werte, Text nur bei Änderung neu erzeugen
+    fn step_perf(&mut self) {
+        if self.toast.as_ref().is_some_and(|(_, until)| Instant::now() >= *until) {
+            self.toast = None;
+            self.dirty = true;
+        }
+        if !self.perf_visible() {
+            if self.perf_text.take().is_some() {
+                self.dirty = true;
+            }
+            return;
+        }
+        let now = Instant::now();
+        let mut v = self.perf_values;
+        if self.perf_text.is_none() {
+            // gerade eingeblendet: alte Messung verwerfen, sofort mit „– fps“ beginnen
+            self.perf.reset();
+            self.perf.tick(now);
+            v.fps = None;
+            v.gap_ms = None;
+        } else if let Some((fps, gap)) = self.perf.tick(now) {
+            v.fps = Some(fps);
+            v.gap_ms = gap;
+        }
+        v.buffer_ms = self.smooth_ns() as f32 / 1e6;
+        v.hevc = self.decoder.as_ref().map(|d| d.is_hevc());
+        v.hardware = self.decoder.as_ref().map(|d| d.hardware());
+        v.en = english();
+        v.size = self.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0));
+        // Werte auf die angezeigte Genauigkeit runden: kleine Schwankungen erzeugen keinen neuen Text
+        let shown = |x: Option<f32>| x.map(|x| x.round());
+        let old = self.perf_values;
+        let same = self.perf_text.is_some()
+            && shown(v.fps) == shown(old.fps)
+            && shown(v.gap_ms) == shown(old.gap_ms)
+            && v.buffer_ms.round() == old.buffer_ms.round()
+            && (v.hevc, v.hardware, v.size, v.en) == (old.hevc, old.hardware, old.size, old.en);
+        if !same {
+            self.perf_values = v;
+            self.perf_text = Some(leistung::text(&v));
+            self.dirty = true;
+        }
+    }
+
+    /// Millisekunden bis zum nächsten Auffrischen der Leistungsanzeige bzw. Ausblenden der Rückmeldung
+    fn perf_wait(&self) -> Option<u32> {
+        let toast = self.toast.as_ref().map(|(_, until)| until.saturating_duration_since(Instant::now()).as_millis() as u32 + 1);
+        let perf = self.perf_visible().then_some(leistung::INTERVAL.as_millis() as u32);
+        match (toast, perf) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Kurze Rückmeldung unten im Bild (und im offenen Menü)
+    fn show_toast(&mut self, t: String) {
+        if let Some(m) = self.menu.as_mut() {
+            m.note = t.clone();
+        }
+        self.toast = Some((t, Instant::now() + Duration::from_millis(1600)));
+        self.dirty = true;
+    }
+
+    fn set_perf_overlay(&mut self, on: bool) {
+        if self.settings.perf_overlay == on {
+            return;
+        }
+        self.settings.perf_overlay = on;
+        self.settings.save();
+        self.settings.log(if on { "Leistungsanzeige an" } else { "Leistungsanzeige aus" });
+        let chosen = self.menu_chosen();
+        if let Some(m) = self.menu.as_mut() {
+            m.chosen = chosen;
+        }
+        self.dirty = true;
+    }
+
+    fn toggle_perf_overlay(&mut self) {
+        let on = !self.settings.perf_overlay;
+        self.set_perf_overlay(on);
+        let mut t = if on { tr("Leistungsanzeige an", "Performance overlay on") } else { tr("Leistungsanzeige aus", "Performance overlay off") }.to_string();
+        if on && self.present {
+            t += tr(" (im Präsentationsmodus ausgeblendet)", " (hidden in presentation mode)");
+        }
+        self.show_toast(t);
+    }
+
+    /// Fenster immer im Vordergrund bzw. wieder normal. Alle übrigen SetWindowPos-Aufrufe nutzen
+    /// SWP_NOZORDER, daher bleibt die Einstellung bei Vollbild, Präsentation, Mini-Modus und Minimieren erhalten.
+    unsafe fn apply_topmost(&self) {
+        let after = if self.settings.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        if let Err(e) = SetWindowPos(self.hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) {
+            self.settings.log(&format!("Immer im Vordergrund: {e}"));
+        }
+    }
+
+    fn set_topmost(&mut self, on: bool) {
+        if self.settings.topmost == on {
+            return;
+        }
+        self.settings.topmost = on;
+        unsafe { self.apply_topmost() };
+        self.settings.save();
+        self.settings.log(if on { "Immer im Vordergrund an" } else { "Immer im Vordergrund aus" });
+        let chosen = self.menu_chosen();
+        if let Some(m) = self.menu.as_mut() {
+            m.chosen = chosen;
+        }
+        self.dirty = true;
+    }
+
+    fn toggle_topmost(&mut self) {
+        let on = !self.settings.topmost;
+        self.set_topmost(on);
+        self.show_toast(if on { tr("Immer im Vordergrund: an", "Always on top: on") } else { tr("Immer im Vordergrund: aus", "Always on top: off") }.into());
+    }
+
+    // -----------------------------------------------------------------------
     // Minimier-Animation: Fenster schrumpft Richtung Taskleiste und blendet aus, danach minimieren;
     // beim Wiederherstellen umgekehrt. Läuft über DirectComposition (Videobild läuft normal weiter).
     // -----------------------------------------------------------------------
@@ -2823,11 +2986,16 @@ impl App {
                 x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
             }),
             pair_hover: self.pair_qr.is_some() && self.menu.is_none() && layout.pair_close_hit(self.mouse.0, self.mouse.1),
-            banner: self.banner.as_ref().filter(|_| self.video.is_some()).map(|(t, _)| t.clone()),
+            // kurze Rückmeldung (Strg + I / Strg + T) vor dem Verbindungs-Hinweis
+            banner: match &self.toast {
+                Some((t, until)) if Instant::now() < *until => Some(t.clone()),
+                _ => self.banner.as_ref().filter(|_| self.video.is_some()).map(|(t, _)| t.clone()),
+            },
             mini_hover: layout.mini_exit_hit(self.mouse.0, self.mouse.1),
             mini_tip: format!("{} ({})", tr("Mini-Modus", "Mini mode"), key_name(self.settings.mini_key)),
             present_bg: self.settings.present_bg,
             present_hint: self.present_hint_alpha(),
+            perf: self.perf_text.as_deref(),
         };
         let bg_key = (self.gfx.width, self.gfx.height, self.settings.present_bg);
         if layout.present && self.present_bg_failed != Some(bg_key) {
@@ -3515,6 +3683,7 @@ impl App {
         }
         self.stat_last = Some(now);
         self.stat_frames += 1;
+        self.perf.frame(now);
         let el = self.stat_start.elapsed().as_secs_f32();
         if el >= 10.0 {
             self.settings.log(&format!(
@@ -4050,6 +4219,17 @@ mod tests {
         assert!(!shortcut_taken(MINI_KEY_DEFAULT.0, MINI_KEY_DEFAULT.1, PRESENT_KEY_DEFAULT));
         assert!(!shortcut_taken(PRESENT_KEY_ALT.0, PRESENT_KEY_ALT.1, MINI_KEY_DEFAULT));
         assert!(!shortcut_taken(MOD_CTRL | MOD_SHIFT, 0x4D, MINI_KEY_DEFAULT));
+        // feste Kürzel Leistungsanzeige (Strg + I) und Immer im Vordergrund (Strg + T)
+        for k in [settings::PERF_KEY, settings::TOPMOST_KEY] {
+            assert!(shortcut_taken(k.0, k.1, MINI_KEY_DEFAULT));
+            assert!(shortcut_taken(k.0, k.1, PRESENT_KEY_DEFAULT));
+            assert!(![MINI_KEY_DEFAULT, PRESENT_KEY_DEFAULT, PRESENT_KEY_ALT].contains(&k));
+        }
+        assert_eq!(settings::PERF_KEY, (MOD_CTRL, VK_I.0));
+        assert_eq!(settings::TOPMOST_KEY, (MOD_CTRL, VK_T.0));
+        // ohne Strg bzw. mit Alt bleiben I und T frei
+        assert!(!shortcut_taken(0, VK_I.0, MINI_KEY_DEFAULT));
+        assert!(!shortcut_taken(MOD_ALT, VK_T.0, MINI_KEY_DEFAULT));
     }
 
     #[test]

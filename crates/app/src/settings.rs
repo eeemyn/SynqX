@@ -20,6 +20,8 @@
 //!   mini_fenster=x,y,breite   zuletzt benutzte Position/Größe des Mini-Fensters (automatisch)
 //!   praesentation_taste=1,80  Tastenkürzel für den Präsentationsmodus (wie mini_taste, Standard Strg + P)
 //!   praesentation_hintergrund=dunkel   Hintergrund im Präsentationsmodus: dunkel, synqx oder schwarz
+//!   leistungsanzeige=aus      kleine Statistik oben links im Bild (Bildrate, Lücken, Puffer …), an/aus (Strg + I)
+//!   vordergrund=aus           Fenster immer im Vordergrund, an/aus (Strg + T)
 //!   einrichtung=fertig        Einrichtungshilfe wurde schon gezeigt
 
 use std::fs;
@@ -63,6 +65,10 @@ pub struct Settings {
     pub present_key: (u8, u16),
     /// Hintergrund im Präsentationsmodus: 0 = dunkel, 1 = SynqX (lila), 2 = schwarz
     pub present_bg: u8,
+    /// Leistungsanzeige oben links im Bild (Strg + I)
+    pub perf_overlay: bool,
+    /// Fenster immer im Vordergrund (Strg + T)
+    pub topmost: bool,
     /// Einrichtungshilfe schon gezeigt (bzw. bestehende Installation)
     pub setup_done: bool,
 }
@@ -77,8 +83,16 @@ pub const MINI_KEY_DEFAULT: (u8, u16) = (MOD_CTRL, 0x4D);
 pub const PRESENT_KEY_DEFAULT: (u8, u16) = (MOD_CTRL, 0x50);
 /// Ersatz, falls Strg + P schon für den Mini-Modus vergeben ist: Strg + Umschalt + P
 pub const PRESENT_KEY_ALT: (u8, u16) = (MOD_CTRL | MOD_SHIFT, 0x50);
+/// Feste Kürzel: Leistungsanzeige (Strg + I) und Immer im Vordergrund (Strg + T)
+pub const PERF_KEY: (u8, u16) = (MOD_CTRL, 0x49);
+pub const TOPMOST_KEY: (u8, u16) = (MOD_CTRL, 0x54);
 /// Namen der Hintergründe im Präsentationsmodus (Index = `Settings::present_bg`)
 pub const PRESENT_BG_NAMES: [&str; 3] = ["dunkel", "synqx", "schwarz"];
+
+/// Schalter „an“ (an/ein/ja/1/on/true), alles andere ist aus
+fn is_on(v: &str) -> bool {
+    matches!(v.to_lowercase().as_str(), "an" | "ein" | "ja" | "1" | "on" | "true" | "yes")
+}
 
 /// Tastenkürzel aus „Umschalttasten,Tastencode“ lesen (z. B. „1,77“ = Strg + M)
 fn parse_key(v: &str) -> Option<(u8, u16)> {
@@ -171,7 +185,7 @@ impl Settings {
 
     /// Inhalt von `einstellungen.txt` auswerten (fehlende oder unbekannte Schlüssel = Standardwerte)
     fn parse(dir: PathBuf, text: &str, fresh: bool) -> Self {
-        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, setup_done: false };
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, setup_done: false };
         // Bestehende Installation (Datei schon von einer älteren Version gespeichert, die „einrichtung“ noch
         // nicht kannte): keine Einrichtungshilfe mehr. Neue Versionen schreiben immer einrichtung=fertig/offen.
         let mut setup_seen = !fresh && text.contains("lautstaerke=");
@@ -235,6 +249,8 @@ impl Settings {
                         s.present_bg = i as u8;
                     }
                 }
+                "leistungsanzeige" => s.perf_overlay = is_on(v),
+                "vordergrund" => s.topmost = is_on(v),
                 "mini_fenster" => {
                     let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if p.len() == 3 && p[2] > 40.0 {
@@ -251,6 +267,13 @@ impl Settings {
             }
         }
         s.setup_done = setup_seen;
+        // änderbare Kürzel dürfen die festen Kürzel (Strg + I, Strg + T) nicht verdecken
+        if [PERF_KEY, TOPMOST_KEY].contains(&s.mini_key) {
+            s.mini_key = MINI_KEY_DEFAULT;
+        }
+        if [PERF_KEY, TOPMOST_KEY].contains(&s.present_key) {
+            s.present_key = PRESENT_KEY_DEFAULT;
+        }
         // beide Kürzel gleich (z. B. Mini-Modus auf Strg + P gelegt): Präsentationsmodus weicht aus
         if s.present_key == s.mini_key {
             s.present_key = if s.mini_key == PRESENT_KEY_DEFAULT { PRESENT_KEY_ALT } else { PRESENT_KEY_DEFAULT };
@@ -307,6 +330,8 @@ impl Settings {
             text += &format!("praesentation_taste={},{}\n", self.present_key.0, self.present_key.1);
         }
         text += &format!("praesentation_hintergrund={}\n", PRESENT_BG_NAMES[self.present_bg.min(2) as usize]);
+        text += if self.perf_overlay { "leistungsanzeige=an\n" } else { "leistungsanzeige=aus\n" };
+        text += if self.topmost { "vordergrund=an\n" } else { "vordergrund=aus\n" };
         text += if self.setup_done { "einrichtung=fertig\n" } else { "einrichtung=offen\n" };
         for (id, name) in &self.colors {
             text += &format!("farbe_{id}={name}\n");
@@ -408,6 +433,49 @@ mod tests {
         assert_eq!(s.present_bg, 1);
         // unbekannte Umschalt-Bits werden ausgefiltert
         assert_eq!(parse("praesentation_taste=255,80\n").present_key, (MOD_CTRL | MOD_SHIFT | MOD_ALT, 0x50));
+    }
+
+    #[test]
+    fn leistungsanzeige_und_vordergrund() {
+        // ältere Datei ohne die Schlüssel: beides aus
+        let s = parse(DEFAULT);
+        assert!(!s.perf_overlay);
+        assert!(!s.topmost);
+        // lesen und schreiben
+        let mut s = parse("leistungsanzeige=an\nvordergrund=AN\n");
+        assert!(s.perf_overlay);
+        assert!(s.topmost);
+        let t = s.to_text();
+        assert!(t.contains("leistungsanzeige=an\n") && t.contains("vordergrund=an\n"));
+        let r = parse(&t);
+        assert!(r.perf_overlay && r.topmost);
+        s.perf_overlay = false;
+        s.topmost = false;
+        let t = s.to_text();
+        assert!(t.contains("leistungsanzeige=aus\n") && t.contains("vordergrund=aus\n"));
+        let r = parse(&t);
+        assert!(!r.perf_overlay && !r.topmost);
+        // unbekannte Werte = aus
+        let s = parse("leistungsanzeige=vielleicht\nvordergrund=\n");
+        assert!(!s.perf_overlay && !s.topmost);
+    }
+
+    #[test]
+    fn feste_kuerzel_nicht_ueberdeckt() {
+        // Mini-/Präsentations-Kürzel von Hand auf Strg + I bzw. Strg + T gelegt: zurück auf den Standard
+        let s = parse("mini_taste=1,73\npraesentation_taste=1,84\n");
+        assert_eq!(s.mini_key, MINI_KEY_DEFAULT);
+        assert_eq!(s.present_key, PRESENT_KEY_DEFAULT);
+        let s = parse("mini_taste=1,84\npraesentation_taste=1,73\n");
+        assert_eq!(s.mini_key, MINI_KEY_DEFAULT);
+        assert_eq!(s.present_key, PRESENT_KEY_DEFAULT);
+        // mit Umschalt bleiben sie erlaubt
+        let s = parse("mini_taste=3,73\n");
+        assert_eq!(s.mini_key, (MOD_CTRL | MOD_SHIFT, 0x49));
+        // Standard-Kürzel weichen den festen nicht aus
+        for k in [MINI_KEY_DEFAULT, PRESENT_KEY_DEFAULT, PRESENT_KEY_ALT] {
+            assert!(![PERF_KEY, TOPMOST_KEY].contains(&k));
+        }
     }
 
     #[test]
