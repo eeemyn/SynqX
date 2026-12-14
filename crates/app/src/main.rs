@@ -81,6 +81,8 @@ enum Input {
     Close,
     TrayShow,
     TraySettings,
+    /// Minimieren über die Taskleiste / das Fenstermenü (mit Animation)
+    Minimize,
 }
 
 thread_local! {
@@ -116,6 +118,26 @@ unsafe fn show_cursor() {
 
 fn cursor_hidden() -> bool {
     CURSOR_HIDDEN.with(|c| c.get()).is_some()
+}
+
+/// Verschiebung/Skalierung des Fensterinhalts bei der Minimier-Animation (`v` = 1 normal, 0 ganz minimiert):
+/// schrumpft um die Mitte der Unterkante (Richtung Taskleiste) und rutscht dabei etwas nach unten
+fn window_fx_matrix(w: f32, h: f32, v: f32) -> windows_numerics::Matrix3x2 {
+    let v = v.clamp(0.0, 1.0);
+    let k = 0.8 + 0.2 * v;
+    let dy = (1.0 - v) * h * 0.05;
+    windows_numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: (1.0 - k) * w / 2.0, M32: (1.0 - k) * h + dy }
+}
+
+/// Sind Fenster-Animationen in Windows eingeschaltet? (Einstellungen → Barrierefreiheit → Animationseffekte
+/// bzw. „Animation beim Minimieren und Maximieren“). Sonst wird ohne Animation minimiert.
+unsafe fn window_animations() -> bool {
+    let mut client: i32 = 1;
+    let client_ok = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut client as *mut i32 as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok();
+    let mut ai = ANIMATIONINFO { cbSize: std::mem::size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 1 };
+    let ai_ok = SystemParametersInfoW(SPI_GETANIMATION, ai.cbSize, Some(&mut ai as *mut ANIMATIONINFO as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok();
+    // Abfrage fehlgeschlagen: wie bisher animieren
+    (!client_ok || client != 0) && (!ai_ok || ai.iMinAnimate != 0)
 }
 
 /// Ist das Tastenkürzel schon vergeben (feste Kürzel der App oder `other`, das andere änderbare Kürzel)?
@@ -423,9 +445,11 @@ struct Gfx {
     d3d: ID3D11Device,
     swapchain: IDXGISwapChain1,
     dc: ID2D1DeviceContext,
-    _dcomp: IDCompositionDevice,
+    dcomp: IDCompositionDevice,
     _target: Option<IDCompositionTarget>,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
+    /// Deckkraft des ganzen Fensters (nur während der Minimier-Animation gesetzt)
+    effect: Option<IDCompositionEffectGroup>,
     dwrite: IDWriteFactory,
     width: u32,
     height: u32,
@@ -485,9 +509,10 @@ impl Gfx {
             d3d,
             swapchain,
             dc,
-            _dcomp: dcomp,
+            dcomp,
             _target: Some(target),
-            _visual: visual,
+            visual,
+            effect: None,
             dwrite,
             width: width.max(1),
             height: height.max(1),
@@ -511,6 +536,32 @@ impl Gfx {
         let bitmap = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
         self.dc.SetTarget(&bitmap);
         Ok(())
+    }
+
+    /// Ganzes Fenster per DirectComposition verkleinern und ausblenden (Minimier-Animation), ohne neu zu zeichnen.
+    /// `v` = 1: unverändert (Einheitsmatrix, kein Effekt), 0: klein, nach unten gerutscht und unsichtbar.
+    unsafe fn set_window_fx(&mut self, v: f32) -> Result<()> {
+        let v = v.clamp(0.0, 1.0);
+        if v >= 1.0 {
+            // exakt wie vorher: keine Verschiebung/Skalierung, Deckkraft-Effekt wieder entfernen
+            self.visual.SetTransform2(&windows_numerics::Matrix3x2::identity())?;
+            if self.effect.take().is_some() {
+                self.visual.SetEffect(None)?;
+            }
+        } else {
+            self.visual.SetTransform2(&window_fx_matrix(self.width as f32, self.height as f32, v))?;
+            let e = match &self.effect {
+                Some(e) => e.clone(),
+                None => {
+                    let e = self.dcomp.CreateEffectGroup()?;
+                    self.visual.SetEffect(&e)?;
+                    self.effect = Some(e.clone());
+                    e
+                }
+            };
+            e.SetOpacity2(v)?;
+        }
+        self.dcomp.Commit()
     }
 
     unsafe fn resize(&mut self, width: u32, height: u32) -> Result<()> {
@@ -746,6 +797,13 @@ pub struct App {
     present_mouse_at: Instant,
     /// Hintergrund ließ sich nicht vorbereiten (nicht bei jedem Bild erneut versuchen)
     present_bg_failed: bool,
+    // ---- Minimier-Animation ----
+    /// laufende Animation (Ziel 0 = ausblenden und dann minimieren, 1 = nach dem Wiederherstellen einblenden)
+    min_anim: Option<Anim>,
+    /// aktuelle Sichtbarkeit des Fensters (1 = normal)
+    min_v: f32,
+    /// Fenster ist ausgeblendet minimiert: beim Wiederherstellen einblenden
+    min_hidden: bool,
     // ---- Verbindung unterbrochen / wiederhergestellt ----
     /// das iPhone meldet sich gerade nicht (WLAN kurz weg?)
     stalled: bool,
@@ -905,6 +963,9 @@ impl App {
             present_hint: None,
             present_mouse_at: Instant::now(),
             present_bg_failed: false,
+            min_anim: None,
+            min_v: 1.0,
+            min_hidden: false,
             stalled: false,
             lost: None,
             banner: None,
@@ -1116,6 +1177,11 @@ impl App {
         }
 
         if IsIconic(self.hwnd).as_bool() {
+            // Minimiert (auch mitten in der Minimier-Animation, z. B. per Win + D): beim
+            // Wiederherstellen weich einblenden statt die Animation fortzusetzen
+            if self.min_anim.take().is_some() || self.min_v < 1.0 {
+                self.min_hidden = true;
+            }
             // Minimiert: nichts zeichnen, nur auf Nachrichten/Videodaten warten.
             self.wait(INFINITE);
             return Ok(());
@@ -1287,6 +1353,7 @@ impl App {
 
         busy |= self.step_fx(dt);
         busy |= self.step_present(dt);
+        busy |= self.step_minimize();
 
         let target = if self.present {
             // Präsentationsmodus: Leiste nur, wenn die Maus an den rechten Rand kommt
@@ -1619,6 +1686,7 @@ impl App {
             Input::TrayReadd => self.tray(true),
             Input::Close => self.running = false,
             Input::TrayShow => self.show_from_tray(),
+            Input::Minimize => self.minimize(),
             Input::TraySettings => {
                 self.show_from_tray();
                 if self.menu.is_none() {
@@ -2323,6 +2391,74 @@ impl App {
         (e / 0.25).min(1.0) * (1.0 - ((e - (PRESENT_HINT_SECS - 0.5)) / 0.5).clamp(0.0, 1.0))
     }
 
+    // -----------------------------------------------------------------------
+    // Minimier-Animation: Fenster schrumpft Richtung Taskleiste und blendet aus, danach minimieren;
+    // beim Wiederherstellen umgekehrt. Läuft über DirectComposition (Videobild läuft normal weiter).
+    // -----------------------------------------------------------------------
+
+    /// Minimieren (gelber Knopf, Taskleiste, Fenstermenü): mit kurzer Animation, wenn Windows animiert
+    unsafe fn minimize(&mut self) {
+        if IsIconic(self.hwnd).as_bool() {
+            return;
+        }
+        // läuft schon (z. B. Doppelklick auf den gelben Knopf): nichts tun
+        if self.min_anim.as_ref().is_some_and(|a| a.to == 0.0) {
+            return;
+        }
+        if !window_animations() {
+            self.min_anim = None;
+            self.set_min_v(1.0);
+            let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            return;
+        }
+        // auch mitten im Einblenden: von der aktuellen Sichtbarkeit aus weiter
+        self.min_anim = Some(Anim { from: self.min_v, to: 0.0, start: Instant::now(), dur: 0.2 });
+        self.dirty = true;
+    }
+
+    /// Minimier-Animation fortschreiben. Gibt zurück, ob sie noch läuft.
+    unsafe fn step_minimize(&mut self) -> bool {
+        if self.min_hidden {
+            // wiederhergestellt (Taskleiste, Tray, zweite Instanz): weich einblenden und wachsen
+            self.min_hidden = false;
+            if window_animations() {
+                self.min_anim = Some(Anim { from: self.min_v.min(1.0), to: 1.0, start: Instant::now(), dur: 0.24 });
+            } else {
+                self.min_anim = None;
+                self.set_min_v(1.0);
+            }
+        }
+        let Some(a) = &self.min_anim else { return false };
+        let (v, done) = a.value();
+        let to = a.to;
+        if !done {
+            self.set_min_v(v);
+            return true;
+        }
+        self.min_anim = None;
+        if to == 0.0 {
+            self.set_min_v(0.0);
+            // ausgeblendet minimieren; klappt das nicht, blendet der nächste Durchlauf wieder ein
+            self.min_hidden = true;
+            let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+        } else {
+            // wieder exakt wie vorher (Deckkraft 1, keine Skalierung/Verschiebung)
+            self.set_min_v(1.0);
+        }
+        false
+    }
+
+    /// Sichtbarkeit des ganzen Fensters setzen (1 = normal)
+    unsafe fn set_min_v(&mut self, v: f32) {
+        if v >= 1.0 && self.min_v >= 1.0 && self.gfx.effect.is_none() {
+            return;
+        }
+        self.min_v = v.clamp(0.0, 1.0);
+        if let Err(e) = self.gfx.set_window_fx(self.min_v) {
+            self.settings.log(&format!("Minimier-Animation: {e}"));
+        }
+    }
+
     /// Hinweise der Leiste zurücksetzen (im Mini-Modus gibt es keine Leiste)
     fn collapsed_tip_reset(&mut self) {
         self.tip = None;
@@ -2378,9 +2514,7 @@ impl App {
 
     unsafe fn press(&mut self, b: Button) -> Result<()> {
         match b {
-            Button::Minimize => {
-                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
-            }
+            Button::Minimize => self.minimize(),
             Button::Close => self.running = false,
             Button::Fullscreen => self.toggle_fullscreen()?,
             Button::Pause => self.toggle_pause()?,
@@ -3538,6 +3672,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_SYSCHAR if wparam.0 != 0x20 => LRESULT(0), // kein Warnton bei Alt + Buchstabe
             // Alt allein / F10 öffnet sonst das unsichtbare Systemmenü und schluckt die nächste Taste
             WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize && lparam.0 == 0 => LRESULT(0),
+            // Minimieren über Taskleiste / Fenstermenü: selbst minimieren (mit Animation), sonst wie bisher
+            WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize && !IsIconic(hwnd).as_bool() && window_animations() => {
+                push(Input::Minimize);
+                LRESULT(0)
+            }
             WM_CHAR => {
                 push(Input::Char(wparam.0 as u16));
                 LRESULT(0)
@@ -3679,5 +3818,44 @@ fn log_line(dir: &std::path::Path, msg: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app.log")) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "[{t}] {msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use settings::{MINI_KEY_DEFAULT, MOD_ALT, MOD_CTRL, MOD_SHIFT, PRESENT_KEY_ALT, PRESENT_KEY_DEFAULT};
+
+    #[test]
+    fn kuerzel_konflikte() {
+        // das jeweils andere änderbare Kürzel ist belegt
+        assert!(shortcut_taken(MOD_CTRL, 0x4D, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(MOD_CTRL, 0x50, PRESENT_KEY_DEFAULT));
+        // feste Kürzel der App
+        assert!(shortcut_taken(0, VK_SPACE.0, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(0, VK_F11.0, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(0, VK_ESCAPE.0, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(MOD_CTRL, VK_F.0, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(MOD_CTRL, VK_OEM_COMMA.0, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(MOD_ALT, VK_F4.0, MINI_KEY_DEFAULT));
+        // Standard-Kürzel stören sich und die festen Kürzel nicht
+        assert!(!shortcut_taken(PRESENT_KEY_DEFAULT.0, PRESENT_KEY_DEFAULT.1, MINI_KEY_DEFAULT));
+        assert!(!shortcut_taken(MINI_KEY_DEFAULT.0, MINI_KEY_DEFAULT.1, PRESENT_KEY_DEFAULT));
+        assert!(!shortcut_taken(PRESENT_KEY_ALT.0, PRESENT_KEY_ALT.1, MINI_KEY_DEFAULT));
+        assert!(!shortcut_taken(MOD_CTRL | MOD_SHIFT, 0x4D, MINI_KEY_DEFAULT));
+    }
+
+    #[test]
+    fn minimier_animation_matrix() {
+        // sichtbar: exakt die Einheitsmatrix
+        let m = window_fx_matrix(800.0, 600.0, 1.0);
+        assert_eq!((m.M11, m.M12, m.M21, m.M22, m.M31, m.M32), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0));
+        // ausgeblendet: kleiner, Mitte der Unterkante bleibt waagerecht stehen und rutscht nach unten
+        let m = window_fx_matrix(800.0, 600.0, 0.0);
+        assert!(m.M11 < 1.0 && m.M11 > 0.5);
+        let x = 400.0 * m.M11 + m.M31;
+        let y = 600.0 * m.M22 + m.M32;
+        assert!((x - 400.0).abs() < 0.01);
+        assert!(y > 600.0);
     }
 }
