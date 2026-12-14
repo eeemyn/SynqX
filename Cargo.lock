@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "airplay"
-version = "1.6.0"
+version = "1.7.0"
 
 [[package]]
 name = "alsa"
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "android"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "airplay",
  "qrcodegen",
@@ -108,7 +108,7 @@ checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
 
 [[package]]
 name = "app"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "airplay",
  "android",
@@ -166,7 +166,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "cpal",
  "windows 0.61.3",
@@ -509,7 +509,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "decoder"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "cc",
  "pkg-config",
@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "synqx-desktop"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "airplay",
  "android",

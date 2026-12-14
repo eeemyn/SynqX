@@ -49,6 +49,9 @@ jobs:
             echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match version $v in Cargo.toml"
             exit 1
           fi
+          # Version must be the same everywhere, otherwise the setup or the file version shows the wrong number
+          grep -q "#define AppVersion \"$v\"" paket/SynqX.iss || { echo "::error::paket/SynqX.iss AppVersion is not $v"; exit 1; }
+          grep -q "VALUE \"FileVersion\", \"$v\"" crates/app/app.rc || { echo "::error::crates/app/app.rc FileVersion is not $v"; exit 1; }
 
       # MSYS2 is preinstalled in C:\msys64 on GitHub's Windows machines (same path as on Emin's PC)
       - uses: msys2/setup-msys2@v2
@@ -200,6 +203,20 @@ jobs:
             echo "Check / Prüfen: \`Get-FileHash .\\SynqX-Setup-$v.exe\` (Windows PowerShell), \`sha256sum <file>\` (Linux)"
           } >> notes.md
           cat notes.md
+
+      # Never replace the files of a version that is already published: installed copies of that
+      # version would never be offered the new build (the updater compares version numbers only).
+      - name: Refuse to overwrite a published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${{ steps.ver.outputs.version }}
+          draft=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$draft" = "false" ]; then
+            echo "::error::Release v$v is already published. Raise the version in Cargo.toml (and paket/SynqX.iss, crates/app/app.rc) and add a CHANGELOG section first."
+            exit 1
+          fi
 
       - name: Draft release
         uses: softprops/action-gh-release@v2
