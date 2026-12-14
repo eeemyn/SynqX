@@ -934,10 +934,17 @@ pub fn perf_font_size(short_side: f32, mini: bool) -> f32 {
 
 /// Leistungsanzeige: halbtransparente Karte in der Ecke oben links des Bildschirms
 fn draw_perf(p: &Painter, l: &Layout, t: &str, content: Rect, screen_r: f32) {
-    let size = perf_font_size(content.width().min(content.height()), l.mini);
-    let gal = p.layout_no_wrap(t.to_string(), FontId::proportional(size), rgba(1.0, 1.0, 1.0, 0.85));
-    let pad = size * 0.55;
+    let mut size = perf_font_size(content.width().min(content.height()), l.mini);
     let inset = (screen_r * 0.32).max(size * 0.6);
+    let mut gal = p.layout_no_wrap(t.to_string(), FontId::proportional(size), rgba(1.0, 1.0, 1.0, 0.85));
+    // sehr kleines Fenster: Schrift verkleinern, damit die Karte nicht über den Bildschirm hinausragt
+    let avail = content.width() - 2.0 * inset;
+    let need = gal.size().x + 1.1 * size;
+    if need > avail && avail > 0.0 {
+        size = (size * avail / need).max(5.0);
+        gal = p.layout_no_wrap(t.to_string(), FontId::proportional(size), rgba(1.0, 1.0, 1.0, 0.85));
+    }
+    let pad = size * 0.55;
     let r = Rect::from_min_size(content.min + vec2(inset, inset), gal.size() + vec2(2.0 * pad, 1.4 * pad));
     p.rect_filled(r, size * 0.6, rgba(0.0, 0.0, 0.0, 0.5));
     p.galley(r.min + vec2(pad, 0.7 * pad), gal, Color32::WHITE);

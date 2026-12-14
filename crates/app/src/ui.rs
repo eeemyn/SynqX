@@ -1084,7 +1084,7 @@ pub unsafe fn draw(
 
     // Leistungsanzeige oben links im Bild (dreht mit dem Bildschirm mit)
     if let (Some(t), Some(_)) = (st.perf, st.video) {
-        draw_perf(dc, dw, &brush, l, t, l.cx - cw / 2.0, l.cy - ch / 2.0, cw.min(ch), screen_r)?;
+        draw_perf(dc, dw, &brush, l, t, l.cx - cw / 2.0, l.cy - ch / 2.0, cw, cw.min(ch), screen_r)?;
     }
 
     // Hinweis unten im Bild (z. B. „Verbindung unterbrochen“), auch über dem laufenden Bild
@@ -1180,8 +1180,9 @@ pub unsafe fn draw(
 // Leistungsanzeige
 // ---------------------------------------------------------------------------
 
-/// fertig gesetzter Text der Leistungsanzeige: (Text, Schriftgröße × 10, Layout, Breite, Höhe)
-type PerfLayout = (String, i32, IDWriteTextLayout, f32, f32);
+/// fertig gesetzter Text der Leistungsanzeige: (Text, (gewünschte Schriftgröße × 10, verfügbare Breite), Layout,
+/// tatsächliche Schriftgröße, Breite, Höhe)
+type PerfLayout = (String, (i32, i32), IDWriteTextLayout, f32, f32, f32);
 
 thread_local! {
     /// Wird nur bei geändertem Text oder anderer Größe neu erzeugt, sonst je Bild nur gezeichnet.
@@ -1199,29 +1200,43 @@ pub fn perf_font_size(short_side: f32, scale: f32, mini: bool) -> f32 {
 
 /// Leistungsanzeige zeichnen: halbtransparente Karte, Ecke oben links (`x0`, `y0`) des Bildschirms
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_perf(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, t: &str, x0: f32, y0: f32, short: f32, screen_r: f32) -> Result<()> {
-    let size = perf_font_size(short, l.scale, l.mini);
-    let key = (size * 10.0).round() as i32;
-    let cached = PERF_LAYOUT.with(|c| c.borrow().as_ref().filter(|(s, k, ..)| s == t && *k == key).map(|(_, _, lay, w, h)| (lay.clone(), *w, *h)));
+unsafe fn draw_perf(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, t: &str, x0: f32, y0: f32, cw: f32, short: f32, screen_r: f32) -> Result<()> {
+    let mut size = perf_font_size(short, l.scale, l.mini);
+    // Abstand zum Rand: außerhalb der runden Bildschirmecke
+    let inset = (screen_r * 0.32).max(size * 0.6);
+    let avail = cw - 2.0 * inset;
+    // Schlüssel: gewünschte Schriftgröße und verfügbare Breite (beides ändert sich nur mit der Fenstergröße)
+    let key = ((size * 10.0).round() as i32, avail.round() as i32);
+    let cached = PERF_LAYOUT.with(|c| c.borrow().as_ref().filter(|(s, k, ..)| s == t && *k == key).map(|(_, _, lay, sz, w, h)| (lay.clone(), *sz, *w, *h)));
     let (lay, tw, th) = match cached {
-        Some(c) => c,
+        Some((lay, sz, w, h)) => {
+            size = sz;
+            (lay, w, h)
+        }
         None => {
-            let f = dw.CreateTextFormat(&family(dw, false), None, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, key as f32 / 10.0, w!("de-de"))?;
-            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
-            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let w16: Vec<u16> = t.encode_utf16().collect();
-            let lay = dw.CreateTextLayout(&w16, &f, 4000.0, 400.0)?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            lay.GetMetrics(&mut m)?;
-            let (w, h) = (m.widthIncludingTrailingWhitespace, m.height);
-            PERF_LAYOUT.with(|c| *c.borrow_mut() = Some((t.to_string(), key, lay.clone(), w, h)));
+            let make = |sz: f32| -> Result<(IDWriteTextLayout, f32, f32)> {
+                let f = dw.CreateTextFormat(&family(dw, false), None, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, w!("de-de"))?;
+                f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let w16: Vec<u16> = t.encode_utf16().collect();
+                let lay = dw.CreateTextLayout(&w16, &f, 4000.0, 400.0)?;
+                let mut m = DWRITE_TEXT_METRICS::default();
+                lay.GetMetrics(&mut m)?;
+                Ok((lay, m.widthIncludingTrailingWhitespace, m.height))
+            };
+            let (mut lay, mut w, mut h) = make(size)?;
+            // sehr kleines Fenster: Schrift verkleinern, damit die Karte nicht über den Bildschirm hinausragt
+            let need = w + 1.1 * size;
+            if need > avail && avail > 0.0 {
+                size = (size * avail / need).max(5.0 * l.scale);
+                (lay, w, h) = make(size)?;
+            }
+            PERF_LAYOUT.with(|c| *c.borrow_mut() = Some((t.to_string(), key, lay.clone(), size, w, h)));
             (lay, w, h)
         }
     };
-    // Abstand zum Rand: außerhalb der runden Bildschirmecke
     let pad = size * 0.55;
-    let inset = (screen_r * 0.32).max(size * 0.6);
     let r = rect(x0 + inset, y0 + inset, x0 + inset + tw + 2.0 * pad, y0 + inset + th + 1.4 * pad);
     brush.SetColor(&color(0.0, 0.0, 0.0, 0.5));
     dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, size * 0.6), brush);
