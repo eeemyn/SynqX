@@ -15,6 +15,8 @@ use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell};
 const MARGIN: f32 = 28.0; // Platz für den Schatten (DIP)
 const GAP: f32 = 12.0; // Abstand Handy <-> Leiste
 const BAR_W: f32 = 44.0; // Breite der Seitenleiste
+/// So nah am rechten Rand blendet sich die Leiste im Vollbild/Präsentationsmodus ein
+const NEAR_BAR: f32 = 140.0;
 const SLOT: f32 = 40.0; // Höhe eines Knopfs
 const BAR_PAD: f32 = 12.0;
 const TL_SLOT: f32 = 22.0; // Höhe eines Ampel-Knopfs (Schließen, Minimieren, Vollbild)
@@ -264,10 +266,13 @@ impl Layout {
     }
 
     /// Handybreite (Hochformat-Maß) im Präsentationsmodus: Gehäuse ca. 88 % der Monitorhöhe,
-    /// höchstens 90 % der Breite – in der aktuellen Lage (quer liegt die Gehäusehöhe waagerecht)
-    pub fn present_phone_w(w: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
+    /// höchstens 90 % der Breite – in der aktuellen Lage (quer liegt die Gehäusehöhe waagerecht).
+    /// Das Handy steht mittig und bleibt links wie rechts aus der Einblendzone der Leiste (`NEAR_BAR`),
+    /// damit es die Leiste nicht überdeckt; auf sehr schmalen Flächen höchstens bis auf 60 % der Breite.
+    pub fn present_phone_w(w: f32, h: f32, scale: f32, ratio: f32, landscape: bool) -> f32 {
         let ratio = ratio.max(0.1);
-        let (max_w, max_h) = (w * 0.9, h * 0.88);
+        let free = (w - 2.0 * NEAR_BAR * scale).max(w * 0.6);
+        let (max_w, max_h) = ((w * 0.9).min(free), h * 0.88);
         let pw = if landscape { (max_w / ratio).min(max_h) } else { max_w.min(max_h / ratio) };
         pw.max(1.0)
     }
@@ -393,7 +398,7 @@ impl Layout {
     }
 
     pub fn near_bar(&self, (x, _y): (f32, f32)) -> bool {
-        !self.mini && x > self.w - 140.0 * self.scale
+        !self.mini && x > self.w - NEAR_BAR * self.scale
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> Hit {
@@ -1759,6 +1764,8 @@ const MENU_HEAD: f32 = 46.0;
 const COL_W: f32 = 300.0;
 const KEYS_W: f32 = 400.0; // Seite „Tastenkürzel“
 const ROW_IN: f32 = 14.0; // Innenabstand links/rechts in den Karten
+/// Zeile „Präsentationsmodus“: links starten/beenden (so breit), rechts Kürzel ändern
+const PRESENT_SPLIT: f32 = 155.0;
 const MENU_BLOCKS: &[Block] = &[
     Block::Header("Gerät"),
     Block::Name,
@@ -1823,7 +1830,7 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = [
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space")),
         (tr("Vollbild", "Full screen"), tr("F11 · Doppelklick", "F11 · Double-click")),
-        (tr("Vollbild / Menü verlassen", "Exit full screen / menu"), "Esc"),
+        (tr("Vollbild / Präsentation / Menü verlassen", "Exit full screen / presentation / menu"), "Esc"),
         (tr("Größer / kleiner", "Bigger / smaller"), tr("Strg + Mausrad", "Ctrl + Wheel")),
         (tr("An Bildschirm anpassen", "Fit to screen"), tr("Strg + F", "Ctrl + F")),
         (tr("Fenstergröße zurücksetzen", "Reset window size"), tr("Strg + 0", "Ctrl + 0")),
@@ -2026,7 +2033,7 @@ impl Layout {
                     }
                     Block::Present => {
                         // links: starten/beenden (blau wie andere Aktionen), rechts: Kürzel ändern
-                        let split = l + 155.0 * u;
+                        let split = l + PRESENT_SPLIT * u;
                         g.hits.push((MenuHit::PresentStart, rect(l, y, split, y + bh)));
                         g.hits.push((MenuHit::PresentKey, rect(split, y, r, y + bh)));
                     }
@@ -2151,6 +2158,31 @@ unsafe fn text(dc: &ID2D1DeviceContext, f: &IDWriteTextFormat, s: &str, r: D2D_R
     }
     let t: Vec<u16> = s.encode_utf16().collect();
     dc.DrawText(&t, f, &r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+}
+
+/// Breite eines einzeiligen Textes in dieser Schrift
+unsafe fn text_width(dw: &IDWriteFactory, f: &IDWriteTextFormat, s: &str) -> Result<f32> {
+    let t: Vec<u16> = s.encode_utf16().collect();
+    let lay = dw.CreateTextLayout(&t, f, 100_000.0, 100.0)?;
+    let mut m = DWRITE_TEXT_METRICS::default();
+    lay.GetMetrics(&mut m)?;
+    Ok(m.widthIncludingTrailingWhitespace)
+}
+
+/// Beschriftung links in der Zeile „Präsentationsmodus“ und ihre Breite. Passt der lange Text nicht in die linke
+/// Hälfte (große Schrift, andere Sprache), kommt die kurze Form.
+unsafe fn present_label(dw: &IDWriteFactory, f: &IDWriteTextFormat, on: bool, u: f32) -> Result<(&'static str, f32)> {
+    let (long, short) = if on {
+        (tr("Präsentation beenden", "Exit presentation"), tr("Präs. beenden", "Exit pres."))
+    } else {
+        (tr("Präsentationsmodus", "Presentation mode"), tr("Präsentation", "Presentation"))
+    };
+    let max = (PRESENT_SPLIT - ROW_IN - 4.0) * u;
+    let w = text_width(dw, f, long)?;
+    if w <= max {
+        return Ok((long, w));
+    }
+    Ok((short, text_width(dw, f, short)?))
 }
 
 unsafe fn draw_menu(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, m: &MenuState, fx: &Fx) -> Result<()> {
@@ -2435,7 +2467,7 @@ unsafe fn draw_menu_inner(
                     dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
                 }
                 brush.SetColor(&hex(BLUE, 1.0));
-                let t = if l.present { tr("Präsentation beenden", "Exit presentation") } else { tr("Präsentationsmodus", "Presentation mode") };
+                let (t, _) = present_label(dw, &body, l.present, u)?;
                 text(dc, &body, t, rect(r.left + ROW_IN * u, r.top, r.right, r.bottom), brush);
             }
             MenuHit::PresentKey => {
@@ -2446,14 +2478,32 @@ unsafe fn draw_menu_inner(
                 }
                 let right = menu_font(dw, 14.0 * u, false, false)?;
                 right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-                // darf für lange Kürzel etwas in die linke Hälfte ragen (der Text dort ist kurz)
-                let vr = rect(r.left - 10.0 * u, r.top, r.right - ROW_IN * u, r.bottom);
+                // rechts neben der tatsächlichen Beschriftung links (darf für lange Kürzel etwas in die linke
+                // Hälfte ragen, überdeckt die Beschriftung aber nie)
+                let (_, label_w) = present_label(dw, &body, l.present, u)?;
+                let min_left = r.left - PRESENT_SPLIT * u + ROW_IN * u + label_w + 12.0 * u;
+                let vr = rect(min_left.min(r.right - ROW_IN * u), r.top, r.right - ROW_IN * u, r.bottom);
+                let avail = vr.right - vr.left;
                 if capturing {
                     brush.SetColor(&hex(BLUE, 1.0));
                     text(dc, &right, tr("Tasten drücken …", "Press keys …"), vr, brush);
                 } else {
+                    // zu lang: erst ohne Pfeil, dann ohne Leerzeichen um „+“; passt auch das nicht, wird es abgeschnitten
+                    let full = format!("{}  ›", m.present_key);
+                    let compact = m.present_key.replace(" + ", "+");
+                    let mut t = compact.as_str();
+                    for c in [full.as_str(), m.present_key.as_str()] {
+                        if text_width(dw, &right, c)? <= avail {
+                            t = c;
+                            break;
+                        }
+                    }
+                    if text_width(dw, &right, t)? > avail {
+                        // Anfang des Kürzels zeigen (Ende abgeschnitten) statt in die Beschriftung zu laufen
+                        right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                    }
                     brush.SetColor(&color(0.92, 0.92, 0.96, 0.6));
-                    text(dc, &right, &format!("{}  ›", m.present_key), vr, brush);
+                    text(dc, &right, t, vr, brush);
                 }
                 right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             }
@@ -2722,28 +2772,46 @@ mod tests {
     #[test]
     fn praesentation_handy_hochkant() {
         // 1920 × 1080, Gehäuse doppelt so hoch wie breit: Höhe begrenzt (88 %)
-        let pw = Layout::present_phone_w(1920.0, 1080.0, 2.0, false);
+        let pw = Layout::present_phone_w(1920.0, 1080.0, 1.0, 2.0, false);
         assert!((pw * 2.0 - 1080.0 * 0.88).abs() < 0.01);
-        // sehr schmaler Monitor: Breite begrenzt (90 %)
-        let pw = Layout::present_phone_w(400.0, 1080.0, 2.0, false);
-        assert!((pw - 360.0).abs() < 0.01);
+        // sehr schmaler Monitor: Breite begrenzt (Einblendzone der Leiste frei, aber mindestens 60 %)
+        let pw = Layout::present_phone_w(800.0, 2000.0, 1.0, 2.0, false);
+        assert!((pw - (800.0 - 2.0 * NEAR_BAR)).abs() < 0.01);
+        let pw = Layout::present_phone_w(400.0, 1080.0, 1.0, 2.0, false);
+        assert!((pw - 240.0).abs() < 0.01);
     }
 
     #[test]
     fn praesentation_handy_quer() {
         // quer: Gehäusehöhe liegt waagerecht, passt in 90 % der Breite und 88 % der Höhe
         let (w, h, ratio) = (1920.0, 1080.0, 2.1);
-        let pw = Layout::present_phone_w(w, h, ratio, true);
+        let pw = Layout::present_phone_w(w, h, 1.0, ratio, true);
         assert!(pw * ratio <= w * 0.9 + 0.01);
         assert!(pw <= h * 0.88 + 0.01);
         assert!((pw * ratio - w * 0.9).abs() < 0.01 || (pw - h * 0.88).abs() < 0.01);
+        // hohe Skalierung: Handy bleibt aus der Einblendzone der Leiste
+        let s = 1.5;
+        let pw = Layout::present_phone_w(w, h, s, ratio, true);
+        assert!(w / 2.0 + pw * ratio / 2.0 <= w - NEAR_BAR * s + 0.01);
         // nie 0 oder negativ
-        assert!(Layout::present_phone_w(0.0, 0.0, 2.0, false) >= 1.0);
+        assert!(Layout::present_phone_w(0.0, 0.0, 1.0, 2.0, false) >= 1.0);
+    }
+
+    #[test]
+    fn praesentation_quer_ueberdeckt_leiste_nicht() {
+        for (w, h, s) in [(1920.0, 1080.0, 1.0), (1920.0, 1080.0, 1.5), (2560.0, 1440.0, 2.0), (1366.0, 768.0, 1.25)] {
+            let pw = Layout::present_phone_w(w, h, s, Shape::DEFAULT.ratio(), true);
+            let mut l = Layout::new(w, h, s, pw, Shape::DEFAULT, true, false, false);
+            l.set_present();
+            let b = l.phone_box();
+            assert!(b.right <= l.bar_open.left, "{w}x{h} @ {s}: {} > {}", b.right, l.bar_open.left);
+            assert!(!l.near_bar((b.right - 1.0, l.cy)));
+        }
     }
 
     #[test]
     fn praesentation_layout_mittig() {
-        let pw = Layout::present_phone_w(2560.0, 1440.0, Shape::DEFAULT.ratio(), false);
+        let pw = Layout::present_phone_w(2560.0, 1440.0, 1.5, Shape::DEFAULT.ratio(), false);
         let mut l = Layout::new(2560.0, 1440.0, 1.5, pw, Shape::DEFAULT, false, false, false);
         l.set_present();
         assert_eq!((l.cx, l.cy), (1280.0, 720.0));

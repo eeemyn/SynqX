@@ -16,6 +16,8 @@ use airplay::lang::tr;
 pub const MARGIN: f32 = 28.0; // Platz für den Schatten
 pub const GAP: f32 = 12.0; // Abstand Handy <-> Leiste
 pub const BAR_W: f32 = 44.0; // Breite der Seitenleiste
+/// So nah am rechten Rand blendet sich die Leiste im Vollbild/Präsentationsmodus ein
+pub const NEAR_BAR: f32 = 140.0;
 const SLOT: f32 = 40.0; // Höhe eines Knopfs
 const BAR_PAD: f32 = 12.0;
 const TL_SLOT: f32 = 22.0; // Höhe eines Ampel-Knopfs
@@ -220,10 +222,13 @@ impl Layout {
     }
 
     /// Handybreite (Hochformat-Maß) im Präsentationsmodus: Gehäuse ca. 88 % der Monitorhöhe,
-    /// höchstens 90 % der Breite – in der aktuellen Lage (quer liegt die Gehäusehöhe waagerecht)
+    /// höchstens 90 % der Breite – in der aktuellen Lage (quer liegt die Gehäusehöhe waagerecht).
+    /// Das Handy steht mittig und bleibt links wie rechts aus der Einblendzone der Leiste (`NEAR_BAR`),
+    /// damit es die Leiste nicht überdeckt; auf sehr schmalen Flächen höchstens bis auf 60 % der Breite.
     pub fn present_phone_w(w: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
         let ratio = ratio.max(0.1);
-        let (max_w, max_h) = (w * 0.9, h * 0.88);
+        let free = (w - 2.0 * NEAR_BAR).max(w * 0.6);
+        let (max_w, max_h) = ((w * 0.9).min(free), h * 0.88);
         let pw = if landscape { (max_w / ratio).min(max_h) } else { max_w.min(max_h / ratio) };
         pw.max(1.0)
     }
@@ -346,7 +351,7 @@ impl Layout {
     }
 
     pub fn near_bar(&self, p: Pos2) -> bool {
-        !self.mini && p.x > self.w - 140.0
+        !self.mini && p.x > self.w - NEAR_BAR
     }
 
     pub fn hit_test(&self, p: Pos2, menu_panel: Option<Rect>) -> Hit {
@@ -1435,12 +1440,27 @@ mod tests {
         // 1920 × 1080, Gehäuse doppelt so hoch wie breit: Höhe begrenzt (88 %)
         let pw = Layout::present_phone_w(1920.0, 1080.0, 2.0, false);
         assert!((pw * 2.0 - 1080.0 * 0.88).abs() < 0.01);
-        // sehr schmaler Monitor: Breite begrenzt (90 %)
-        assert!((Layout::present_phone_w(400.0, 1080.0, 2.0, false) - 360.0).abs() < 0.01);
+        // sehr schmaler Monitor: Breite begrenzt (Einblendzone der Leiste frei, aber mindestens 60 %)
+        assert!((Layout::present_phone_w(800.0, 2000.0, 2.0, false) - (800.0 - 2.0 * NEAR_BAR)).abs() < 0.01);
+        assert!((Layout::present_phone_w(400.0, 1080.0, 2.0, false) - 240.0).abs() < 0.01);
         // quer: Gehäusehöhe liegt waagerecht
         let pw = Layout::present_phone_w(1920.0, 1080.0, 2.1, true);
         assert!(pw * 2.1 <= 1920.0 * 0.9 + 0.01 && pw <= 1080.0 * 0.88 + 0.01);
         assert!(Layout::present_phone_w(0.0, 0.0, 2.0, false) >= 1.0);
+    }
+
+    #[test]
+    fn praesentation_quer_ueberdeckt_leiste_nicht() {
+        // logische Größen, auch bei hoher Skalierung (z. B. 1920 × 1080 bei 150 % = 1280 × 720)
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (1093.0, 614.0), (960.0, 540.0)] {
+            let s = Shape::DEFAULT;
+            let pw = Layout::present_phone_w(w, h, s.ratio(), true);
+            let mut l = Layout::new(w, h, pw, s, true, false, false);
+            l.set_present();
+            let b = l.phone_box();
+            assert!(b.right() <= l.bar_open.left(), "{w}x{h}: {} > {}", b.right(), l.bar_open.left());
+            assert!(!l.near_bar(pos2(b.right() - 1.0, l.cy)));
+        }
     }
 
     #[test]

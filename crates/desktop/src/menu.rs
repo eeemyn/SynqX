@@ -107,7 +107,7 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
             tr("Vollbild", "Full screen"),
             tr("F11 · Doppelklick", "F11 · Double-click").into(),
         ),
-        (tr("Vollbild / Menü verlassen", "Exit full screen / menu"), "Esc".into()),
+        (tr("Vollbild / Präsentation / Menü verlassen", "Exit full screen / presentation / menu"), "Esc".into()),
         (tr("Größer / kleiner", "Bigger / smaller"), format!("{ctrl} + {}", tr("Mausrad", "Wheel"))),
         (tr("An Bildschirm anpassen", "Fit to screen"), format!("{ctrl} + F")),
         (tr("Fenstergröße zurücksetzen", "Reset window size"), format!("{ctrl} + 0")),
@@ -199,7 +199,9 @@ fn row_button(ui: &mut Ui, label: &str, right: Option<&str>) -> bool {
 
 /// Zeile mit zwei Teilen: links eine Aktion (blau), rechts ein Wert, der sich per Klick ändern lässt
 /// (grau, z. B. ein Tastenkürzel). Gibt zurück, welcher Teil geklickt wurde.
-fn split_row(ui: &mut Ui, label: &str, right: &str) -> (bool, bool) {
+/// `right`: Text rechts, bei Platzmangel die nächstkürzere Form (die letzte wird notfalls abgeschnitten,
+/// überdeckt aber nie die Beschriftung links)
+fn split_row(ui: &mut Ui, label: &str, right: &[String]) -> (bool, bool) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
     let split = rect.left() + w * 0.58;
@@ -212,8 +214,26 @@ fn split_row(ui: &mut Ui, label: &str, right: &str) -> (bool, bool) {
             ui.painter().rect_filled(area, 6.0, Color32::from_white_alpha(14));
         }
     }
-    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), BLUE);
-    ui.painter().text(pos2(rect.right(), rect.center().y), egui::Align2::RIGHT_CENTER, right, FontId::proportional(13.0), Color32::from_gray(160));
+    let lg = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), BLUE);
+    let min_left = (rect.left() + lg.size().x + 12.0).min(rect.right());
+    let avail = rect.right() - min_left;
+    ui.painter().galley(pos2(rect.left(), rect.center().y - lg.size().y / 2.0), lg, BLUE);
+    let gray = Color32::from_gray(160);
+    let mut galley = None;
+    for t in right {
+        let g = ui.painter().layout_no_wrap(t.clone(), FontId::proportional(13.0), gray);
+        let fits = g.size().x <= avail;
+        galley = Some(g);
+        if fits {
+            break;
+        }
+    }
+    if let Some(g) = galley {
+        // passt auch die kürzeste Form nicht: Anfang zeigen, Ende abschneiden
+        let x = (rect.right() - g.size().x).max(min_left);
+        let clip = Rect::from_min_max(pos2(min_left, rect.top()), rect.max);
+        ui.painter().with_clip_rect(clip).galley(pos2(x, rect.center().y - g.size().y / 2.0), g, gray);
+    }
     (l.clicked(), r.clicked())
 }
 
@@ -377,9 +397,14 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
             acts.push(Action::MiniKey);
         }
         // Präsentationsmodus: links starten/beenden, rechts Kürzel ändern
-        let key = if m.capture && m.capture_present { tr("Taste drücken …", "Press keys …").to_string() } else { format!("{}  ›", info.present_key) };
+        // lange Kürzel (z. B. „Strg + Umschalt + P“): erst ohne Pfeil, dann ohne Leerzeichen um „+“
+        let keys = if m.capture && m.capture_present {
+            vec![tr("Taste drücken …", "Press keys …").to_string()]
+        } else {
+            vec![format!("{}  ›", info.present_key), info.present_key.clone(), info.present_key.replace(" + ", "+")]
+        };
         let label = if info.present_on { tr("Präsentation beenden", "Exit presentation") } else { tr("Präsentationsmodus", "Presentation mode") };
-        let (start, change) = split_row(ui, label, &key);
+        let (start, change) = split_row(ui, label, &keys);
         if start {
             acts.push(Action::PresentStart);
         }
