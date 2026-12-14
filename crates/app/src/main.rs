@@ -1287,6 +1287,10 @@ impl App {
                     timeout = ((at - now).as_millis() as u32).saturating_add(1);
                 }
             }
+            // geplanter Neustart des AirPlay-Dienstes (Absturz/Hänger) auch minimiert rechtzeitig ausführen
+            if let Some(t) = self.restart_at {
+                timeout = timeout.min((t.saturating_duration_since(Instant::now()).as_millis() as u32).saturating_add(1));
+            }
             // Minimiert: nichts zeichnen, nur auf Nachrichten/Videodaten warten.
             self.wait(timeout);
             return Ok(());

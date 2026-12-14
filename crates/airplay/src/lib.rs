@@ -170,8 +170,10 @@ impl Bridge {
         let watch: Arc<Watch> = Default::default();
         let w = watch.clone();
         let reader = std::thread::Builder::new().name("airplay".into()).spawn(move || {
-            let reason = match read_loop(stdout, &on_event, &on_pcm, &w.beats) {
-                Ok(()) if w.hung.load(Ordering::SeqCst) => format!("hängt (seit {HANG_SECS} s keine Lebenszeichen), beendet"),
+            let result = read_loop(stdout, &on_event, &on_pcm, &w.beats);
+            // vom Wächter beendet: der Abbruch kann auch mitten in einer Nachricht kommen (dann Err)
+            let reason = match result {
+                _ if w.hung.load(Ordering::SeqCst) => format!("hängt (seit {HANG_SECS} s keine Lebenszeichen), beendet"),
                 Ok(()) => "beendet".to_string(),
                 Err(e) => e.to_string(),
             };
