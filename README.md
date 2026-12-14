@@ -122,7 +122,7 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 | Drag the phone | Move the window |
 | Drag an edge or corner | Resize (keeps the shape) |
 | Ctrl + mouse wheel | Bigger / smaller |
-| Ctrl + F | Fit to screen (as big as possible) |
+| Ctrl + F | Fit to screen (as big as possible, centered) |
 | Ctrl + 0 | Reset window size |
 | Ctrl + , | Settings |
 | Ctrl + M | Mini mode on / off (double-click or Esc to return) |
@@ -291,7 +291,7 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 | Handy ziehen | Fenster verschieben |
 | Kante oder Ecke ziehen | Größe ändern (Form bleibt erhalten) |
 | Strg + Mausrad | größer / kleiner |
-| Strg + F | An Bildschirm anpassen (so groß wie möglich) |
+| Strg + F | An Bildschirm anpassen (so groß wie möglich, mittig) |
 | Strg + 0 | Fenstergröße zurücksetzen |
 | Strg + , | Einstellungen |
 | Strg + M | Mini-Modus an / aus (zurück per Doppelklick oder Esc) |

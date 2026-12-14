@@ -683,12 +683,12 @@ impl App {
         let r = self.shape.ratio();
         self.phone_w = if self.landscape { (ww * 0.7).min(wh * 0.75 * r) / r } else { (wh * 0.75) / r };
         let s = self.window_size_for(self.landscape);
-        self.set_window(s, Some(work.center() - s / 2.0));
+        self.set_window(s, Some(Layout::centered_pos(work, s)));
         self.save_window();
         self.settings.log("Fenstergröße zurückgesetzt");
     }
 
-    /// An Bildschirm anpassen: Handy so groß wie möglich, mittig
+    /// An Bildschirm anpassen: Handy so groß wie möglich, Handy genau mittig
     fn fit_screen(&mut self) {
         if self.mini {
             self.exit_mini();
@@ -700,10 +700,11 @@ impl App {
             self.toggle_fullscreen();
         }
         let work = self.work_area();
-        self.phone_w = Layout::phone_w_from_window(work.width(), work.height(), self.shape.ratio(), self.landscape);
+        // Handy genau in die Mitte der Arbeitsfläche, die Leiste rechts daneben
+        self.phone_w = Layout::fit_phone_w(work.width(), work.height(), self.shape.ratio(), self.landscape);
         let s = self.window_size_for(self.landscape);
         let s = vec2(s.x.min(work.width()), s.y.min(work.height()));
-        self.set_window(s, Some(work.center() - s / 2.0));
+        self.set_window(s, Some(Layout::centered_pos(work, s)));
         self.save_window();
         self.settings.log("An Bildschirm angepasst");
     }
