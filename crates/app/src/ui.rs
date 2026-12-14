@@ -204,6 +204,25 @@ impl Layout {
         pw.max(60.0 * scale)
     }
 
+    /// Handybreite für „An Bildschirm anpassen“ auf einer Arbeitsfläche von `ww` × `wh`: so groß wie
+    /// möglich, aber so, dass das Handy genau in der Mitte stehen kann und die Leiste rechts daneben
+    /// trotzdem noch auf die Fläche passt (links bleibt dafür gleich viel Platz frei)
+    pub fn fit_phone_w(scale: f32, ww: f32, wh: f32, ratio: f32, landscape: bool) -> f32 {
+        Self::phone_w_from_window(scale, ww - (GAP + BAR_W) * scale, wh, ratio, landscape)
+    }
+
+    /// Lage eines normalen Fensters (`w` × `h`, nicht Vollbild/Präsentation/Mini), damit das Handy
+    /// genau in der Mitte der Arbeitsfläche (`left`, `top`, `right`, `bottom`) steht. Das Handy sitzt
+    /// links von der Fenstermitte, weil rechts die Seitenleiste steht; deshalb rückt das Fenster um
+    /// diesen Versatz nach rechts. Ist dafür kein Platz, bleibt das Fenster ganz auf der Fläche.
+    pub fn centered_pos(scale: f32, work: (i32, i32, i32, i32), w: i32, h: i32) -> (i32, i32) {
+        let (left, top, right, bottom) = work;
+        let off = ((GAP + BAR_W) * scale / 2.0).round() as i32;
+        let x = (left + ((right - left) - w) / 2 + off).min(right - w).max(left);
+        let y = top + ((bottom - top) - h) / 2;
+        (x, y)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         w: f32,
@@ -2854,6 +2873,40 @@ unsafe fn blur_video(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_bildschirm_anpassen_handy_mittig() {
+        // Arbeitsfläche ohne Taskleiste, auch auf einem zweiten Monitor (negative Koordinaten)
+        for work in [(0, 0, 1920, 1032), (-2560, -200, 0, 1200), (1920, 0, 3286, 728), (0, 0, 1080, 1872)] {
+            let (ww, wh) = (work.2 - work.0, work.3 - work.1);
+            for s in [1.0, 1.25, 1.5, 2.0] {
+                for landscape in [false, true] {
+                    let ratio = Shape::DEFAULT.ratio();
+                    let pw = Layout::fit_phone_w(s, ww as f32, wh as f32, ratio, landscape);
+                    let (w, h) = Layout::window_size(s, pw, ratio, landscape);
+                    let (w, h) = ((w.round() as i32).min(ww), (h.round() as i32).min(wh));
+                    let (x, y) = Layout::centered_pos(s, work, w, h);
+                    // Fenster ganz auf der Arbeitsfläche
+                    assert!(x >= work.0 && y >= work.1 && x + w <= work.2 && y + h <= work.3, "{work:?} @ {s} quer={landscape}");
+                    // Handymitte = Mitte der Arbeitsfläche (±1 px Rundung)
+                    let l = Layout::new(w as f32, h as f32, s, pw, Shape::DEFAULT, landscape, false, false);
+                    let (pcx, pcy) = (x as f32 + l.cx, y as f32 + l.cy);
+                    assert!((pcx - (work.0 + work.2) as f32 / 2.0).abs() <= 1.5, "{work:?} @ {s} quer={landscape}: x {pcx}");
+                    assert!((pcy - (work.1 + work.3) as f32 / 2.0).abs() <= 1.5, "{work:?} @ {s} quer={landscape}: y {pcy}");
+                    // Leiste bleibt auf der Fläche
+                    assert!(x as f32 + l.bar_open.right <= work.2 as f32 + 0.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mittig_ohne_platz_bleibt_auf_flaeche() {
+        // Fenster so breit wie die Fläche: kein Versatz möglich, Fenster bleibt ganz drauf
+        assert_eq!(Layout::centered_pos(1.5, (100, 0, 1100, 800), 1000, 800), (100, 0));
+        // knapp: Versatz nur so weit, bis der rechte Rand erreicht ist
+        assert_eq!(Layout::centered_pos(1.0, (0, 0, 1000, 800), 980, 700), (20, 50));
+    }
 
     #[test]
     fn praesentation_handy_hochkant() {

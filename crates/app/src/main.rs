@@ -1068,7 +1068,7 @@ impl App {
         (w.round() as i32, h.round() as i32)
     }
 
-    /// Fenstergröße zurücksetzen: Handy ca. 75 % der Bildschirmhöhe, mittig auf dem aktuellen Monitor
+    /// Fenstergröße zurücksetzen: Handy ca. 75 % der Bildschirmhöhe, Handy mittig auf dem aktuellen Monitor
     unsafe fn reset_size(&mut self) -> Result<()> {
         if self.mini {
             self.exit_mini()?;
@@ -1086,8 +1086,7 @@ impl App {
         let (ww, wh) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
         self.phone_w = if self.landscape { (ww * 0.7).min(wh * 0.75 * self.shape.ratio()) / self.shape.ratio() } else { (wh * 0.75) / self.shape.ratio() };
         let (w, h) = self.window_size_for(self.landscape);
-        let x = work.left + ((work.right - work.left) - w) / 2;
-        let y = work.top + ((work.bottom - work.top) - h) / 2;
+        let (x, y) = Layout::centered_pos(self.scale, (work.left, work.top, work.right, work.bottom), w, h);
         SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
         self.apply_pending_resize()?;
         self.save_window();
@@ -1096,7 +1095,7 @@ impl App {
         Ok(())
     }
 
-    /// An Bildschirm anpassen: Handy so groß wie möglich, ganz auf dem aktuellen Monitor, mittig
+    /// An Bildschirm anpassen: Handy so groß wie möglich, ganz auf dem aktuellen Monitor, Handy genau mittig
     unsafe fn fit_screen(&mut self) -> Result<()> {
         if self.mini {
             self.exit_mini()?;
@@ -1112,11 +1111,11 @@ impl App {
         let _ = GetMonitorInfoW(mon, &mut mi);
         let work = mi.rcWork;
         let (ww, wh) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
-        self.phone_w = Layout::phone_w_from_window(self.scale, ww, wh, self.shape.ratio(), self.landscape);
+        // Handy genau in die Mitte der Arbeitsfläche (ohne Taskleiste), die Leiste rechts daneben
+        self.phone_w = Layout::fit_phone_w(self.scale, ww, wh, self.shape.ratio(), self.landscape);
         let (w, h) = self.window_size_for(self.landscape);
         let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
-        let x = work.left + ((work.right - work.left) - w) / 2;
-        let y = work.top + ((work.bottom - work.top) - h) / 2;
+        let (x, y) = Layout::centered_pos(self.scale, (work.left, work.top, work.right, work.bottom), w, h);
         SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
         self.apply_pending_resize()?;
         self.save_window();

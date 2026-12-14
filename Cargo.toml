@@ -6,7 +6,7 @@ members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "
 default-members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio"]
 
 [workspace.package]
-version = "1.7.0"
+version = "1.7.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

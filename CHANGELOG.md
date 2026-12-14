@@ -1,5 +1,22 @@
 # Changelog / Änderungen
 
+## 1.7.1
+**English**
+- **Fit to screen (Ctrl + F) now centers the phone** on the current monitor's work area (without the taskbar).
+  Before, the window was centered, but because the side bar sits to the right of the phone, the phone itself ended up
+  slightly left of the middle. The window now shifts so the phone is exactly in the middle, and the side bar still
+  stays fully on screen (in landscape the phone may be a few pixels smaller for that). Reset window size (Ctrl + 0)
+  centers the phone the same way. Presentation mode, full screen and mini mode are unchanged; they are still left
+  first, as before.
+
+**Deutsch**
+- **An Bildschirm anpassen (Strg + F) setzt das Handy jetzt genau in die Mitte** der Arbeitsfläche des aktuellen
+  Monitors (ohne Taskleiste). Bisher war das Fenster mittig, durch die Seitenleiste rechts neben dem Handy stand das
+  Handy selbst aber etwas links von der Mitte. Jetzt rückt das Fenster so, dass das Handy genau mittig steht, und die
+  Seitenleiste bleibt trotzdem ganz auf dem Bildschirm (quer kann das Handy dafür ein paar Pixel kleiner werden).
+  Fenstergröße zurücksetzen (Strg + 0) zentriert das Handy genauso. Präsentationsmodus, Vollbild und Mini-Modus
+  bleiben unverändert und werden wie bisher zuerst verlassen.
+
 ## 1.7.0
 **English**
 - **New: presentation mode** for demos, screen recordings and presentations (Ctrl + P, or Settings → Window). The phone

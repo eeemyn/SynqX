@@ -8,7 +8,7 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::emath::Rot2;
-use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape as EShape, Stroke, TextureId};
+use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape as EShape, Stroke, TextureId, Vec2};
 
 use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell};
 use airplay::lang::tr;
@@ -174,6 +174,21 @@ impl Layout {
         let avail_h = h - 2.0 * MARGIN;
         let pw = if landscape { (avail_w / ratio).min(avail_h) } else { avail_w.min(avail_h / ratio) };
         pw.max(60.0)
+    }
+
+    /// Handybreite für „An Bildschirm anpassen“: so groß wie möglich, aber so, dass das Handy genau
+    /// in der Mitte stehen kann und die Leiste rechts daneben noch auf die Arbeitsfläche passt
+    pub fn fit_phone_w(ww: f32, wh: f32, ratio: f32, landscape: bool) -> f32 {
+        Self::phone_w_from_window(ww - GAP - BAR_W, wh, ratio, landscape)
+    }
+
+    /// Linke obere Ecke eines normalen Fensters der Größe `size`, damit das Handy genau in der Mitte
+    /// von `work` steht (das Handy sitzt links von der Fenstermitte, rechts steht die Leiste).
+    /// Ist dafür kein Platz, bleibt das Fenster ganz auf der Fläche.
+    pub fn centered_pos(work: Rect, size: Vec2) -> Pos2 {
+        let off = (GAP + BAR_W) / 2.0;
+        let x = (work.center().x - size.x / 2.0 + off).min(work.right() - size.x).max(work.left());
+        pos2(x, work.center().y - size.y / 2.0)
     }
 
     pub fn new(w: f32, h: f32, phone_w: f32, shape: Shape, landscape: bool, fullscreen: bool, collapsed: bool) -> Self {
@@ -1428,6 +1443,24 @@ fn draw_tooltip(p: &Painter, l: &Layout, st: &DrawState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_bildschirm_anpassen_handy_mittig() {
+        for work in [Rect::from_min_max(pos2(0.0, 32.0), pos2(1920.0, 1032.0)), Rect::from_min_max(pos2(-2560.0, 0.0), pos2(0.0, 1400.0))] {
+            for landscape in [false, true] {
+                let ratio = Shape::DEFAULT.ratio();
+                let pw = Layout::fit_phone_w(work.width(), work.height(), ratio, landscape);
+                let (w, h) = Layout::window_size(pw, ratio, landscape);
+                let size = vec2(w.min(work.width()), h.min(work.height()));
+                let p = Layout::centered_pos(work, size);
+                assert!(p.x >= work.left() - 0.01 && p.x + size.x <= work.right() + 0.01);
+                assert!(p.y >= work.top() - 0.01 && p.y + size.y <= work.bottom() + 0.01);
+                let l = Layout::new(size.x, size.y, pw, Shape::DEFAULT, landscape, false, false);
+                assert!((p.x + l.cx - work.center().x).abs() < 0.5, "quer={landscape}");
+                assert!((p.y + l.cy - work.center().y).abs() < 0.5, "quer={landscape}");
+            }
+        }
+    }
 
     #[test]
     fn layout_wie_unter_windows() {
