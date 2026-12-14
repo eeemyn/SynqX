@@ -588,6 +588,8 @@ pub struct DrawState<'a> {
     pub present_bg: u8,
     /// Hinweis „Esc zum Beenden“ beim Einschalten des Präsentationsmodus (Deckkraft 0..1)
     pub present_hint: f32,
+    /// Leistungsanzeige oben links im Bild (Text, None = aus)
+    pub perf: Option<&'a str>,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -1080,6 +1082,11 @@ pub unsafe fn draw(
         dc.FillRoundedRectangle(&rrect(l.cx + u * 0.3, l.cy - u, l.cx + u * 0.9, l.cy + u, u * 0.15), &brush);
     }
 
+    // Leistungsanzeige oben links im Bild (dreht mit dem Bildschirm mit)
+    if let (Some(t), Some(_)) = (st.perf, st.video) {
+        draw_perf(dc, dw, &brush, l, t, l.cx - cw / 2.0, l.cy - ch / 2.0, cw.min(ch), screen_r)?;
+    }
+
     // Hinweis unten im Bild (z. B. „Verbindung unterbrochen“), auch über dem laufenden Bild
     if let Some(t) = &st.banner {
         let f = menu_font(dw, (cw.min(ch) * 0.045).clamp(9.0 * s, 15.0 * s), false, true)?;
@@ -1166,6 +1173,60 @@ pub unsafe fn draw(
     if l.present && st.present_hint > 0.01 {
         draw_present_hint(dc, dw, &brush, l, st.present_hint)?;
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Leistungsanzeige
+// ---------------------------------------------------------------------------
+
+/// fertig gesetzter Text der Leistungsanzeige: (Text, Schriftgröße × 10, Layout, Breite, Höhe)
+type PerfLayout = (String, i32, IDWriteTextLayout, f32, f32);
+
+thread_local! {
+    /// Wird nur bei geändertem Text oder anderer Größe neu erzeugt, sonst je Bild nur gezeichnet.
+    static PERF_LAYOUT: RefCell<Option<PerfLayout>> = const { RefCell::new(None) };
+}
+
+/// Größe der Schrift der Leistungsanzeige: klein und dezent, im Mini-Modus noch kleiner
+pub fn perf_font_size(short_side: f32, scale: f32, mini: bool) -> f32 {
+    if mini {
+        (short_side * 0.028).clamp(7.0 * scale, 9.0 * scale)
+    } else {
+        (short_side * 0.03).clamp(8.5 * scale, 12.0 * scale)
+    }
+}
+
+/// Leistungsanzeige zeichnen: halbtransparente Karte, Ecke oben links (`x0`, `y0`) des Bildschirms
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_perf(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, t: &str, x0: f32, y0: f32, short: f32, screen_r: f32) -> Result<()> {
+    let size = perf_font_size(short, l.scale, l.mini);
+    let key = (size * 10.0).round() as i32;
+    let cached = PERF_LAYOUT.with(|c| c.borrow().as_ref().filter(|(s, k, ..)| s == t && *k == key).map(|(_, _, lay, w, h)| (lay.clone(), *w, *h)));
+    let (lay, tw, th) = match cached {
+        Some(c) => c,
+        None => {
+            let f = dw.CreateTextFormat(&family(dw, false), None, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, key as f32 / 10.0, w!("de-de"))?;
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let w16: Vec<u16> = t.encode_utf16().collect();
+            let lay = dw.CreateTextLayout(&w16, &f, 4000.0, 400.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            lay.GetMetrics(&mut m)?;
+            let (w, h) = (m.widthIncludingTrailingWhitespace, m.height);
+            PERF_LAYOUT.with(|c| *c.borrow_mut() = Some((t.to_string(), key, lay.clone(), w, h)));
+            (lay, w, h)
+        }
+    };
+    // Abstand zum Rand: außerhalb der runden Bildschirmecke
+    let pad = size * 0.55;
+    let inset = (screen_r * 0.32).max(size * 0.6);
+    let r = rect(x0 + inset, y0 + inset, x0 + inset + tw + 2.0 * pad, y0 + inset + th + 1.4 * pad);
+    brush.SetColor(&color(0.0, 0.0, 0.0, 0.5));
+    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, size * 0.6), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.85));
+    dc.DrawTextLayout(pt(r.left + pad, r.top + 0.7 * pad), &lay, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
     Ok(())
 }
 
@@ -1628,7 +1689,7 @@ pub enum MenuHit {
 }
 
 /// Anzahl der Zeilen mit Auswahlknöpfen (die ersten 9 kommen aus `Settings::menu_choices`)
-pub const MENU_N: usize = 10;
+pub const MENU_N: usize = 12;
 
 /// Zeilen mit Auswahlknöpfen (Deutsch / Englisch)
 const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
@@ -1642,6 +1703,8 @@ const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
     ("Videoformat", &["H.264", "H.265 (schärfer)"]),
     ("Sprache", &["Automatisch", "Deutsch", "English"]),
     ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
+    ("Leistungsanzeige", &["Aus", "An"]),
+    ("Immer im Vordergrund", &["Aus", "An"]),
 ];
 const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
@@ -1654,6 +1717,8 @@ const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Video format", &["H.264", "H.265 (sharper)"]),
     ("Language", &["Automatic", "Deutsch", "English"]),
     ("Presentation background", &["Dark", "SynqX", "Black"]),
+    ("Performance overlay", &["Off", "On"]),
+    ("Always on top", &["Off", "On"]),
 ];
 
 pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); MENU_N] {
@@ -1755,6 +1820,8 @@ pub fn toggle_info(row: u8) -> (&'static str, bool) {
     match row {
         4 => (tr("Fotos & Videos passend drehen", "Rotate photos & videos to fit"), false),
         5 => (tr("PIN beim ersten Verbinden", "PIN on first connection"), true),
+        10 => (tr("Leistungsanzeige", "Performance overlay"), false),
+        11 => (tr("Immer im Vordergrund", "Always on top"), false),
         _ => (tr("Nach Updates suchen", "Check for updates"), true),
     }
 }
@@ -1775,6 +1842,7 @@ const MENU_BLOCKS: &[Block] = &[
     Block::Seg(1),
     Block::Seg(2),
     Block::Seg(7),
+    Block::Toggle(10),
     Block::Header("Verhalten"),
     Block::Seg(3),
     Block::Toggle(4),
@@ -1784,6 +1852,7 @@ const MENU_BLOCKS: &[Block] = &[
     Block::Header("Fenster"),
     Block::FitScreen,
     Block::ResetSize,
+    Block::Toggle(11),
     Block::MiniKey,
     Block::Present,
     Block::Seg(9),
@@ -1844,6 +1913,8 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     v.insert(6, (tr("Mini-Modus an / aus", "Mini mode on / off"), mini.to_string()));
     v.insert(7, (tr("Mini-Modus verlassen", "Exit mini mode"), tr("Doppelklick", "Double-click").to_string()));
     v.insert(8, (tr("Präsentationsmodus an / aus", "Presentation mode on / off"), present.to_string()));
+    v.push((tr("Leistungsanzeige an / aus", "Performance overlay on / off"), tr("Strg + I", "Ctrl + I").to_string()));
+    v.push((tr("Immer im Vordergrund an / aus", "Always on top on / off"), tr("Strg + T", "Ctrl + T").to_string()));
     v
 }
 
@@ -2830,5 +2901,30 @@ mod tests {
         let v = shortcuts("Strg + M", "Strg + P");
         assert!(v.iter().any(|(_, k)| k == "Strg + P"));
         assert!(v.iter().any(|(_, k)| k == "Strg + M"));
+        // feste Kürzel für Leistungsanzeige und Immer im Vordergrund
+        assert!(v.iter().any(|(_, k)| k == "Strg + I" || k == "Ctrl + I"));
+        assert!(v.iter().any(|(_, k)| k == "Strg + T" || k == "Ctrl + T"));
+    }
+
+    #[test]
+    fn neue_schalter_im_menue() {
+        // Leistungsanzeige unter „Bild“, Immer im Vordergrund unter „Fenster“, beide als Schalter (an = Option 1)
+        assert!(MENU_BLOCKS.contains(&Block::Toggle(10)));
+        assert!(MENU_BLOCKS.contains(&Block::Toggle(11)));
+        for row in [10u8, 11] {
+            assert_eq!(menu_rows()[row as usize].1.len(), 2);
+            assert!(!toggle_info(row).1);
+        }
+    }
+
+    #[test]
+    fn leistungsanzeige_schrift() {
+        // dezent: höchstens 12 px (bei 100 %), im Mini-Modus kleiner
+        let normal = perf_font_size(360.0, 1.0, false);
+        let mini = perf_font_size(360.0, 1.0, true);
+        assert!((8.5..=12.0).contains(&normal));
+        assert!(mini < normal);
+        assert_eq!(perf_font_size(4000.0, 1.0, false), 12.0);
+        assert_eq!(perf_font_size(4000.0, 2.0, false), 24.0);
     }
 }
