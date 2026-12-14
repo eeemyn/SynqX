@@ -351,6 +351,8 @@ pub struct App {
     pair_qr: Option<(usize, Vec<bool>)>,
     pair_note: Option<(String, String, Instant)>,
     restart_at: Option<Instant>,
+    /// Neustarts des AirPlay-Dienstes nach Abstürzen (wachsende Wartezeit)
+    restarts: airplay::Restarts,
     player: audio::Player,
     // ---- Video ----
     worker: video::Worker,
@@ -366,6 +368,8 @@ pub struct App {
     /// angezeigtes Bild (Breite, Höhe)
     video: Option<(u32, u32)>,
     decode_err_at: Option<Instant>,
+    /// hängenden Decoder erkennen und neu anlegen
+    dec_recovery: decoder::Recovery,
     pin: Option<(String, Instant)>,
     client_name: Option<String>,
     connected: bool,
@@ -492,6 +496,7 @@ impl App {
             pair_qr: None,
             pair_note: None,
             restart_at: None,
+            restarts: Default::default(),
             player,
             worker,
             epoch: 0,
@@ -502,6 +507,7 @@ impl App {
             texture: None,
             video: None,
             decode_err_at: None,
+            dec_recovery: Default::default(),
             pin: None,
             client_name: None,
             connected: false,
@@ -1518,6 +1524,9 @@ impl App {
     }
 
     fn start_bridge(&mut self) {
+        // ein (Neu-)Start ersetzt einen geplanten Neustart; der alte Dienst muss vorher weg (gleicher Port)
+        self.restart_at = None;
+        self.bridge = None;
         let Some(path) = airplay::find_bridge(&sys::exe_dir()) else {
             self.problem = Some(tr("AirPlay-Dienst (airplay-bridge) nicht gefunden.\nBitte neu installieren.", "AirPlay service (airplay-bridge) not found.\nPlease reinstall.").into());
             self.settings.log("airplay-bridge nicht gefunden");
@@ -1565,14 +1574,43 @@ impl App {
             Ok(b) => {
                 self.bridge = Some(b);
                 self.bridge_h265 = opts.h265;
-                self.problem = None;
+                self.restarts.started(Instant::now());
+                // nach wiederholten Abstürzen bleibt der Hinweis stehen, bis der Dienst bereit ist
+                self.problem = self.restarts.notice().map(Into::into);
                 self.settings.log(if opts.h265 { "AirPlay-Dienst gestartet (mit H.265)" } else { "AirPlay-Dienst gestartet" });
             }
             Err(e) => {
                 self.problem = Some(format!("{} {e}", tr("AirPlay-Dienst startet nicht:", "AirPlay service does not start:")));
                 self.settings.log(&format!("Start fehlgeschlagen: {e}"));
+                self.schedule_bridge_restart();
             }
         }
+    }
+
+    /// AirPlay-Dienst abgestürzt, hängend beendet oder Start fehlgeschlagen: mit wachsender
+    /// Wartezeit neu starten (2, 4, 8 … höchstens 30 s), damit keine schnelle Schleife entsteht.
+    fn schedule_bridge_restart(&mut self) {
+        let wait = self.restarts.failed(Instant::now());
+        self.restart_at = Some(Instant::now() + wait);
+        self.settings.log(&format!("AirPlay-Dienst: neuer Versuch in {} s ({}. Fehlschlag in Folge)", wait.as_secs(), self.restarts.fails()));
+    }
+
+    /// Der AirPlay-Dienst hat sich beendet (Lese-Thread meldet Exited)
+    fn on_bridge_exited(&mut self, why: &str) {
+        self.settings.log(&format!("AirPlay-Dienst beendet: {why}"));
+        // absichtlich beendet (z. B. Umstellung auf H.265, Neustart schon geplant) oder App wird beendet
+        let planned = self.bridge.is_none() && self.restart_at.is_some();
+        if self.quitting || planned {
+            return;
+        }
+        self.bridge = None;
+        // ein gerade gespiegeltes Android-Handy hängt nicht am AirPlay-Dienst: nicht trennen
+        if !self.android_on {
+            self.on_disconnected();
+        }
+        self.schedule_bridge_restart();
+        let note = self.restarts.notice().unwrap_or(tr("AirPlay-Dienst neu starten …", "Restarting AirPlay service …"));
+        self.problem = Some(note.into());
     }
 
     fn apply_volume(&self) {
@@ -1597,6 +1635,7 @@ impl App {
         self.vq.clear();
         self.offs.clear();
         self.close_decoder();
+        self.dec_recovery.clear();
         self.video = None;
         self.crop = None;
         self.last_size = (0, 0);
@@ -1667,6 +1706,12 @@ impl App {
                 self.open_decoder(self.stream_h265);
             }
             self.decoder_used = true;
+            // nach einem Neuaufbau des Decoders: gemerkte Parameter-Sätze voranstellen
+            let with_params = match self.dec_recovery.prepare(&data, self.stream_h265) {
+                std::borrow::Cow::Owned(v) => Some(v),
+                std::borrow::Cow::Borrowed(_) => None,
+            };
+            let data = with_params.unwrap_or(data);
             self.worker.send(Cmd::Packet(data));
         }
     }
@@ -1725,15 +1770,23 @@ impl App {
                         self.problem = Some(format!("Video-Decoder: {error}"));
                     }
                 }
-                // höchstens einmal pro Sekunde ins Protokoll
-                Note::DecodeError(e) if self.decode_err_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) => {
-                    self.decode_err_at = Some(Instant::now());
-                    self.settings.log(&format!("Dekodierfehler: {e}"));
+                Note::DecodeError(e) => {
+                    // höchstens einmal pro Sekunde ins Protokoll
+                    if self.decode_err_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                        self.decode_err_at = Some(Instant::now());
+                        self.settings.log(&format!("Dekodierfehler: {e}"));
+                    }
+                    // nur noch Fehler, kein Bild: Decoder frisch anlegen (nicht nach einem fehlgeschlagenen Start)
+                    if self.dec_hevc.is_some() && self.dec_recovery.error(Instant::now()) {
+                        self.settings.log("Decoder hängt (seit Sekunden nur Fehler), wird neu angelegt");
+                        self.open_decoder(self.stream_h265);
+                    }
                 }
                 _ => {}
             }
         }
         if let Some(f) = frame.filter(|f| f.epoch == self.epoch) {
+            self.dec_recovery.frame();
             self.count_frame();
             self.pending_frame = Some(f);
         }
@@ -1902,15 +1955,7 @@ impl App {
                     self.muted = v <= 0.0;
                     self.apply_volume();
                 }
-                airplay::Event::Exited(why) => {
-                    self.settings.log(&format!("AirPlay-Dienst beendet: {why}"));
-                    if !self.quitting {
-                        self.bridge = None;
-                        self.on_disconnected();
-                        self.problem = Some(tr("AirPlay-Dienst neu starten …", "Restarting AirPlay service …").into());
-                        self.restart_at = Some(Instant::now() + Duration::from_secs(2));
-                    }
-                }
+                airplay::Event::Exited(why) => self.on_bridge_exited(&why),
             }
         }
         if self.pair_note.as_ref().is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(10)) {

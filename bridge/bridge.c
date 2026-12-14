@@ -69,6 +69,7 @@ enum {
     MSG_READY = 10,
     MSG_STALL = 11,
     MSG_NEED_H265 = 12,
+    MSG_ALIVE = 13, /* Lebenszeichen alle 2 s: die App erkennt daran, ob das Hilfsprogramm hängt */
 };
 
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -597,6 +598,7 @@ int main(int argc, char *argv[]) {
     int tick = 0;
     while (!quit) {
         usleep(100 * 1000);
+        if (tick % 20 == 0) send_msg(MSG_ALIVE, NULL, 0);
         if (++tick % 10 == 0) {
             if (open_connections > 0) {
                 ++missed_feedback;

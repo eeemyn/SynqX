@@ -7,6 +7,9 @@
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -48,22 +51,63 @@ pub enum Event {
 }
 
 pub struct Bridge {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     _stdin: Option<ChildStdin>,
+    watch: Arc<Watch>,
+}
+
+/// Lebenszeichen des Hilfsprogramms (Nachricht 13, alle 2 s aus seiner Hauptschleife)
+#[derive(Default)]
+struct Watch {
+    /// Anzahl empfangener Lebenszeichen (0 = ältere Version ohne Lebenszeichen: nicht überwachen)
+    beats: AtomicU32,
+    /// Bridge wurde verworfen: Wächter beenden
+    stop: AtomicBool,
+    /// Wächter hat das hängende Hilfsprogramm beendet
+    hung: AtomicBool,
+}
+
+/// So lange ohne Lebenszeichen gilt das Hilfsprogramm als hängend (in Sekunden-Takten des Wächters)
+pub const HANG_SECS: u32 = 30;
+
+/// Zählt Sekunden ohne neues Lebenszeichen. Gezählt wird in Takten statt mit der Uhr,
+/// damit Standby/Ruhezustand (Uhr springt) keinen falschen Alarm auslöst.
+#[derive(Debug, Default)]
+struct Liveness {
+    last: u32,
+    quiet: u32,
+}
+
+impl Liveness {
+    /// Ein Takt (ca. 1 s) mit dem aktuellen Zählerstand. true = hängt.
+    fn tick(&mut self, beats: u32) -> bool {
+        if beats == 0 {
+            return false; // noch nie ein Lebenszeichen: ältere Version oder startet gerade
+        }
+        if beats != self.last {
+            self.last = beats;
+            self.quiet = 0;
+            return false;
+        }
+        self.quiet += 1;
+        self.quiet >= HANG_SECS
+    }
 }
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        self.watch.stop.store(true, Ordering::SeqCst);
         // stdin schließen → Hilfsprogramm beendet sich sauber; sonst hart beenden
         self._stdin.take();
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..20 {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Ok(Some(_)) = child.try_wait() {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(25));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -116,22 +160,51 @@ impl Bridge {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = cmd.spawn()?;
-        let stdout = child.stdout.take().unwrap();
         let stdin = child.stdin.take();
-        std::thread::Builder::new()
-            .name("airplay".into())
-            .spawn(move || {
-                let reason = match read_loop(stdout, &on_event, &on_pcm) {
-                    Ok(()) => "beendet".to_string(),
-                    Err(e) => e.to_string(),
-                };
-                on_event(Event::Exited(reason));
-            })?;
-        Ok(Self { child, _stdin: stdin })
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("keine Ausgabe vom Hilfsprogramm"));
+        };
+        let child = Arc::new(Mutex::new(child));
+        let watch: Arc<Watch> = Default::default();
+        let w = watch.clone();
+        let reader = std::thread::Builder::new().name("airplay".into()).spawn(move || {
+            let reason = match read_loop(stdout, &on_event, &on_pcm, &w.beats) {
+                Ok(()) if w.hung.load(Ordering::SeqCst) => format!("hängt (seit {HANG_SECS} s keine Lebenszeichen), beendet"),
+                Ok(()) => "beendet".to_string(),
+                Err(e) => e.to_string(),
+            };
+            on_event(Event::Exited(reason));
+        });
+        // Bridge erst jetzt bauen: schlägt der Thread-Start fehl, beendet Drop das Hilfsprogramm
+        let bridge = Self { child: child.clone(), _stdin: stdin, watch: watch.clone() };
+        reader?;
+        // Wächter: hängt das Hilfsprogramm (lebt, schickt aber keine Lebenszeichen mehr), wird es beendet.
+        // Der Lese-Thread meldet dann Exited, und die App startet den Dienst neu.
+        std::thread::Builder::new().name("airplay-waechter".into()).spawn(move || {
+            let mut live = Liveness::default();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if watch.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(mut c) = child.lock() else { return };
+                if !matches!(c.try_wait(), Ok(None)) {
+                    return; // schon beendet
+                }
+                if live.tick(watch.beats.load(Ordering::SeqCst)) {
+                    watch.hung.store(true, Ordering::SeqCst);
+                    let _ = c.kill();
+                    return;
+                }
+            }
+        })?;
+        Ok(bridge)
     }
 }
 
-fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>)) -> io::Result<()> {
+fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>), beats: &AtomicU32) -> io::Result<()> {
     let mut r = BufReader::with_capacity(1 << 20, r);
     let mut hdr = [0u8; 5];
     loop {
@@ -178,9 +251,66 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>))
             10 => on_event(Event::Ready(String::from_utf8_lossy(&buf).into_owned())),
             11 if len >= 1 => on_event(Event::Stall(buf[0] != 0)),
             12 => on_event(Event::NeedH265),
+            // Lebenszeichen (nur für den Wächter, kein Ereignis); nie 0 werden lassen
+            13 => {
+                let _ = beats.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| Some(b.wrapping_add(1).max(1)));
+            }
             _ => {}
         }
     }
+}
+
+/// Neustarts des AirPlay-Dienstes nach einem Absturz: wachsende Wartezeit (2, 4, 8, 16, 30 s),
+/// zurückgesetzt, sobald der Dienst eine Weile stabil lief. So entsteht keine schnelle Schleife,
+/// wenn der Dienst sofort wieder abstürzt, und im Hintergrund wird trotzdem weiter versucht.
+#[derive(Debug, Default)]
+pub struct Restarts {
+    /// Fehlschläge in Folge
+    fails: u32,
+    /// Start des laufenden Dienstes
+    since: Option<Instant>,
+}
+
+impl Restarts {
+    /// So lange muss der Dienst laufen, damit der Zähler wieder bei null beginnt
+    pub const STABLE: Duration = Duration::from_secs(60);
+    /// Ab so vielen Fehlschlägen in Folge gibt es einen Hinweis auf dem Warte-Bildschirm
+    pub const NOTICE_AFTER: u32 = 3;
+
+    /// Dienst wurde gestartet
+    pub fn started(&mut self, now: Instant) {
+        self.since = Some(now);
+    }
+
+    /// Dienst abgestürzt oder Start fehlgeschlagen: Wartezeit bis zum nächsten Versuch
+    pub fn failed(&mut self, now: Instant) -> Duration {
+        if self.since.take().is_some_and(|t| now.saturating_duration_since(t) >= Self::STABLE) {
+            self.fails = 0;
+        }
+        self.fails = self.fails.saturating_add(1);
+        backoff(self.fails)
+    }
+
+    /// Fehlschläge in Folge
+    pub fn fails(&self) -> u32 {
+        self.fails
+    }
+
+    /// Hinweis für den Warte-Bildschirm, solange es wiederholt nicht klappt
+    pub fn notice(&self) -> Option<&'static str> {
+        (self.fails >= Self::NOTICE_AFTER).then(|| {
+            lang::tr(
+                "Der AirPlay-Dienst stürzt wiederholt ab und wird im Hintergrund neu gestartet.\nHilft das nicht: PC neu starten oder SynqX neu installieren.",
+                "The AirPlay service keeps crashing and is restarted in the background.\nIf this persists, restart the PC or reinstall SynqX.",
+            )
+        })
+    }
+}
+
+/// Wartezeit vor dem n-ten Versuch (n ab 1): 2 s, 4 s, 8 s, 16 s, dann höchstens 30 s
+pub fn backoff(n: u32) -> Duration {
+    let secs = 2u64.saturating_mul(1u64 << n.saturating_sub(1).min(16));
+    Duration::from_secs(secs.min(30))
 }
 
 /// Sucht `airplay-bridge(.exe)`: neben der App, oder im Projektordner `bridge/build`
@@ -219,5 +349,65 @@ pub mod lang {
         } else {
             de
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wartezeit_waechst() {
+        let w: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(w, vec![2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(backoff(0).as_secs(), 2);
+        assert_eq!(backoff(u32::MAX).as_secs(), 30);
+    }
+
+    #[test]
+    fn neustarts_zaehlen_und_zuruecksetzen() {
+        let t0 = Instant::now();
+        let mut r = Restarts::default();
+        r.started(t0);
+        assert_eq!(r.failed(t0 + Duration::from_secs(1)).as_secs(), 2);
+        r.started(t0 + Duration::from_secs(3));
+        assert_eq!(r.failed(t0 + Duration::from_secs(4)).as_secs(), 4);
+        assert!(r.notice().is_none());
+        // Start schlägt fehl (kein started dazwischen): zählt weiter
+        assert_eq!(r.failed(t0 + Duration::from_secs(9)).as_secs(), 8);
+        assert_eq!(r.fails(), 3);
+        assert!(r.notice().is_some());
+        // lief eine Minute stabil: wieder von vorn
+        r.started(t0 + Duration::from_secs(20));
+        assert_eq!(r.failed(t0 + Duration::from_secs(90)).as_secs(), 2);
+        assert_eq!(r.fails(), 1);
+        assert!(r.notice().is_none());
+    }
+
+    #[test]
+    fn haenger_erkennung() {
+        let mut l = Liveness::default();
+        // ohne Lebenszeichen (alte Version): nie Alarm
+        assert!((0..100).all(|_| !l.tick(0)));
+        // regelmäßige Lebenszeichen: kein Alarm
+        assert!((1..100).all(|b| !l.tick(b)));
+        // Lebenszeichen bleiben aus: erst nach HANG_SECS Takten
+        let b = 99;
+        assert!((1..HANG_SECS).all(|_| !l.tick(b)));
+        assert!(l.tick(b));
+    }
+
+    #[test]
+    fn lebenszeichen_wird_gezaehlt() {
+        let beats = AtomicU32::new(0);
+        let mut msgs = vec![];
+        for _ in 0..3 {
+            msgs.extend_from_slice(&[13, 0, 0, 0, 0]);
+        }
+        msgs.extend_from_slice(&[6, 0, 0, 0, 0]);
+        let n = std::cell::Cell::new(0);
+        read_loop(&msgs[..], &|e| if matches!(e, Event::Connected) { n.set(n.get() + 1) }, &|_| {}, &beats).unwrap();
+        assert_eq!(beats.load(Ordering::SeqCst), 3);
+        assert_eq!(n.get(), 1);
     }
 }
