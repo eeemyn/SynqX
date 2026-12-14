@@ -16,6 +16,13 @@
 - **New: minimize animation.** Minimizing (yellow button, taskbar) now shrinks and fades the window smoothly, and it
   grows back when restored. Turned off automatically when animations are switched off in Windows.
 - Holding down a shortcut no longer toggles a mode on and off repeatedly.
+- **New: performance overlay** (Ctrl + I or Settings → Picture, off by default): a small card in the corner of the
+  picture shows frame rate, largest gap, buffer, codec, GPU/CPU decoding and resolution. Never shown in presentation mode.
+- **New: always on top** (Ctrl + T or Settings → Window, off by default).
+- **More robust:** the AirPlay service is restarted with growing pauses (2 s up to 30 s) instead of in a tight loop and
+  a clear message appears after repeated crashes; a hung service is detected by a heartbeat and restarted; a stuck video
+  decoder is rebuilt automatically; Android keeps retrying (and restarts ADB) instead of giving up, and a connection lost
+  mid-stream is reported; sound no longer reopens in a tight loop when an output device fails right away.
 - **iPhone Duo frame corrected (closed).** The bezel around the outer display was drawn about 5 mm wide all round,
   which made the closed phone look wrong. It now follows Apple's specifications (84.1 × 117.8 mm body, 5.4″ display
   with 1398 × 2034 pixels at 460 ppi): thin 2.75 mm bezel, the hinge on the left with a slightly wider metal strip and
@@ -38,6 +45,15 @@
 - **Neu: Animation beim Minimieren.** Beim Minimieren (gelber Knopf, Taskleiste) schrumpft das Fenster und blendet
   weich aus, beim Wiederherstellen wächst es zurück. Sind Animationen in Windows ausgeschaltet, entfällt sie.
 - Ein gedrückt gehaltenes Tastenkürzel schaltet einen Modus nicht mehr ständig an und aus.
+- **Neu: Leistungsanzeige** (Strg + I oder Einstellungen → Bild, Standard aus): eine kleine Karte in der Bildecke zeigt
+  Bildrate, größte Lücke, Puffer, Videoformat, Dekodierung per Grafikkarte/Prozessor und Auflösung. Im
+  Präsentationsmodus nie sichtbar.
+- **Neu: Immer im Vordergrund** (Strg + T oder Einstellungen → Fenster, Standard aus).
+- **Robuster:** Der AirPlay-Dienst wird mit wachsenden Pausen (2 s bis 30 s) neu gestartet statt in einer Schleife,
+  nach wiederholten Abstürzen erscheint ein klarer Hinweis; ein hängender Dienst wird per Lebenszeichen erkannt und neu
+  gestartet; ein festgefahrener Video-Decoder wird automatisch neu angelegt; Android versucht es weiter (und startet ADB
+  neu), statt aufzugeben, und ein Abbruch mitten im Spiegeln wird gemeldet; der Ton öffnet sich nicht mehr in einer
+  Schleife neu, wenn ein Ausgabegerät sofort wieder ausfällt.
 - **iPhone-Duo-Rahmen korrigiert (zugeklappt).** Der Rand um den Außenbildschirm war rundum etwa 5 mm breit
   gezeichnet, dadurch sah das zugeklappte Handy falsch aus. Jetzt nach Apples technischen Daten (Gehäuse
   84,1 × 117,8 mm, 5,4″-Bildschirm mit 1398 × 2034 Pixeln bei 460 ppi): schmaler Rand von 2,75 mm, Scharnier links mit
