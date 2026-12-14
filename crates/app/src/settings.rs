@@ -18,6 +18,8 @@
 //!   farbe_iphone18,1=Silber   gewählte Gehäusefarbe je Modell (im Menü wählbar)
 //!   mini_taste=1,77           Tastenkürzel für den Mini-Modus: Umschalttasten (1 Strg, 2 Umschalt, 4 Alt), Tastencode
 //!   mini_fenster=x,y,breite   zuletzt benutzte Position/Größe des Mini-Fensters (automatisch)
+//!   praesentation_taste=1,80  Tastenkürzel für den Präsentationsmodus (wie mini_taste, Standard Strg + P)
+//!   praesentation_hintergrund=dunkel   Hintergrund im Präsentationsmodus: dunkel, synqx oder schwarz
 //!   einrichtung=fertig        Einrichtungshilfe wurde schon gezeigt
 
 use std::fs;
@@ -57,6 +59,10 @@ pub struct Settings {
     pub mini_key: (u8, u16),
     /// Mini-Fenster: (x, y, kurze Seite in Pixeln)
     pub mini: Option<(i32, i32, f32)>,
+    /// Tastenkürzel Präsentationsmodus: (Umschalttasten-Bits, virtueller Tastencode)
+    pub present_key: (u8, u16),
+    /// Hintergrund im Präsentationsmodus: 0 = dunkel, 1 = SynqX (lila), 2 = schwarz
+    pub present_bg: u8,
     /// Einrichtungshilfe schon gezeigt (bzw. bestehende Installation)
     pub setup_done: bool,
 }
@@ -67,6 +73,19 @@ pub const MOD_SHIFT: u8 = 2;
 pub const MOD_ALT: u8 = 4;
 /// Standard für den Mini-Modus: Strg + M
 pub const MINI_KEY_DEFAULT: (u8, u16) = (MOD_CTRL, 0x4D);
+/// Standard für den Präsentationsmodus: Strg + P
+pub const PRESENT_KEY_DEFAULT: (u8, u16) = (MOD_CTRL, 0x50);
+/// Ersatz, falls Strg + P schon für den Mini-Modus vergeben ist: Strg + Umschalt + P
+pub const PRESENT_KEY_ALT: (u8, u16) = (MOD_CTRL | MOD_SHIFT, 0x50);
+/// Namen der Hintergründe im Präsentationsmodus (Index = `Settings::present_bg`)
+pub const PRESENT_BG_NAMES: [&str; 3] = ["dunkel", "synqx", "schwarz"];
+
+/// Tastenkürzel aus „Umschalttasten,Tastencode“ lesen (z. B. „1,77“ = Strg + M)
+fn parse_key(v: &str) -> Option<(u8, u16)> {
+    let (m, k) = v.split_once(',')?;
+    let (m, k) = (m.trim().parse::<u8>().ok()?, k.trim().parse::<u16>().ok()?);
+    (k > 0 && k < 256).then_some((m & (MOD_CTRL | MOD_SHIFT | MOD_ALT), k))
+}
 
 /// Quadratisch: Das iPhone passt sein Bild in diese Fläche ein, hochkant wie quer.
 pub const AUTO_SIZE: (u32, u32) = (2160, 2160);
@@ -147,7 +166,12 @@ impl Settings {
             text.push_str("drehrichtung=rechts\n");
             let _ = fs::write(&file, &text);
         }
-        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, setup_done: false };
+        Self::parse(dir, &text, fresh)
+    }
+
+    /// Inhalt von `einstellungen.txt` auswerten (fehlende oder unbekannte Schlüssel = Standardwerte)
+    fn parse(dir: PathBuf, text: &str, fresh: bool) -> Self {
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, setup_done: false };
         // Bestehende Installation (Datei schon von einer älteren Version gespeichert, die „einrichtung“ noch
         // nicht kannte): keine Einrichtungshilfe mehr. Neue Versionen schreiben immer einrichtung=fertig/offen.
         let mut setup_seen = !fresh && text.contains("lautstaerke=");
@@ -197,12 +221,18 @@ impl Settings {
                 "fotos_drehen" => s.media_rotate = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
                 "einrichtung" => setup_seen = v.eq_ignore_ascii_case("fertig"),
                 "mini_taste" => {
-                    if let Some((m, k)) = v.split_once(',') {
-                        if let (Ok(m), Ok(k)) = (m.trim().parse::<u8>(), k.trim().parse::<u16>()) {
-                            if k > 0 && k < 256 {
-                                s.mini_key = (m & (MOD_CTRL | MOD_SHIFT | MOD_ALT), k);
-                            }
-                        }
+                    if let Some(k) = parse_key(v) {
+                        s.mini_key = k;
+                    }
+                }
+                "praesentation_taste" => {
+                    if let Some(k) = parse_key(v) {
+                        s.present_key = k;
+                    }
+                }
+                "praesentation_hintergrund" => {
+                    if let Some(i) = PRESENT_BG_NAMES.iter().position(|n| n.eq_ignore_ascii_case(v)) {
+                        s.present_bg = i as u8;
                     }
                 }
                 "mini_fenster" => {
@@ -221,11 +251,20 @@ impl Settings {
             }
         }
         s.setup_done = setup_seen;
+        // beide Kürzel gleich (z. B. Mini-Modus auf Strg + P gelegt): Präsentationsmodus weicht aus
+        if s.present_key == s.mini_key {
+            s.present_key = if s.mini_key == PRESENT_KEY_DEFAULT { PRESENT_KEY_ALT } else { PRESENT_KEY_DEFAULT };
+        }
         s
     }
 
     /// Alle Werte in `einstellungen.txt` schreiben (vom Einstellungsmenü aus)
     pub fn save(&self) {
+        let _ = fs::write(self.dir.join("einstellungen.txt"), self.to_text());
+    }
+
+    /// Inhalt für `einstellungen.txt`
+    fn to_text(&self) -> String {
         let size = match self.size {
             AUTO_SIZE => "auto".to_string(),
             (w, h) => format!("{w}x{h}"),
@@ -264,11 +303,15 @@ impl Settings {
         if let Some((x, y, w)) = self.mini {
             text += &format!("mini_fenster={x},{y},{w:.0}\n");
         }
+        if self.present_key != PRESENT_KEY_DEFAULT {
+            text += &format!("praesentation_taste={},{}\n", self.present_key.0, self.present_key.1);
+        }
+        text += &format!("praesentation_hintergrund={}\n", PRESENT_BG_NAMES[self.present_bg.min(2) as usize]);
         text += if self.setup_done { "einrichtung=fertig\n" } else { "einrichtung=offen\n" };
         for (id, name) in &self.colors {
             text += &format!("farbe_{id}={name}\n");
         }
-        let _ = fs::write(self.dir.join("einstellungen.txt"), text);
+        text
     }
 
     /// Ausgewählte Optionen für das Menü (Reihenfolge wie `ui::MENU_ROWS`)
@@ -313,5 +356,69 @@ impl Settings {
                 .unwrap_or(0);
             let _ = writeln!(f, "[{t}] {msg}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Settings {
+        Settings::parse(PathBuf::from("."), text, false)
+    }
+
+    #[test]
+    fn praesentation_standardwerte() {
+        // ältere Datei ohne die neuen Schlüssel: Standardwerte
+        let s = parse(DEFAULT);
+        assert_eq!(s.present_key, PRESENT_KEY_DEFAULT);
+        assert_eq!(s.present_bg, 0);
+        assert_eq!(s.mini_key, MINI_KEY_DEFAULT);
+    }
+
+    #[test]
+    fn praesentation_lesen_und_schreiben() {
+        let mut s = parse(DEFAULT);
+        s.present_key = (MOD_ALT | MOD_SHIFT, 0x70);
+        s.present_bg = 1;
+        s.mini_key = (MOD_CTRL, 0x4B);
+        let t = s.to_text();
+        assert!(t.contains("praesentation_taste=6,112\n"));
+        assert!(t.contains("praesentation_hintergrund=synqx\n"));
+        let r = parse(&t);
+        assert_eq!(r.present_key, (MOD_ALT | MOD_SHIFT, 0x70));
+        assert_eq!(r.present_bg, 1);
+        assert_eq!(r.mini_key, (MOD_CTRL, 0x4B));
+        // Standard-Kürzel wird nicht geschrieben, der Hintergrund immer
+        s.present_key = PRESENT_KEY_DEFAULT;
+        s.present_bg = 2;
+        let t = s.to_text();
+        assert!(!t.contains("praesentation_taste"));
+        assert_eq!(parse(&t).present_bg, 2);
+        assert_eq!(parse(&t).present_key, PRESENT_KEY_DEFAULT);
+    }
+
+    #[test]
+    fn praesentation_ungueltige_werte() {
+        let s = parse("praesentation_taste=1,0\npraesentation_hintergrund=bunt\n");
+        assert_eq!(s.present_key, PRESENT_KEY_DEFAULT);
+        assert_eq!(s.present_bg, 0);
+        let s = parse("praesentation_taste=x\npraesentation_hintergrund=SynqX\n");
+        assert_eq!(s.present_key, PRESENT_KEY_DEFAULT);
+        assert_eq!(s.present_bg, 1);
+        // unbekannte Umschalt-Bits werden ausgefiltert
+        assert_eq!(parse("praesentation_taste=255,80\n").present_key, (MOD_CTRL | MOD_SHIFT | MOD_ALT, 0x50));
+    }
+
+    #[test]
+    fn praesentation_kuerzel_kollidiert_nicht_mit_mini() {
+        // Mini-Modus wurde früher auf Strg + P gelegt: Präsentation weicht auf Strg + Umschalt + P aus
+        let s = parse("mini_taste=1,80\n");
+        assert_eq!(s.mini_key, PRESENT_KEY_DEFAULT);
+        assert_eq!(s.present_key, PRESENT_KEY_ALT);
+        // beide gleich gesetzt (Datei von Hand geändert): Präsentation zurück auf den Standard
+        let s = parse("mini_taste=3,80\npraesentation_taste=3,80\n");
+        assert_eq!(s.present_key, PRESENT_KEY_DEFAULT);
+        assert_ne!(s.present_key, s.mini_key);
     }
 }

@@ -165,6 +165,8 @@ pub struct Layout {
     pub pair: bool,
     /// Mini-Modus: Fenster zeigt nur den Bildschirm (ohne Rahmen und Leiste)
     pub mini: bool,
+    /// Präsentationsmodus: ganzer Monitor, Handy mit Rahmen mittig vor ruhigem Hintergrund
+    pub present: bool,
 }
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
@@ -245,7 +247,29 @@ impl Layout {
             update: false,
             pair: false,
             mini: false,
+            present: false,
         }
+    }
+
+    /// Präsentationsmodus: Handy genau in die Mitte, Leiste wie im Vollbild an den rechten Rand
+    pub fn set_present(&mut self) {
+        self.present = true;
+        self.cx = self.w / 2.0;
+        self.cy = self.h / 2.0;
+        let dx = self.w - (BAR_W + 16.0) * self.scale - self.bar_open.left;
+        for r in [&mut self.bar, &mut self.bar_open, &mut self.bar_closed] {
+            r.left += dx;
+            r.right += dx;
+        }
+    }
+
+    /// Handybreite (Hochformat-Maß) im Präsentationsmodus: Gehäuse ca. 88 % der Monitorhöhe,
+    /// höchstens 90 % der Breite – in der aktuellen Lage (quer liegt die Gehäusehöhe waagerecht)
+    pub fn present_phone_w(w: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
+        let ratio = ratio.max(0.1);
+        let (max_w, max_h) = (w * 0.9, h * 0.88);
+        let pw = if landscape { (max_w / ratio).min(max_h) } else { max_w.min(max_h / ratio) };
+        pw.max(1.0)
     }
 
     /// Mini-Modus: Bildschirm füllt das ganze Fenster
@@ -409,7 +433,7 @@ impl Layout {
         if self.pair && !self.menu && inside(&self.screen_rect(), x, y) {
             return Hit::Client;
         }
-        if self.fullscreen {
+        if self.fullscreen || self.present {
             return Hit::Client;
         }
         let p = self.phone_box();
@@ -477,7 +501,7 @@ pub struct Fx {
     /// Handy beim Start
     pub intro: f32,
     /// Position der Segment-Auswahl / Schalter je Menüzeile
-    pub seg: [f32; 9],
+    pub seg: [f32; MENU_N],
     /// Hinweistext eingeblendet
     pub tip: f32,
 }
@@ -555,6 +579,10 @@ pub struct DrawState<'a> {
     pub mini_hover: bool,
     /// Hinweistext des Mini-Knopfs (mit dem gewählten Tastenkürzel)
     pub mini_tip: String,
+    /// Hintergrund im Präsentationsmodus (0 dunkel, 1 SynqX, 2 schwarz)
+    pub present_bg: u8,
+    /// Hinweis „Esc zum Beenden“ beim Einschalten des Präsentationsmodus (Deckkraft 0..1)
+    pub present_hint: f32,
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -743,7 +771,11 @@ pub unsafe fn draw(
     let k = 0.94 + 0.06 * intro;
     WORLD.with(|w| w.set(if (k - 1.0).abs() < 0.0005 { Matrix3x2::identity() } else { Matrix3x2::scale_around(k, k, pt(l.cx, l.cy)) }));
     dc.SetTransform(&world());
-    if l.fullscreen {
+    if l.present {
+        dc.SetTransform(&Matrix3x2::identity());
+        draw_present_bg(dc, l, st.present_bg);
+        dc.SetTransform(&world());
+    } else if l.fullscreen {
         dc.Clear(Some(&color(0.0, 0.0, 0.0, 1.0)));
     } else {
         dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
@@ -1126,6 +1158,153 @@ pub unsafe fn draw(
         draw_bar(dc, &brush, l, st)?;
         draw_tooltip(dc, dw, &brush, l, st)?;
     }
+    if l.present && st.present_hint > 0.01 {
+        draw_present_hint(dc, dw, &brush, l, st.present_hint)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Präsentationsmodus: Hintergrund und Hinweis
+// ---------------------------------------------------------------------------
+
+/// Grundfarbe je Hintergrund (auch Ersatz, solange das Hintergrundbild fehlt)
+fn present_base(style: u8) -> D2D1_COLOR_F {
+    match style {
+        1 => hex(0x160e29, 1.0),
+        2 => color(0.0, 0.0, 0.0, 1.0),
+        _ => hex(0x1c1c1e, 1.0),
+    }
+}
+
+/// Fertig gezeichneter Hintergrund (halbe Auflösung): (Zeichenfläche, Breite, Höhe, Stil, Bild)
+type PresentBg = (usize, u32, u32, u8, ID2D1Bitmap1);
+
+thread_local! {
+    /// Wird nur bei neuer Größe/neuem Stil neu berechnet, jedes Bild kopiert ihn nur.
+    static PRESENT_BG: RefCell<Option<PresentBg>> = const { RefCell::new(None) };
+}
+
+/// Hintergrund des Präsentationsmodus bereitstellen. Vor `BeginDraw` aufrufen (zeichnet in ein eigenes Bild).
+pub unsafe fn prepare_present_bg(dc: &ID2D1DeviceContext, w: u32, h: u32, style: u8) -> Result<()> {
+    let key = (dc.as_raw() as usize, w, h, style);
+    if PRESENT_BG.with(|c| c.borrow().as_ref().is_some_and(|b| (b.0, b.1, b.2, b.3) == key)) {
+        return Ok(());
+    }
+    // weiche Verläufe: halbe Auflösung reicht (wird beim Zeichnen linear hochskaliert), spart Grafikspeicher
+    let (bw, bh) = (w.div_ceil(2).max(1), h.div_ceil(2).max(1));
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+        ..Default::default()
+    };
+    let bmp = dc.CreateBitmap(D2D_SIZE_U { width: bw, height: bh }, None, 0, &props)?;
+    let old = dc.GetTarget().ok();
+    dc.SetTarget(&bmp);
+    dc.BeginDraw();
+    dc.SetTransform(&Matrix3x2::identity());
+    let painted = paint_present_bg(dc, bw as f32, bh as f32, style);
+    let done = dc.EndDraw(None, None);
+    // altes Ziel (Swapchain) in jedem Fall wiederherstellen
+    dc.SetTarget(old.as_ref());
+    painted?;
+    done?;
+    PRESENT_BG.with(|c| *c.borrow_mut() = Some((key.0, w, h, style, bmp)));
+    Ok(())
+}
+
+/// Hintergrund malen: ruhiges Anthrazit mit leichter Vignette, SynqX-Violett mit Lichtschein oder schwarz
+unsafe fn paint_present_bg(dc: &ID2D1DeviceContext, w: f32, h: f32, style: u8) -> Result<()> {
+    dc.Clear(Some(&present_base(style)));
+    if style == 2 {
+        return Ok(());
+    }
+    let rt: &ID2D1RenderTarget = dc;
+    let full = rect(0.0, 0.0, w, h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    if style == 1 {
+        // wie das Vorschaubild: sehr dunkles Violett, nach unten etwas heller
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x120c22, 1.0) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x1a1030, 1.0) },
+        ];
+        let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let lin = dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, 0.0), endPoint: pt(0.0, h) },
+            None,
+            &coll,
+        )?;
+        dc.FillRectangle(&full, &lin);
+        // weicher lila Lichtschein hinter dem Handy (Farben des App-Symbols)
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: hex(0x7a1bc4, 0.30) },
+            D2D1_GRADIENT_STOP { position: 0.4, color: hex(0x3510a8, 0.16) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: hex(0x3510a8, 0.0) },
+        ];
+        let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let r = h * 0.62;
+        let glow = dc.CreateRadialGradientBrush(
+            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: pt(cx, cy), gradientOriginOffset: pt(0.0, 0.0), radiusX: r * 1.1, radiusY: r },
+            None,
+            &coll,
+        )?;
+        dc.FillRectangle(&full, &glow);
+    }
+    // leichte Vignette: Ecken etwas dunkler
+    let edge = if style == 1 { 0.28 } else { 0.32 };
+    let stops = [
+        D2D1_GRADIENT_STOP { position: 0.0, color: color(0.0, 0.0, 0.0, 0.0) },
+        D2D1_GRADIENT_STOP { position: 0.55, color: color(0.0, 0.0, 0.0, 0.0) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: color(0.0, 0.0, 0.0, edge) },
+    ];
+    let coll = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+    let d = (w * w + h * h).sqrt() / 2.0;
+    let vig = dc.CreateRadialGradientBrush(
+        &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: pt(cx, cy), gradientOriginOffset: pt(0.0, 0.0), radiusX: d, radiusY: d },
+        None,
+        &coll,
+    )?;
+    dc.FillRectangle(&full, &vig);
+    Ok(())
+}
+
+/// Hintergrund ins Fenster kopieren (Bild aus `prepare_present_bg`, sonst nur die Grundfarbe)
+unsafe fn draw_present_bg(dc: &ID2D1DeviceContext, l: &Layout, style: u8) {
+    dc.Clear(Some(&present_base(style)));
+    let key = (dc.as_raw() as usize, l.w as u32, l.h as u32, style);
+    PRESENT_BG.with(|c| {
+        if let Some(b) = c.borrow().as_ref().filter(|b| (b.0, b.1, b.2, b.3) == key) {
+            dc.DrawBitmap(&b.4, Some(&rect(0.0, 0.0, l.w, l.h)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        }
+    });
+}
+
+/// Gespeicherten Hintergrund freigeben (z. B. nach Verlassen des Präsentationsmodus)
+pub fn release_present_bg() {
+    PRESENT_BG.with(|c| *c.borrow_mut() = None);
+}
+
+/// Dezenter Hinweis „Esc zum Beenden“ oben in der Mitte (nur kurz nach dem Einschalten)
+unsafe fn draw_present_hint(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1SolidColorBrush, l: &Layout, a: f32) -> Result<()> {
+    let a = a.clamp(0.0, 1.0);
+    let s = l.scale;
+    let t = tr("Esc zum Beenden", "Press Esc to exit");
+    let f = menu_font(dw, 13.0 * s, false, true)?;
+    let w16: Vec<u16> = t.encode_utf16().collect();
+    let lay = dw.CreateTextLayout(&w16, &f, 1000.0 * s, 40.0 * s)?;
+    let mut m = DWRITE_TEXT_METRICS::default();
+    lay.GetMetrics(&mut m)?;
+    let (pw, ph) = (m.widthIncludingTrailingWhitespace + 32.0 * s, 30.0 * s);
+    let top = 28.0 * s - (1.0 - a) * 6.0 * s;
+    let r = rect(l.w / 2.0 - pw / 2.0, top, l.w / 2.0 + pw / 2.0, top + ph);
+    brush.SetColor(&color(0.11, 0.11, 0.13, 0.82 * a));
+    dc.FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, ph / 2.0), brush);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.14 * a));
+    dc.DrawRoundedRectangle(&rrect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5, ph / 2.0), brush, 1.0, None);
+    brush.SetColor(&color(1.0, 1.0, 1.0, 0.9 * a));
+    text(dc, &f, t, r, brush);
     Ok(())
 }
 
@@ -1429,6 +1608,10 @@ pub enum MenuHit {
     Back,
     /// Tastenkürzel für den Mini-Modus neu festlegen (nächste Taste wird übernommen)
     MiniKey,
+    /// Präsentationsmodus starten / beenden (linker Teil der Zeile)
+    PresentStart,
+    /// Tastenkürzel für den Präsentationsmodus neu festlegen (rechter Teil der Zeile)
+    PresentKey,
     /// Einrichtungshilfe (Erststart-Assistent) öffnen
     Setup,
     /// Fehlerbericht (ZIP mit Protokollen) erstellen
@@ -1439,8 +1622,11 @@ pub enum MenuHit {
     SetupAction,
 }
 
+/// Anzahl der Zeilen mit Auswahlknöpfen (die ersten 9 kommen aus `Settings::menu_choices`)
+pub const MENU_N: usize = 10;
+
 /// Zeilen mit Auswahlknöpfen (Deutsch / Englisch)
-const MENU_ROWS_DE: [(&str, &[&str]); 9] = [
+const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
     ("Bildrate (max.)", &["60", "120"]),
     ("Glättung gegen WLAN-Ruckler", &["Aus", "Auto", "Stark"]),
@@ -1450,8 +1636,9 @@ const MENU_ROWS_DE: [(&str, &[&str]); 9] = [
     ("Nach Updates suchen", &["Automatisch", "Aus"]),
     ("Videoformat", &["H.264", "H.265 (schärfer)"]),
     ("Sprache", &["Automatisch", "Deutsch", "English"]),
+    ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
 ];
-const MENU_ROWS_EN: [(&str, &[&str]); 9] = [
+const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
     ("Frame rate (max.)", &["60", "120"]),
     ("Smoothing for Wi-Fi stutter", &["Off", "Auto", "Strong"]),
@@ -1461,9 +1648,10 @@ const MENU_ROWS_EN: [(&str, &[&str]); 9] = [
     ("Check for updates", &["Automatic", "Off"]),
     ("Video format", &["H.264", "H.265 (sharper)"]),
     ("Language", &["Automatic", "Deutsch", "English"]),
+    ("Presentation background", &["Dark", "SynqX", "Black"]),
 ];
 
-pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); 9] {
+pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); MENU_N] {
     if english() {
         &MENU_ROWS_EN
     } else {
@@ -1476,15 +1664,19 @@ pub struct MenuState {
     pub name: String,
     pub editing: bool,
     /// gewählte Option je Zeile (255 = keine)
-    pub chosen: [u8; 9],
+    pub chosen: [u8; MENU_N],
     pub note: String,
     pub hovered: Option<MenuHit>,
     /// 0 = Einstellungen, 1 = Tastenkürzel, 2 = Einrichtungshilfe
     pub page: u8,
     /// Tastenkürzel des Mini-Modus (Anzeige, z. B. „Strg + M“)
     pub mini_key: String,
-    /// wartet auf die neue Taste für den Mini-Modus
+    /// wartet auf ein neues Tastenkürzel (für den Mini-Modus bzw. mit `capture_present` für die Präsentation)
     pub capture: bool,
+    /// Tastenkürzel des Präsentationsmodus (Anzeige, z. B. „Strg + P“)
+    pub present_key: String,
+    /// das Kürzel, auf das gewartet wird, ist das des Präsentationsmodus
+    pub capture_present: bool,
     /// Einrichtungshilfe: aktueller Schritt (0..SETUP_STEPS)
     pub step: u8,
     /// Einrichtungshilfe: Prüfergebnisse (None = unbekannt / wird noch geprüft)
@@ -1517,6 +1709,8 @@ enum Block {
     FitScreen,
     Shortcuts,
     MiniKey,
+    /// Präsentationsmodus: starten (links) und Tastenkürzel (rechts)
+    Present,
     Setup,
     Report,
 }
@@ -1529,7 +1723,7 @@ impl Block {
             Block::Colors => 78.0,
             Block::Seg(_) => 72.0,
             Block::Toggle(_) => 44.0,
-            Block::Pair | Block::Forget | Block::ResetSize | Block::FitScreen | Block::Shortcuts | Block::MiniKey | Block::Setup | Block::Report => 44.0,
+            Block::Pair | Block::Forget | Block::ResetSize | Block::FitScreen | Block::Shortcuts | Block::MiniKey | Block::Present | Block::Setup | Block::Report => 44.0,
             Block::File => 36.0,
         }
     }
@@ -1584,6 +1778,8 @@ const MENU_BLOCKS: &[Block] = &[
     Block::FitScreen,
     Block::ResetSize,
     Block::MiniKey,
+    Block::Present,
+    Block::Seg(9),
     Block::Shortcuts,
     Block::Header("Verbindungen"),
     Block::Pair,
@@ -1622,8 +1818,8 @@ impl MenuGeo {
     }
 }
 
-/// Tastenkürzel: (was es macht, Taste). `mini` = gewähltes Kürzel für den Mini-Modus.
-pub fn shortcuts(mini: &str) -> Vec<(&'static str, String)> {
+/// Tastenkürzel: (was es macht, Taste). `mini`/`present` = gewählte Kürzel für Mini- und Präsentationsmodus.
+pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = [
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space")),
         (tr("Vollbild", "Full screen"), tr("F11 · Doppelklick", "F11 · Double-click")),
@@ -1640,6 +1836,7 @@ pub fn shortcuts(mini: &str) -> Vec<(&'static str, String)> {
     .collect();
     v.insert(6, (tr("Mini-Modus an / aus", "Mini mode on / off"), mini.to_string()));
     v.insert(7, (tr("Mini-Modus verlassen", "Exit mini mode"), tr("Doppelklick", "Double-click").to_string()));
+    v.insert(8, (tr("Präsentationsmodus an / aus", "Presentation mode on / off"), present.to_string()));
     v
 }
 
@@ -1658,7 +1855,7 @@ impl Layout {
     fn keys_geo(&self) -> MenuGeo {
         let area = self.menu_area();
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
-        let list = shortcuts("");
+        let list = shortcuts("", "");
         let row = 44.0;
         // etwas breiter als eine Einstellungs-Spalte, damit lange Namen neben die Tasten passen
         let (w, h) = (MENU_PAD * 2.0 + KEYS_W, MENU_PAD * 2.0 + MENU_HEAD + 8.0 + row * list.len() as f32);
@@ -1826,6 +2023,12 @@ impl Layout {
                     Block::MiniKey => {
                         g.rows.push((tr("Mini-Modus", "Mini mode"), rect(cl, y, cr, y + bh)));
                         g.hits.push((MenuHit::MiniKey, rect(l, y, r, y + bh)));
+                    }
+                    Block::Present => {
+                        // links: starten/beenden (blau wie andere Aktionen), rechts: Kürzel ändern
+                        let split = l + 155.0 * u;
+                        g.hits.push((MenuHit::PresentStart, rect(l, y, split, y + bh)));
+                        g.hits.push((MenuHit::PresentKey, rect(split, y, r, y + bh)));
                     }
                     Block::Setup => g.hits.push((MenuHit::Setup, rect(l, y, r, y + bh))),
                     Block::Report => g.hits.push((MenuHit::Report, rect(l, y, r, y + bh))),
@@ -2008,7 +2211,7 @@ unsafe fn draw_menu_inner(
     // Tastenkürzel: Tasten als kleine graue Kapseln rechts
     if !geo.keys.is_empty() {
         let kf = menu_font(dw, 12.5 * u, true, true)?;
-        let list = shortcuts(&m.mini_key);
+        let list = shortcuts(&m.mini_key, &m.present_key);
         for ((_, k), (_, r)) in list.iter().zip(geo.keys.iter()) {
             let w16: Vec<u16> = k.encode_utf16().collect();
             let lay = dw.CreateTextLayout(&w16, &kf, 1000.0, 100.0)?;
@@ -2217,12 +2420,40 @@ unsafe fn draw_menu_inner(
                 let right = menu_font(dw, 14.0 * u, false, false)?;
                 right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
                 let vr = rect(r.left + 110.0 * u, r.top, r.right - ROW_IN * u, r.bottom);
-                if m.capture {
+                if m.capture && !m.capture_present {
                     brush.SetColor(&hex(BLUE, 1.0));
                     text(dc, &right, tr("Tasten drücken …", "Press keys …"), vr, brush);
                 } else {
                     brush.SetColor(&color(0.92, 0.92, 0.96, 0.6));
                     text(dc, &right, &format!("{}  ›", m.mini_key), vr, brush);
+                }
+                right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            }
+            MenuHit::PresentStart => {
+                if hov {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
+                }
+                brush.SetColor(&hex(BLUE, 1.0));
+                let t = if l.present { tr("Präsentation beenden", "Exit presentation") } else { tr("Präsentationsmodus", "Presentation mode") };
+                text(dc, &body, t, rect(r.left + ROW_IN * u, r.top, r.right, r.bottom), brush);
+            }
+            MenuHit::PresentKey => {
+                let capturing = m.capture && m.capture_present;
+                if hov && !capturing {
+                    brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
+                    dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
+                }
+                let right = menu_font(dw, 14.0 * u, false, false)?;
+                right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+                // darf für lange Kürzel etwas in die linke Hälfte ragen (der Text dort ist kurz)
+                let vr = rect(r.left - 10.0 * u, r.top, r.right - ROW_IN * u, r.bottom);
+                if capturing {
+                    brush.SetColor(&hex(BLUE, 1.0));
+                    text(dc, &right, tr("Tasten drücken …", "Press keys …"), vr, brush);
+                } else {
+                    brush.SetColor(&color(0.92, 0.92, 0.96, 0.6));
+                    text(dc, &right, &format!("{}  ›", m.present_key), vr, brush);
                 }
                 right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             }
@@ -2482,4 +2713,54 @@ unsafe fn blur_video(
     dc.FillRoundedRectangle(content, &b);
     let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn praesentation_handy_hochkant() {
+        // 1920 × 1080, Gehäuse doppelt so hoch wie breit: Höhe begrenzt (88 %)
+        let pw = Layout::present_phone_w(1920.0, 1080.0, 2.0, false);
+        assert!((pw * 2.0 - 1080.0 * 0.88).abs() < 0.01);
+        // sehr schmaler Monitor: Breite begrenzt (90 %)
+        let pw = Layout::present_phone_w(400.0, 1080.0, 2.0, false);
+        assert!((pw - 360.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn praesentation_handy_quer() {
+        // quer: Gehäusehöhe liegt waagerecht, passt in 90 % der Breite und 88 % der Höhe
+        let (w, h, ratio) = (1920.0, 1080.0, 2.1);
+        let pw = Layout::present_phone_w(w, h, ratio, true);
+        assert!(pw * ratio <= w * 0.9 + 0.01);
+        assert!(pw <= h * 0.88 + 0.01);
+        assert!((pw * ratio - w * 0.9).abs() < 0.01 || (pw - h * 0.88).abs() < 0.01);
+        // nie 0 oder negativ
+        assert!(Layout::present_phone_w(0.0, 0.0, 2.0, false) >= 1.0);
+    }
+
+    #[test]
+    fn praesentation_layout_mittig() {
+        let pw = Layout::present_phone_w(2560.0, 1440.0, Shape::DEFAULT.ratio(), false);
+        let mut l = Layout::new(2560.0, 1440.0, 1.5, pw, Shape::DEFAULT, false, false, false);
+        l.set_present();
+        assert_eq!((l.cx, l.cy), (1280.0, 720.0));
+        // Leiste am rechten Rand wie im Vollbild, ganz im Fenster
+        assert!(l.bar_open.right <= 2560.0 && l.bar_open.left > 2560.0 - 140.0 * 1.5);
+        assert_eq!(l.bar.left, l.bar_open.left);
+        // Handy ganz auf dem Monitor, kein Ziehen/Größe ändern
+        assert!(l.phone_h <= 1440.0 * 0.88 + 0.01);
+        assert_eq!(l.hit_test(1280.0, 720.0), Hit::Client);
+        assert!(l.near_bar((2550.0, 720.0)));
+        assert!(!l.near_bar((1280.0, 720.0)));
+    }
+
+    #[test]
+    fn kuerzel_liste_enthaelt_praesentation() {
+        let v = shortcuts("Strg + M", "Strg + P");
+        assert!(v.iter().any(|(_, k)| k == "Strg + P"));
+        assert!(v.iter().any(|(_, k)| k == "Strg + M"));
+    }
 }

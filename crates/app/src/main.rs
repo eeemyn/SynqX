@@ -8,6 +8,7 @@
 //! Bedienung:
 //!   Leertaste  Pause an/aus
 //!   F11 / Doppelklick aufs Handy   Vollbild an/aus,  Esc  Vollbild/Menü verlassen
+//!   Strg + P (änderbar)  Präsentationsmodus: Handy mit Rahmen mittig vor ruhigem Hintergrund, Esc beendet ihn
 //!   Mausrad über dem Lautsprecher  Lautstärke,  Klick darauf  stumm
 //!   Schieberegler-Symbol  Einstellungsmenü;  Tray-Symbol  Anzeigen/Einstellungen/Beenden
 
@@ -74,6 +75,8 @@ enum Input {
     MoveEnd,
     /// Explorer neu gestartet: Tray-Symbol wieder anlegen
     TrayReadd,
+    /// Bildschirmauflösung / Monitore geändert
+    DisplayChanged,
     DpiChanged(u32, RECT),
     Close,
     TrayShow,
@@ -89,6 +92,42 @@ thread_local! {
     static RESIZE: Cell<Option<(u8, POINT, RECT)>> = const { Cell::new(None) };
     /// Nachricht „TaskbarCreated“ (Explorer neu gestartet)
     static TASKBAR_MSG: Cell<u32> = const { Cell::new(0) };
+    /// Präsentationsmodus: Mauszeiger ausgeblendet, solange er an dieser Stelle steht
+    static CURSOR_HIDDEN: Cell<Option<POINT>> = const { Cell::new(None) };
+}
+
+/// Mauszeiger ausblenden (Präsentationsmodus, Maus steht still). Bewegt sich die Maus, kommt er wieder.
+unsafe fn hide_cursor() {
+    let mut p = POINT::default();
+    if GetCursorPos(&mut p).is_ok() {
+        CURSOR_HIDDEN.with(|c| c.set(Some(p)));
+        SetCursor(None);
+    }
+}
+
+/// Mauszeiger wieder zeigen (falls er ausgeblendet war)
+unsafe fn show_cursor() {
+    if CURSOR_HIDDEN.with(|c| c.take()).is_some() {
+        if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
+            SetCursor(Some(c));
+        }
+    }
+}
+
+fn cursor_hidden() -> bool {
+    CURSOR_HIDDEN.with(|c| c.get()).is_some()
+}
+
+/// Ist das Tastenkürzel schon vergeben (feste Kürzel der App oder `other`, das andere änderbare Kürzel)?
+fn shortcut_taken(mods: u8, vk: u16, other: (u8, u16)) -> bool {
+    let k = VIRTUAL_KEY(vk);
+    let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
+    let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
+    let alt = mods & settings::MOD_ALT != 0;
+    (mods, vk) == other
+        || (plain && matches!(k, VK_SPACE | VK_F11 | VK_M | VK_RETURN | VK_TAB | VK_BACK | VK_ESCAPE))
+        || (ctrl && matches!(k, VK_0 | VK_NUMPAD0 | VK_F | VK_OEM_COMMA))
+        || (alt && matches!(k, VK_F4 | VK_SPACE | VK_TAB))
 }
 
 /// Kanten-Bits (1 links, 2 rechts, 4 oben, 8 unten) → WMSZ_*
@@ -166,6 +205,11 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
 }
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Präsentationsmodus: so lange steht der Hinweis „Esc zum Beenden“ (inkl. Ausblenden) …
+const PRESENT_HINT_SECS: f32 = 2.5;
+/// … und nach so vielen Sekunden Stillstand verschwindet der Mauszeiger
+const PRESENT_CURSOR_SECS: f32 = 2.0;
 
 /// Monotone Uhr in Nanosekunden (QueryPerformanceCounter, wie in airplay-bridge)
 /// Ereignisse vom Android-Handy tragen diese Kennung statt der AirPlay-Generation
@@ -519,7 +563,7 @@ struct FxSprings {
     menu: anim::Spring,
     video_in: anim::Spring,
     intro: anim::Spring,
-    seg: [anim::Spring; 9],
+    seg: [anim::Spring; ui::MENU_N],
     tip: anim::Spring,
 }
 
@@ -536,7 +580,7 @@ impl FxSprings {
             menu: z,
             video_in: z,
             intro: z,
-            seg: [z; 9],
+            seg: [z; ui::MENU_N],
             tip: z,
         }
     }
@@ -690,6 +734,18 @@ pub struct App {
     mini_saved: (RECT, f32),
     /// kurze Seite des Bildschirms im Mini-Fenster (Pixel)
     mini_w: f32,
+    // ---- Präsentationsmodus ----
+    present: bool,
+    /// Fensterrechteck und Gehäusehöhe vor dem Präsentationsmodus (für die Rückkehr)
+    present_saved: (RECT, f32),
+    /// Handybreite im Präsentationsmodus (gleitet weich bei Drehung / anderem Modell)
+    present_pw: anim::Spring,
+    /// Einschaltzeit für den kurzen Hinweis „Esc zum Beenden“
+    present_hint: Option<Instant>,
+    /// letzte Mausbewegung (Mauszeiger nach 2 s Stillstand ausblenden)
+    present_mouse_at: Instant,
+    /// Hintergrund ließ sich nicht vorbereiten (nicht bei jedem Bild erneut versuchen)
+    present_bg_failed: bool,
     // ---- Verbindung unterbrochen / wiederhergestellt ----
     /// das iPhone meldet sich gerade nicht (WLAN kurz weg?)
     stalled: bool,
@@ -843,6 +899,12 @@ impl App {
             mini: false,
             mini_saved: (RECT::default(), 0.0),
             mini_w: 0.0,
+            present: false,
+            present_saved: (RECT::default(), 0.0),
+            present_pw: anim::Spring::new(0.0),
+            present_hint: None,
+            present_mouse_at: Instant::now(),
+            present_bg_failed: false,
             stalled: false,
             lost: None,
             banner: None,
@@ -863,6 +925,8 @@ impl App {
         l.pair = self.pair_qr.is_some();
         if self.mini {
             l.set_mini();
+        } else if self.present {
+            l.set_present();
         }
         l
     }
@@ -877,6 +941,9 @@ impl App {
     unsafe fn reset_size(&mut self) -> Result<()> {
         if self.mini {
             self.exit_mini()?;
+        }
+        if self.present {
+            self.exit_present()?;
         }
         if self.fullscreen {
             self.toggle_fullscreen()?;
@@ -902,6 +969,9 @@ impl App {
     unsafe fn fit_screen(&mut self) -> Result<()> {
         if self.mini {
             self.exit_mini()?;
+        }
+        if self.present {
+            self.exit_present()?;
         }
         if self.fullscreen {
             self.toggle_fullscreen()?;
@@ -1065,6 +1135,11 @@ impl App {
             } else {
                 INFINITE
             };
+            // Präsentationsmodus: rechtzeitig aufwachen, um den Mauszeiger auszublenden
+            let timeout = match self.present_cursor_wait() {
+                Some(ms) => timeout.min(ms.max(50)),
+                None => timeout,
+            };
             self.wait(timeout);
         }
         Ok(())
@@ -1146,11 +1221,11 @@ impl App {
 
     /// Fensterposition und Handygröße für den nächsten Start merken (immer hochkant gespeichert)
     unsafe fn save_window(&mut self) {
-        // Bei Vollbild/minimiert bleibt die letzte normale Position gespeichert
+        // Bei Vollbild/Präsentation/minimiert bleibt die letzte normale Position gespeichert
         let mut rc = RECT::default();
         if self.mini {
             self.save_mini();
-        } else if !self.fullscreen && !IsIconic(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut rc).is_ok() {
+        } else if !self.fullscreen && !self.present && !IsIconic(self.hwnd).as_bool() && GetWindowRect(self.hwnd, &mut rc).is_ok() {
             // auf Hochformat umrechnen, Mittelpunkt bleibt
             let (w, h) = self.window_size_for(false);
             let cx = (rc.left + rc.right) / 2;
@@ -1200,7 +1275,7 @@ impl App {
             self.angle = v;
             if done {
                 self.rot_anim = None;
-                if !self.fullscreen && !self.mini {
+                if !self.fullscreen && !self.mini && !self.present {
                     // Endgröße des Fensters setzen, Mittelpunkt bleibt.
                     let (w, h) = self.window_size_for(self.landscape);
                     self.resize_window_centered(w, h)?;
@@ -1211,8 +1286,12 @@ impl App {
         }
 
         busy |= self.step_fx(dt);
+        busy |= self.step_present(dt);
 
-        let target = if self.hover || self.fullscreen && self.layout().near_bar(self.mouse) {
+        let target = if self.present {
+            // Präsentationsmodus: Leiste nur, wenn die Maus an den rechten Rand kommt
+            if self.hover && !cursor_hidden() && self.layout().near_bar(self.mouse) { 1.0 } else { 0.0 }
+        } else if self.hover || self.fullscreen && self.layout().near_bar(self.mouse) {
             1.0
         } else if self.fullscreen || self.mini {
             0.0
@@ -1319,7 +1398,7 @@ impl App {
         self.landscape = !self.landscape;
         let to = if self.landscape { self.settings.turn } else { 0.0 };
         self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
-        if !self.fullscreen {
+        if !self.fullscreen && !self.present {
             // Während der Drehung: Fenster groß genug für beide Lagen.
             let (pw, ph) = self.window_size_for(false);
             let (lw, lh) = self.window_size_for(true);
@@ -1332,6 +1411,10 @@ impl App {
         if self.mini {
             // aus dem Mini-Modus direkt ins Vollbild
             self.exit_mini()?;
+        }
+        if self.present {
+            // aus dem Präsentationsmodus direkt ins Vollbild (gemerkt wird die normale Fenstergröße)
+            self.exit_present()?;
         }
         if self.fullscreen {
             self.fullscreen = false;
@@ -1360,6 +1443,9 @@ impl App {
     unsafe fn handle(&mut self, input: Input) -> Result<()> {
         match input {
             Input::MouseMove(x, y) => {
+                if (x, y) != self.mouse {
+                    self.present_mouse_at = Instant::now();
+                }
                 self.mouse = (x, y);
                 self.hover = true;
                 let l = self.layout();
@@ -1433,8 +1519,11 @@ impl App {
             Input::Key(vk, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.close_menu(),
             Input::Key(vk, _) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
             Input::Key(vk, _) if self.mini && VIRTUAL_KEY(vk) == VK_ESCAPE => self.exit_mini()?,
+            Input::Key(vk, _) if self.present && VIRTUAL_KEY(vk) == VK_ESCAPE => self.exit_present()?,
             // eigenes Tastenkürzel für den Mini-Modus (in den Einstellungen änderbar)
             Input::Key(vk, mods) if (mods, vk) == self.settings.mini_key => self.toggle_mini()?,
+            // eigenes Tastenkürzel für den Präsentationsmodus (in den Einstellungen änderbar)
+            Input::Key(vk, mods) if (mods, vk) == self.settings.present_key => self.toggle_present()?,
             Input::Wheel(_, _, delta, true) if self.mini => {
                 // Strg + Mausrad im Mini-Fenster: größer/kleiner
                 let k = 1.06f32.powf(delta as f32 / 120.0);
@@ -1442,7 +1531,7 @@ impl App {
                 self.resize_mini()?;
                 self.save_mini();
             }
-            Input::Wheel(x, y, delta, true) if !self.fullscreen => {
+            Input::Wheel(x, y, delta, true) if !self.fullscreen && !self.present => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
                 let k = 1.06f32.powf(delta as f32 / 120.0);
@@ -1492,7 +1581,7 @@ impl App {
                 self.apply_pending_resize()?;
             }
             Input::Resized => {
-                if !self.fullscreen && self.rot_anim.is_none() {
+                if !self.fullscreen && !self.present && self.rot_anim.is_none() {
                     // Größe vom Benutzer geändert: Handybreite aus Fenstergröße ableiten.
                     let mut rc = RECT::default();
                     GetClientRect(self.hwnd, &mut rc)?;
@@ -1511,8 +1600,19 @@ impl App {
                 self.scale = dpi as f32 / 96.0;
                 self.phone_w *= self.scale / old;
                 self.mini_w *= self.scale / old;
-                SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)?;
-                self.apply_pending_resize()?;
+                if self.present {
+                    // Präsentationsmodus: wieder den ganzen Monitor füllen (die Handygröße folgt von selbst)
+                    self.present_saved.1 *= self.scale / old;
+                    self.present_fit()?;
+                } else {
+                    SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)?;
+                    self.apply_pending_resize()?;
+                }
+            }
+            Input::DisplayChanged => {
+                if self.present {
+                    self.present_fit()?;
+                }
             }
             Input::MoveEnd if self.mini => self.save_mini(),
             Input::MoveEnd => self.save_window(),
@@ -1613,9 +1713,10 @@ impl App {
     unsafe fn menu_press(&mut self, h: ui::MenuHit) -> Result<()> {
         use ui::MenuHit::*;
         // anderer Klick im Menü beendet das Warten auf ein neues Tastenkürzel
-        if h != MiniKey {
+        if !matches!(h, MiniKey | PresentKey) {
             if let Some(m) = self.menu.as_mut().filter(|m| m.capture) {
                 m.capture = false;
+                m.capture_present = false;
                 m.note = String::new();
             }
         }
@@ -1666,6 +1767,10 @@ impl App {
                         restart = false;
                         self.settings.lang = o;
                         apply_language(&self.settings);
+                    }
+                    (9, o) => {
+                        restart = false;
+                        self.settings.present_bg = o.min(2);
                     }
                     (6, o) => {
                         restart = false;
@@ -1742,12 +1847,21 @@ impl App {
                 let file = self.settings.dir.join("einstellungen.txt");
                 let _ = std::process::Command::new("notepad.exe").arg(file).spawn();
             }
-            MiniKey => {
+            MiniKey | PresentKey => {
                 self.finish_name_edit(true);
+                let present = h == PresentKey;
                 if let Some(m) = self.menu.as_mut() {
-                    m.capture = !m.capture;
+                    // nochmal auf dieselbe Zeile: Warten abbrechen; andere Zeile: dort warten
+                    let same = m.capture && m.capture_present == present;
+                    m.capture = !same;
+                    m.capture_present = present && m.capture;
                     m.note = if m.capture { tr("Neues Kürzel drücken · Esc = abbrechen", "Press the new shortcut · Esc = cancel").into() } else { String::new() };
                 }
+            }
+            PresentStart => {
+                self.finish_name_edit(true);
+                self.close_menu();
+                self.toggle_present()?;
             }
             Setup => {
                 self.finish_name_edit(true);
@@ -1803,18 +1917,28 @@ impl App {
         ui::MenuState {
             name: self.settings.name.clone(),
             editing: false,
-            chosen: self.settings.menu_choices(),
+            chosen: self.menu_chosen(),
             note: String::new(),
             hovered: None,
             page: 0,
             mini_key: key_name(self.settings.mini_key),
             capture: false,
+            present_key: key_name(self.settings.present_key),
+            capture_present: false,
             step: 0,
             net_ok: None,
             net_name: String::new(),
             fw_ok: None,
             airplay_name: self.settings.name.clone(),
         }
+    }
+
+    /// Gewählte Optionen für das Menü: die Einstellungen (wie in der Linux-App) plus Hintergrund der Präsentation
+    fn menu_chosen(&self) -> [u8; ui::MENU_N] {
+        let mut c = [255u8; ui::MENU_N];
+        c[..9].copy_from_slice(&self.settings.menu_choices());
+        c[9] = self.settings.present_bg.min(2);
+        c
     }
 
     /// Einrichtungshilfe öffnen (beim ersten Start automatisch, sonst über die Einstellungen)
@@ -1827,6 +1951,7 @@ impl App {
         m.step = 0;
         m.hovered = None;
         m.capture = false;
+        m.capture_present = false;
         m.note = String::new();
         self.menu = Some(m);
         self.start_setup_check();
@@ -1888,7 +2013,7 @@ impl App {
         }
     }
 
-    /// Neues Tastenkürzel für den Mini-Modus übernehmen (Seite Einstellungen, Zeile „Mini-Modus“)
+    /// Neues Tastenkürzel für den Mini- bzw. Präsentationsmodus übernehmen (Seite Einstellungen, Abschnitt „Fenster“)
     fn capture_key(&mut self, vk: u16, mods: u8) {
         let k = VIRTUAL_KEY(vk);
         // Umschalttasten allein zählen nicht: auf die eigentliche Taste warten
@@ -1898,26 +2023,31 @@ impl App {
         let Some(m) = self.menu.as_mut() else { return };
         if k == VK_ESCAPE {
             m.capture = false;
+            m.capture_present = false;
             m.note = String::new();
             return;
         }
-        let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
-        let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
-        let alt = mods & settings::MOD_ALT != 0;
-        let taken = (plain && matches!(k, VK_SPACE | VK_F11 | VK_M | VK_RETURN | VK_TAB | VK_BACK))
-            || (ctrl && matches!(k, VK_0 | VK_NUMPAD0 | VK_F | VK_OEM_COMMA))
-            || (alt && matches!(k, VK_F4 | VK_SPACE | VK_TAB));
+        let present = m.capture_present;
+        // das jeweils andere änderbare Kürzel ist ebenfalls belegt
+        let other = if present { self.settings.mini_key } else { self.settings.present_key };
         let name = key_name((mods, vk));
-        if taken {
+        if shortcut_taken(mods, vk, other) {
             m.note = if english() { format!("{name} is already used – choose another") } else { format!("{name} ist schon belegt – bitte ein anderes") };
             return;
         }
         m.capture = false;
-        m.mini_key = name.clone();
-        m.note = if english() { format!("Mini mode: {name}") } else { format!("Mini-Modus: {name}") };
-        self.settings.mini_key = (mods, vk);
+        m.capture_present = false;
+        let what = if present { tr("Präsentationsmodus", "Presentation mode") } else { tr("Mini-Modus", "Mini mode") };
+        m.note = format!("{what}: {name}");
+        if present {
+            m.present_key = name.clone();
+            self.settings.present_key = (mods, vk);
+        } else {
+            m.mini_key = name.clone();
+            self.settings.mini_key = (mods, vk);
+        }
         self.settings.save();
-        self.settings.log(&format!("Tastenkürzel Mini-Modus: {name}"));
+        self.settings.log(&format!("Tastenkürzel {}: {name}", if present { "Präsentationsmodus" } else { "Mini-Modus" }));
     }
 
     // -----------------------------------------------------------------------
@@ -1944,6 +2074,9 @@ impl App {
         }
         if self.fullscreen {
             self.toggle_fullscreen()?;
+        }
+        if self.present {
+            self.exit_present()?;
         }
         self.finish_name_edit(true);
         if self.menu.is_some() {
@@ -2061,6 +2194,135 @@ impl App {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Präsentationsmodus: ganzer Monitor, Handy mit Rahmen groß in der Mitte vor ruhigem Hintergrund
+    // (für Vorführungen und Bildschirmaufnahmen). Leiste nur am rechten Rand, Mauszeiger blendet aus.
+    // -----------------------------------------------------------------------
+
+    unsafe fn toggle_present(&mut self) -> Result<()> {
+        if self.present {
+            self.exit_present()
+        } else {
+            self.enter_present()
+        }
+    }
+
+    unsafe fn enter_present(&mut self) -> Result<()> {
+        if self.present {
+            return Ok(());
+        }
+        // aus Mini-Modus oder Vollbild: erst zur normalen Fenstergröße zurück, die wird gemerkt
+        if self.mini {
+            self.exit_mini()?;
+        }
+        if self.fullscreen {
+            self.toggle_fullscreen()?;
+        }
+        let mut rc = RECT::default();
+        GetWindowRect(self.hwnd, &mut rc)?;
+        // Gehäusehöhe merken (bleibt auch gleich, wenn sich unterdessen das Modell ändert)
+        self.present_saved = (rc, self.phone_w * self.shape.ratio());
+        self.present = true;
+        self.present_bg_failed = false;
+        self.collapsed_tip_reset();
+        self.present_hint = Some(Instant::now());
+        self.present_mouse_at = Instant::now();
+        self.present_fit()?;
+        let pw = Layout::present_phone_w(self.gfx.width as f32, self.gfx.height as f32, self.shape.ratio(), self.landscape);
+        self.present_pw.snap(pw);
+        self.phone_w = pw;
+        LAYOUT.with(|l| l.set(Some(self.layout())));
+        self.settings.log("Präsentationsmodus an");
+        self.dirty = true;
+        Ok(())
+    }
+
+    unsafe fn exit_present(&mut self) -> Result<()> {
+        if !self.present {
+            return Ok(());
+        }
+        self.present = false;
+        self.present_hint = None;
+        show_cursor();
+        ui::release_present_bg();
+        // alte Größe und Mitte, passend zur aktuellen Lage und zum (evtl. neuen) Modell
+        let (r, h) = self.present_saved;
+        if h > 0.0 {
+            self.phone_w = h / self.shape.ratio();
+        }
+        self.clamp_to_screen();
+        let (w, h) = self.window_size_for(self.landscape);
+        let (cx, cy) = if r.right > r.left {
+            ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        } else {
+            let mut rc = RECT::default();
+            GetWindowRect(self.hwnd, &mut rc)?;
+            ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2)
+        };
+        SetWindowPos(self.hwnd, None, cx - w / 2, cy - h / 2, w, h, SWP_NOZORDER)?;
+        self.apply_pending_resize()?;
+        self.settings.log("Präsentationsmodus aus");
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Fenster auf den ganzen aktuellen Monitor legen (beim Einschalten, nach DPI-/Auflösungswechsel)
+    unsafe fn present_fit(&mut self) -> Result<()> {
+        let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return Ok(());
+        }
+        let r = mi.rcMonitor;
+        SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER)?;
+        self.apply_pending_resize()
+    }
+
+    /// Präsentationsmodus fortschreiben: Handygröße, Hinweis, Mauszeiger. Gibt zurück, ob noch etwas läuft.
+    unsafe fn step_present(&mut self, dt: f32) -> bool {
+        if !self.present {
+            show_cursor();
+            return false;
+        }
+        let mut busy = false;
+        // Handy füllt die Höhe; bei Drehung oder anderem Modell gleitet die Größe mit
+        let target = Layout::present_phone_w(self.gfx.width as f32, self.gfx.height as f32, self.shape.ratio(), self.landscape);
+        busy |= self.present_pw.step(target, dt, 0.36, 1.0);
+        self.phone_w = self.present_pw.v;
+        if let Some(t) = self.present_hint {
+            if t.elapsed().as_secs_f32() < PRESENT_HINT_SECS {
+                busy = true;
+            } else {
+                self.present_hint = None;
+                self.dirty = true;
+            }
+        }
+        // Mauszeiger: nach 2 s Stillstand ausblenden (nicht über der Leiste und nicht bei offenem Menü)
+        if self.menu.is_some() {
+            show_cursor();
+        } else if self.present_cursor_wait() == Some(0) {
+            hide_cursor();
+            self.dirty = true;
+        }
+        busy
+    }
+
+    /// Millisekunden, bis der Mauszeiger ausgeblendet werden soll (None = gerade nicht nötig)
+    fn present_cursor_wait(&self) -> Option<u32> {
+        if !self.present || !self.hover || self.menu.is_some() || self.pressed.is_some() || cursor_hidden() || self.layout().near_bar(self.mouse) {
+            return None;
+        }
+        let left = PRESENT_CURSOR_SECS - self.present_mouse_at.elapsed().as_secs_f32();
+        Some((left.max(0.0) * 1000.0).ceil() as u32)
+    }
+
+    /// Deckkraft des Hinweises „Esc zum Beenden“: kurz einblenden, stehen lassen, weich ausblenden
+    fn present_hint_alpha(&self) -> f32 {
+        let Some(t) = self.present_hint.filter(|_| self.present) else { return 0.0 };
+        let e = t.elapsed().as_secs_f32();
+        (e / 0.25).min(1.0) * (1.0 - ((e - (PRESENT_HINT_SECS - 0.5)) / 0.5).clamp(0.0, 1.0))
+    }
+
     /// Hinweise der Leiste zurücksetzen (im Mini-Modus gibt es keine Leiste)
     fn collapsed_tip_reset(&mut self) {
         self.tip = None;
@@ -2101,8 +2363,9 @@ impl App {
         } else {
             tr("Gespeichert", "Saved")
         };
+        let chosen = self.menu_chosen();
         if let Some(m) = self.menu.as_mut() {
-            m.chosen = self.settings.menu_choices();
+            m.chosen = chosen;
             m.name = self.settings.name.clone();
             m.note = note.into();
         }
@@ -2279,7 +2542,16 @@ impl App {
             banner: self.banner.as_ref().filter(|_| self.video.is_some()).map(|(t, _)| t.clone()),
             mini_hover: layout.mini_exit_hit(self.mouse.0, self.mouse.1),
             mini_tip: format!("{} ({})", tr("Mini-Modus", "Mini mode"), key_name(self.settings.mini_key)),
+            present_bg: self.settings.present_bg,
+            present_hint: self.present_hint_alpha(),
         };
+        if layout.present && !self.present_bg_failed {
+            // Hintergrund nur bei neuer Größe/neuem Stil berechnen (sonst nur kopieren)
+            if let Err(e) = ui::prepare_present_bg(&self.gfx.dc, self.gfx.width, self.gfx.height, self.settings.present_bg) {
+                self.settings.log(&format!("Präsentations-Hintergrund: {e}"));
+                self.present_bg_failed = true;
+            }
+        }
         let dc = &self.gfx.dc;
         dc.BeginDraw();
         ui::draw(dc, &self.gfx.dwrite, &layout, &state)?;
@@ -3037,7 +3309,7 @@ impl App {
         self.clamp_to_screen();
         if self.mini {
             self.resize_mini()?;
-        } else if !self.fullscreen && self.rot_anim.is_none() {
+        } else if !self.fullscreen && !self.present && self.rot_anim.is_none() {
             let (w, h) = self.window_size_for(self.landscape);
             self.resize_window_centered(w, h)?;
         } else {
@@ -3089,7 +3361,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_SIZING => {
                 // Falls Windows selbst die Größe ändert: Handyform festhalten.
                 if let Some(l) = LAYOUT.with(|l| l.get()) {
-                    if !l.fullscreen {
+                    if !l.fullscreen && !l.present {
                         fit_rect(&l, wparam.0 as u32, false, &mut *(lparam.0 as *mut RECT)); // auch im Mini-Modus
                     }
                 }
@@ -3103,6 +3375,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     push(Input::Resized);
                 }
                 LRESULT(0)
+            }
+            WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && cursor_hidden() => {
+                // Präsentationsmodus: Mauszeiger bleibt weg, bis sich die Maus bewegt
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                if CURSOR_HIDDEN.with(|c| c.get()).is_some_and(|p| p.x == pt.x && p.y == pt.y) {
+                    SetCursor(None);
+                    LRESULT(1)
+                } else {
+                    CURSOR_HIDDEN.with(|c| c.set(None));
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
             }
             WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
                 // Größen-Pfeile an Kanten und Ecken des Handys
@@ -3172,6 +3456,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
+                if let Some(p) = CURSOR_HIDDEN.with(|c| c.get()) {
+                    // Maus bewegt: Zeiger wieder zeigen
+                    let mut pt = POINT::default();
+                    if GetCursorPos(&mut pt).is_ok() && (pt.x != p.x || pt.y != p.y) {
+                        show_cursor();
+                    }
+                }
                 if !TRACKING.with(|t| t.get()) {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -3250,6 +3541,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_CHAR => {
                 push(Input::Char(wparam.0 as u16));
                 LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                push(Input::DisplayChanged);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_DPICHANGED => {
                 let dpi = (wparam.0 & 0xFFFF) as u32;
