@@ -1,13 +1,7 @@
 # Changelog / Änderungen
 
-## 1.6.0
+## 1.7.0
 **English**
-- **New: SynqX for Linux.** Every release now contains two downloads: the Windows setup and a Linux AppImage
-  (`SynqX-<version>-linux-x86_64.AppImage`, Ubuntu 22.04+, Debian 12+, Fedora 36+ and others). The Linux version works
-  like the Windows version: iPhone over Wi-Fi or USB cable (Personal Hotspot), Android over USB or wireless pairing,
-  the real device frame for every model, sound with volume control, smoothing against Wi-Fi stutter, photo/video mode,
-  rotation, full screen, mini mode, the same settings and shortcuts and updates from GitHub – each app downloads its
-  own file and replaces itself. On Linux the picture is decoded with FFmpeg.
 - **New: presentation mode** for demos, screen recordings and presentations (Ctrl + P, or Settings → Window). The phone
   keeps its device frame and floats large and centered on the whole screen in front of a calm background – Dark,
   SynqX (dark violet with a soft glow) or Black, chosen in the settings. The side bar only appears when the mouse
@@ -23,20 +17,10 @@
   a clear message appears after repeated crashes; a hung service is detected by a heartbeat and restarted; a stuck video
   decoder is rebuilt automatically; Android keeps retrying (and restarts ADB) instead of giving up, and a connection lost
   mid-stream is reported; sound no longer reopens in a tight loop when an output device fails right away.
-- **iPhone Duo frame corrected (closed).** The bezel around the outer display was drawn about 5 mm wide all round,
-  which made the closed phone look wrong. It now follows Apple's specifications (84.1 × 117.8 mm body, 5.4″ display
-  with 1398 × 2034 pixels at 460 ppi): thin 2.75 mm bezel, the hinge on the left with a slightly wider metal strip and
-  almost square screen corners on that side, large rounded corners on the right, the round camera hole in the top
-  right corner (always visible, like on the real phone) and the buttons on the right edge. Open, the under-display
-  camera is no longer drawn as a Dynamic Island.
+- **Updates fixed for 1.6.0 users:** the first 1.6.0 download was later replaced by a newer build with the same
+  version number, so SynqX 1.6.0 never offered it. This version has a new number, so every older version updates again.
 
 **Deutsch**
-- **Neu: SynqX für Linux.** Jedes Release enthält jetzt zwei Downloads: das Windows-Setup und ein Linux-AppImage
-  (`SynqX-<Version>-linux-x86_64.AppImage`, Ubuntu ab 22.04, Debian ab 12, Fedora ab 36 u. a.). Die Linux-Version kann
-  dasselbe wie die Windows-Version: iPhone per WLAN oder USB-Kabel (Persönlicher Hotspot), Android per USB oder
-  kabellos, echter Gerätrahmen je Modell, Ton mit Lautstärkeregler, Glättung gegen WLAN-Ruckler, Foto-/Video-Modus,
-  Drehen, Vollbild, Mini-Modus, dieselben Einstellungen und Tastenkürzel und Updates über GitHub – jede App lädt ihre
-  eigene Datei und ersetzt sich selbst. Unter Linux wird das Bild mit FFmpeg dekodiert.
 - **Neu: Präsentationsmodus** für Vorführungen, Bildschirmaufnahmen und Präsentationen (Strg + P oder Einstellungen →
   Fenster). Das Handy behält seinen Gerätrahmen und steht groß und mittig auf dem ganzen Bildschirm vor einem ruhigen
   Hintergrund – Dunkel, SynqX (dunkles Violett mit weichem Lichtschein) oder Schwarz, wählbar in den Einstellungen.
@@ -54,6 +38,32 @@
   gestartet; ein festgefahrener Video-Decoder wird automatisch neu angelegt; Android versucht es weiter (und startet ADB
   neu), statt aufzugeben, und ein Abbruch mitten im Spiegeln wird gemeldet; der Ton öffnet sich nicht mehr in einer
   Schleife neu, wenn ein Ausgabegerät sofort wieder ausfällt.
+- **Updates für 1.6.0-Nutzer repariert:** Der erste 1.6.0-Download wurde später durch einen neueren Stand mit derselben
+  Versionsnummer ersetzt, deshalb bot SynqX 1.6.0 ihn nie an. Diese Version hat eine neue Nummer, damit jede ältere
+  Version wieder ein Update bekommt.
+
+## 1.6.0 (13.12.2026)
+**English**
+- **New: SynqX for Linux.** Every release now contains two downloads: the Windows setup and a Linux AppImage
+  (`SynqX-<version>-linux-x86_64.AppImage`, Ubuntu 22.04+, Debian 12+, Fedora 36+ and others). The Linux version works
+  like the Windows version: iPhone over Wi-Fi or USB cable (Personal Hotspot), Android over USB or wireless pairing,
+  the real device frame for every model, sound with volume control, smoothing against Wi-Fi stutter, photo/video mode,
+  rotation, full screen, mini mode, the same settings and shortcuts and updates from GitHub – each app downloads its
+  own file and replaces itself. On Linux the picture is decoded with FFmpeg.
+- **iPhone Duo frame corrected (closed).** The bezel around the outer display was drawn about 5 mm wide all round,
+  which made the closed phone look wrong. It now follows Apple's specifications (84.1 × 117.8 mm body, 5.4″ display
+  with 1398 × 2034 pixels at 460 ppi): thin 2.75 mm bezel, the hinge on the left with a slightly wider metal strip and
+  almost square screen corners on that side, large rounded corners on the right, the round camera hole in the top
+  right corner (always visible, like on the real phone) and the buttons on the right edge. Open, the under-display
+  camera is no longer drawn as a Dynamic Island.
+
+**Deutsch**
+- **Neu: SynqX für Linux.** Jedes Release enthält jetzt zwei Downloads: das Windows-Setup und ein Linux-AppImage
+  (`SynqX-<Version>-linux-x86_64.AppImage`, Ubuntu ab 22.04, Debian ab 12, Fedora ab 36 u. a.). Die Linux-Version kann
+  dasselbe wie die Windows-Version: iPhone per WLAN oder USB-Kabel (Persönlicher Hotspot), Android per USB oder
+  kabellos, echter Gerätrahmen je Modell, Ton mit Lautstärkeregler, Glättung gegen WLAN-Ruckler, Foto-/Video-Modus,
+  Drehen, Vollbild, Mini-Modus, dieselben Einstellungen und Tastenkürzel und Updates über GitHub – jede App lädt ihre
+  eigene Datei und ersetzt sich selbst. Unter Linux wird das Bild mit FFmpeg dekodiert.
 - **iPhone-Duo-Rahmen korrigiert (zugeklappt).** Der Rand um den Außenbildschirm war rundum etwa 5 mm breit
   gezeichnet, dadurch sah das zugeklappte Handy falsch aus. Jetzt nach Apples technischen Daten (Gehäuse
   84,1 × 117,8 mm, 5,4″-Bildschirm mit 1398 × 2034 Pixeln bei 460 ppi): schmaler Rand von 2,75 mm, Scharnier links mit
