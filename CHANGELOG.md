@@ -2,16 +2,20 @@
 
 ## 1.6.0
 **English**
-- **New: SynqX for macOS and Linux.** Every release now contains three downloads: the Windows setup, a macOS app
-  (`SynqX-<version>-macos.zip`, Apple Silicon M1 or newer, macOS 12+) and a Linux AppImage
-  (`SynqX-<version>-linux-x86_64.AppImage`, Ubuntu 22.04+, Debian 12+, Fedora 36+ and others). They work like the
-  Windows version: iPhone over Wi-Fi or USB cable (Personal Hotspot), Android over USB or wireless pairing, the real
-  device frame for every model, sound with volume control, smoothing against Wi-Fi stutter, photo/video mode,
-  rotation, full screen, mini mode, the same settings and shortcuts (on the Mac with ⌘ instead of Ctrl) and updates
-  from GitHub – each app downloads its own file and replaces itself. The picture is decoded with FFmpeg, on the Mac
-  on the graphics chip (VideoToolbox). The Windows version is unchanged.
-  The Mac app is not signed by Apple (that needs a paid developer account): macOS asks once on the first start –
-  see the README for the two clicks it takes.
+- **New: SynqX for Linux.** Every release now contains two downloads: the Windows setup and a Linux AppImage
+  (`SynqX-<version>-linux-x86_64.AppImage`, Ubuntu 22.04+, Debian 12+, Fedora 36+ and others). The Linux version works
+  like the Windows version: iPhone over Wi-Fi or USB cable (Personal Hotspot), Android over USB or wireless pairing,
+  the real device frame for every model, sound with volume control, smoothing against Wi-Fi stutter, photo/video mode,
+  rotation, full screen, mini mode, the same settings and shortcuts and updates from GitHub – each app downloads its
+  own file and replaces itself. On Linux the picture is decoded with FFmpeg.
+- **New: presentation mode** for demos, screen recordings and presentations (Ctrl + P, or Settings → Window). The phone
+  keeps its device frame and floats large and centered on the whole screen in front of a calm background – Dark,
+  SynqX (dark violet with a soft glow) or Black, chosen in the settings. The side bar only appears when the mouse
+  reaches the right edge, the mouse pointer hides after 2 seconds and Esc exits. The shortcut can be changed like the
+  mini mode shortcut.
+- **New: minimize animation.** Minimizing (yellow button, taskbar) now shrinks and fades the window smoothly, and it
+  grows back when restored. Turned off automatically when animations are switched off in Windows.
+- Holding down a shortcut no longer toggles a mode on and off repeatedly.
 - **iPhone Duo frame corrected (closed).** The bezel around the outer display was drawn about 5 mm wide all round,
   which made the closed phone look wrong. It now follows Apple's specifications (84.1 × 117.8 mm body, 5.4″ display
   with 1398 × 2034 pixels at 460 ppi): thin 2.75 mm bezel, the hinge on the left with a slightly wider metal strip and
@@ -20,16 +24,20 @@
   camera is no longer drawn as a Dynamic Island.
 
 **Deutsch**
-- **Neu: SynqX für macOS und Linux.** Jedes Release enthält jetzt drei Downloads: das Windows-Setup, eine Mac-App
-  (`SynqX-<Version>-macos.zip`, Apple Silicon ab M1, ab macOS 12) und ein Linux-AppImage
-  (`SynqX-<Version>-linux-x86_64.AppImage`, Ubuntu ab 22.04, Debian ab 12, Fedora ab 36 u. a.). Sie können dasselbe
-  wie die Windows-Version: iPhone per WLAN oder USB-Kabel (Persönlicher Hotspot), Android per USB oder kabellos, echter
-  Gerätrahmen je Modell, Ton mit Lautstärkeregler, Glättung gegen WLAN-Ruckler, Foto-/Video-Modus, Drehen, Vollbild,
-  Mini-Modus, dieselben Einstellungen und Tastenkürzel (am Mac mit ⌘ statt Strg) und Updates über GitHub – jede App
-  lädt ihre eigene Datei und ersetzt sich selbst. Das Bild wird mit FFmpeg dekodiert, am Mac auf dem Grafikchip
-  (VideoToolbox). Die Windows-Version bleibt unverändert.
-  Die Mac-App ist nicht von Apple signiert (dafür bräuchte es ein bezahltes Entwicklerkonto): macOS fragt beim
-  ersten Start einmal nach – im README steht, welche zwei Klicks nötig sind.
+- **Neu: SynqX für Linux.** Jedes Release enthält jetzt zwei Downloads: das Windows-Setup und ein Linux-AppImage
+  (`SynqX-<Version>-linux-x86_64.AppImage`, Ubuntu ab 22.04, Debian ab 12, Fedora ab 36 u. a.). Die Linux-Version kann
+  dasselbe wie die Windows-Version: iPhone per WLAN oder USB-Kabel (Persönlicher Hotspot), Android per USB oder
+  kabellos, echter Gerätrahmen je Modell, Ton mit Lautstärkeregler, Glättung gegen WLAN-Ruckler, Foto-/Video-Modus,
+  Drehen, Vollbild, Mini-Modus, dieselben Einstellungen und Tastenkürzel und Updates über GitHub – jede App lädt ihre
+  eigene Datei und ersetzt sich selbst. Unter Linux wird das Bild mit FFmpeg dekodiert.
+- **Neu: Präsentationsmodus** für Vorführungen, Bildschirmaufnahmen und Präsentationen (Strg + P oder Einstellungen →
+  Fenster). Das Handy behält seinen Gerätrahmen und steht groß und mittig auf dem ganzen Bildschirm vor einem ruhigen
+  Hintergrund – Dunkel, SynqX (dunkles Violett mit weichem Lichtschein) oder Schwarz, wählbar in den Einstellungen.
+  Die Seitenleiste erscheint nur, wenn die Maus an den rechten Rand kommt, der Mauszeiger verschwindet nach
+  2 Sekunden, Esc beendet. Das Kürzel lässt sich wie das Mini-Modus-Kürzel ändern.
+- **Neu: Animation beim Minimieren.** Beim Minimieren (gelber Knopf, Taskleiste) schrumpft das Fenster und blendet
+  weich aus, beim Wiederherstellen wächst es zurück. Sind Animationen in Windows ausgeschaltet, entfällt sie.
+- Ein gedrückt gehaltenes Tastenkürzel schaltet einen Modus nicht mehr ständig an und aus.
 - **iPhone-Duo-Rahmen korrigiert (zugeklappt).** Der Rand um den Außenbildschirm war rundum etwa 5 mm breit
   gezeichnet, dadurch sah das zugeklappte Handy falsch aus. Jetzt nach Apples technischen Daten (Gehäuse
   84,1 × 117,8 mm, 5,4″-Bildschirm mit 1398 × 2034 Pixeln bei 460 ppi): schmaler Rand von 2,75 mm, Scharnier links mit

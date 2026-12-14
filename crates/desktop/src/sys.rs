@@ -1,4 +1,4 @@
-//! Betriebssystem-Kleinkram für macOS und Linux: Uhr, nur eine Instanz, wach bleiben,
+//! Betriebssystem-Kleinkram für Linux: Uhr, nur eine Instanz, wach bleiben,
 //! Dateien öffnen, Netzwerk (USB-Hotspot des iPhones), Systeminfo.
 
 use std::path::{Path, PathBuf};
@@ -45,17 +45,8 @@ impl Awake {
             let _ = c.wait();
             return;
         }
-        let pid = std::process::id().to_string();
-        let mut cmd = if cfg!(target_os = "macos") {
-            // -d Bildschirm, -i Ruhezustand; -w: endet von selbst, wenn SynqX endet
-            let mut c = Command::new("/usr/bin/caffeinate");
-            c.args(["-d", "-i", "-w", &pid]);
-            c
-        } else {
-            let mut c = Command::new("systemd-inhibit");
-            c.args(["--what=idle:sleep", "--who=SynqX", "--why=iPhone wird gespiegelt", "--mode=block", "sleep", "infinity"]);
-            c
-        };
+        let mut cmd = Command::new("systemd-inhibit");
+        cmd.args(["--what=idle:sleep", "--who=SynqX", "--why=iPhone wird gespiegelt", "--mode=block", "sleep", "infinity"]);
         self.child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
     }
 }
@@ -68,8 +59,7 @@ impl Drop for Awake {
 
 /// Datei oder Ordner mit dem Standardprogramm öffnen
 pub fn open(path: &Path) {
-    let prog = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = Command::new(prog).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let _ = Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 /// Ordner neben der App, in dem Bridge, Android-Werkzeuge usw. liegen
@@ -80,13 +70,11 @@ pub fn exe_dir() -> PathBuf {
 /// Schreibtisch des Benutzers (für den Fehlerbericht)
 pub fn desktop() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    if !cfg!(target_os = "macos") {
-        // Linux: xdg-user-dir kennt den übersetzten Namen („Schreibtisch“)
-        if let Ok(o) = Command::new("xdg-user-dir").arg("DESKTOP").output() {
-            let p = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
-            if p.is_dir() && p != home {
-                return p;
-            }
+    // xdg-user-dir kennt den übersetzten Namen („Schreibtisch“)
+    if let Ok(o) = Command::new("xdg-user-dir").arg("DESKTOP").output() {
+        let p = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+        if p.is_dir() && p != home {
+            return p;
         }
     }
     home.join("Desktop")
@@ -94,34 +82,17 @@ pub fn desktop() -> PathBuf {
 
 /// Betriebssystem in einer Zeile (für Protokoll und Fehlerbericht)
 pub fn os_version() -> String {
-    if cfg!(target_os = "macos") {
-        let get = |a: &str| {
-            Command::new("/usr/bin/sw_vers").arg(a).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-        };
-        format!("macOS {} (Build {}, {})", get("-productVersion"), get("-buildVersion"), std::env::consts::ARCH)
-    } else {
-        let pretty = std::fs::read_to_string("/etc/os-release")
-            .ok()
-            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
-            .unwrap_or_else(|| "Linux".into());
-        let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
-        format!("{pretty} (Kernel {}, {}, {session})", kernel.trim(), std::env::consts::ARCH)
-    }
+    let pretty = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_else(|| "Linux".into());
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+    format!("{pretty} (Kernel {}, {}, {session})", kernel.trim(), std::env::consts::ARCH)
 }
 
-/// Deutsch als Systemsprache? macOS: erste bevorzugte Sprache (AppleLanguages), sonst LANG / LC_ALL
+/// Deutsch als Systemsprache? (LC_ALL / LC_MESSAGES / LANG)
 pub fn system_german() -> bool {
-    if cfg!(target_os = "macos") {
-        // Aus dem Finder gestartete Apps haben meist kein LANG: die Systemeinstellung zählt
-        if let Ok(o) = Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLanguages"]).output() {
-            let t = String::from_utf8_lossy(&o.stdout);
-            // erste Sprache der Liste, z. B. ( "de-DE", "en-US" )
-            if let Some(first) = t.split('"').nth(1) {
-                return first.to_lowercase().starts_with("de");
-            }
-        }
-    }
     for v in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(l) = std::env::var(v) {
             if !l.is_empty() && l != "C" && l != "POSIX" {
@@ -134,12 +105,6 @@ pub fn system_german() -> bool {
 
 /// Fehlermeldung als Fenster zeigen, auch wenn die App selbst nicht starten konnte
 pub fn alert(text: &str) {
-    if cfg!(target_os = "macos") {
-        let esc = text.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!("display dialog \"{esc}\" with title \"SynqX\" buttons {{\"OK\"}} default button 1 with icon stop");
-        let _ = Command::new("/usr/bin/osascript").args(["-e", &script]).status();
-        return;
-    }
     let tries: [(&str, Vec<&str>); 3] = [
         ("zenity", vec!["--error", "--title=SynqX", "--no-wrap", "--text", text]),
         ("kdialog", vec!["--title", "SynqX", "--error", text]),
@@ -184,35 +149,18 @@ fn ipv4_addrs() -> Vec<(String, [u8; 4])> {
 }
 
 /// Ist eine Schnittstelle das USB-Netz des iPhones?
-/// Linux: Treiber „ipheth“. macOS: Hardware-Anschluss „iPhone USB“ (networksetup).
+/// Erkannt am Treiber „ipheth“.
 fn usb_interfaces() -> Vec<String> {
-    if cfg!(target_os = "macos") {
-        let Ok(o) = Command::new("/usr/sbin/networksetup").arg("-listallhardwareports").output() else { return vec![] };
-        let t = String::from_utf8_lossy(&o.stdout);
-        let mut found = vec![];
-        let mut iphone = false;
-        for l in t.lines() {
-            if let Some(port) = l.strip_prefix("Hardware Port: ") {
-                iphone = port.contains("iPhone");
-            } else if let Some(dev) = l.strip_prefix("Device: ") {
-                if iphone {
-                    found.push(dev.trim().to_string());
-                }
-            }
-        }
-        found
-    } else {
-        let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return vec![] };
-        rd.flatten()
-            .filter(|e| {
-                std::fs::read_link(e.path().join("device").join("driver"))
-                    .ok()
-                    .and_then(|p| p.file_name().map(|n| n == "ipheth"))
-                    .unwrap_or(false)
-            })
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect()
-    }
+    let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return vec![] };
+    rd.flatten()
+        .filter(|e| {
+            std::fs::read_link(e.path().join("device").join("driver"))
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n == "ipheth"))
+                .unwrap_or(false)
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 /// iPhone-Hotspot per USB-Kabel aktiv (Schnittstelle da und mit Adresse, keine 169.254.x.x)?

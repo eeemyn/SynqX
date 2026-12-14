@@ -1,4 +1,4 @@
-/* Kleine C-Schicht um FFmpeg für SynqX (macOS / Linux).
+/* Kleine C-Schicht um FFmpeg für SynqX (Linux).
  * Ein Bild (Annex B, H.264 oder H.265) rein, fertiges RGBA-Bild raus.
  * Die Rust-Seite (ffmpeg.rs) braucht so keine FFmpeg-Strukturen zu kennen.
  * Lizenz: GPL-3.0-or-later (wie SynqX). */
@@ -64,7 +64,8 @@ void synqx_dec_close(synqx_dec *d) {
     free(d);
 }
 
-/* hevc: 1 = H.265, 0 = H.264. use_hw: Grafikkarte versuchen (macOS: VideoToolbox). */
+/* hevc: 1 = H.265, 0 = H.264. use_hw: vorgesehen für Dekodierung auf der Grafikkarte, derzeit
+ * ohne Wirkung (Software-Dekodierung). */
 synqx_dec *synqx_dec_open(int hevc, int use_hw, char *err, int errlen) {
     const AVCodec *codec = avcodec_find_decoder(hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
     if (!codec) {
@@ -90,18 +91,7 @@ synqx_dec *synqx_dec_open(int hevc, int use_hw, char *err, int errlen) {
     d->ctx->thread_type = FF_THREAD_SLICE;
     d->ctx->thread_count = 0;
     d->hw_fmt = AV_PIX_FMT_NONE;
-#ifdef __APPLE__
-    if (use_hw) {
-        AVBufferRef *dev = NULL;
-        if (av_hwdevice_ctx_create(&dev, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) == 0) {
-            d->ctx->hw_device_ctx = dev;
-            d->hw_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
-            d->hw = 1;
-        }
-    }
-#else
     (void) use_hw;
-#endif
     d->ctx->get_format = pick_format;
     int r = avcodec_open2(d->ctx, codec, NULL);
     if (r < 0) {

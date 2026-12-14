@@ -1,7 +1,7 @@
-//! Dekodieren in einem eigenen Thread (macOS / Linux).
+//! Dekodieren in einem eigenen Thread (Linux).
 //!
 //! Die Oberfläche schickt fällige Videopakete der Reihe nach hierher; der Thread dekodiert sie
-//! mit FFmpeg (macOS: VideoToolbox), wandelt nach RGBA und legt immer nur das neueste Bild ab.
+//! mit FFmpeg, wandelt nach RGBA und legt immer nur das neueste Bild ab.
 //! So bremst das Dekodieren nie das Zeichnen, und bei Rucklern stauen sich keine alten Bilder.
 
 use std::sync::mpsc::{channel, Receiver, Sender};

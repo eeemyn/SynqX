@@ -1,8 +1,8 @@
-//! SynqX für macOS und Linux.
+//! SynqX für Linux.
 //!
 //! Gleiche Funktionen wie die Windows-App (crates/app): iPhone per AirPlay (WLAN oder USB-Hotspot)
 //! und Android per USB/WLAN spiegeln, mit echtem Gerätrahmen, Ton, Mini-Modus und Updates über GitHub.
-//! Oberfläche mit egui (OpenGL), Dekodieren mit FFmpeg (macOS: VideoToolbox), Ton mit cpal.
+//! Oberfläche mit egui (OpenGL), Dekodieren mit FFmpeg, Ton mit cpal.
 //! Gemeinsame Teile (Gerätemaße, Einstellungen, Federn, Updates) kommen direkt aus crates/app.
 
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
@@ -107,25 +107,21 @@ fn main() {
     }
 }
 
-/// Dunkles Design, Systemschrift (San Francisco-Ersatz Helvetica Neue / Noto / DejaVu), keine Zoom-Tasten
+/// Dunkles Design, Systemschrift (Noto / Ubuntu / DejaVu), keine Zoom-Tasten
 #[cfg(unix)]
 fn setup_style(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::dark());
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    let candidates: &[(&str, u32)] = if cfg!(target_os = "macos") {
-        &[("/System/Library/Fonts/HelveticaNeue.ttc", 0), ("/System/Library/Fonts/Helvetica.ttc", 0), ("/System/Library/Fonts/Supplemental/Arial.ttf", 0)]
-    } else {
-        &[
-            ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", 0),
-            ("/usr/share/fonts/noto/NotoSans-Regular.ttf", 0),
-            ("/usr/share/fonts/google-noto/NotoSans-Regular.ttf", 0),
-            ("/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf", 0),
-            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
-            ("/usr/share/fonts/TTF/DejaVuSans.ttf", 0),
-            ("/usr/share/fonts/dejavu/DejaVuSans.ttf", 0),
-            ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", 0),
-        ]
-    };
+    let candidates: &[(&str, u32)] = &[
+        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", 0),
+        ("/usr/share/fonts/noto/NotoSans-Regular.ttf", 0),
+        ("/usr/share/fonts/google-noto/NotoSans-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+        ("/usr/share/fonts/TTF/DejaVuSans.ttf", 0),
+        ("/usr/share/fonts/dejavu/DejaVuSans.ttf", 0),
+        ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", 0),
+    ];
     let mut fonts = egui::FontDefinitions::default();
     if let Some((bytes, index)) = candidates.iter().find_map(|(p, i)| std::fs::read(p).ok().map(|b| (b, *i))) {
         let mut data = egui::FontData::from_owned(bytes);

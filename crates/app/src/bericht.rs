@@ -19,7 +19,7 @@ const FILES: [&str; 5] = ["app.log", "airplay.log", "app.alt.log", "airplay.alt.
 
 // ---------------------------------------------------------------------------
 // Minimaler ZIP-Schreiber (ohne Kompression, „stored“). Reicht für Protokolle und
-// wird von Windows, macOS und jedem Entpacker gelesen.
+// wird von Windows, Linux und jedem Entpacker gelesen.
 // ---------------------------------------------------------------------------
 
 fn crc32(data: &[u8]) -> u32 {
