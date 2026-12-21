@@ -40,7 +40,7 @@
   - The AirPlay service also starts when the PC has no network at all yet.
   - USB priority now also works on Linux.
 - The performance overlay (Ctrl + I) shows whether the picture comes over USB or Wi-Fi/LAN.
-- **Android is now as reliable as the iPhone.** If the connection drops, the last picture stays and SynqX finds the
+- **Android connection rebuilt.** If the connection drops, the last picture stays and SynqX finds the
   phone again by itself. Pull the cable and it continues over Wi-Fi (once paired); plug it back in and it returns to USB.
 - **Android: sharper picture and cleaner sound.** The data rate is more than doubled over USB and adapts to slow Wi-Fi;
   sound is converted with a proper filter instead of simple interpolation.
@@ -94,7 +94,7 @@
   - Der AirPlay-Dienst startet auch, wenn der PC noch gar kein Netzwerk hat.
   - Der USB-Vorrang gilt jetzt auch unter Linux.
 - Die Leistungsanzeige (Strg + I) zeigt, ob das Bild über USB oder WLAN/LAN kommt.
-- **Android ist jetzt so zuverlässig wie das iPhone.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
+- **Android-Verbindung neu gebaut.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
   findet das Handy von selbst wieder. Kabel gezogen: weiter über WLAN (wenn einmal gekoppelt); wieder eingesteckt:
   zurück auf USB.
 - **Android: schärferes Bild und saubererer Ton.** Die Datenrate ist per USB mehr als doppelt so hoch und passt sich
