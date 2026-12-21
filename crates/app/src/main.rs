@@ -542,8 +542,9 @@ fn run_app() -> Result<()> {
         });
         if absturz::restarted() {
             app.pair_note = Some((
+                ui::WaitIcon::Warning,
                 tr("SynqX wurde neu gestartet", "SynqX was restarted").into(),
-                tr("Es gab einen Fehler. Bitte am Handy neu verbinden.", "There was a problem. Please reconnect on your phone.").into(),
+                tr("Es gab einen Fehler. Bitte am Gerät neu verbinden.", "There was a problem. Please reconnect on your device.").into(),
                 Instant::now(),
             ));
             app.settings.log("Neustart nach Absturz");
@@ -888,7 +889,7 @@ pub struct App {
     pair_qr: Option<(usize, Vec<bool>)>,
     /// Ergebnis des Koppelns (wird ein paar Sekunden gezeigt)
     /// kurzer Hinweis (Titel, Text), wird 10 s auf dem Warte-Bildschirm gezeigt
-    pair_note: Option<(String, String, Instant)>,
+    pair_note: Option<(ui::WaitIcon, String, String, Instant)>,
     restart_at: Option<Instant>,
     /// Neustarts des AirPlay-Dienstes nach Abstürzen (wachsende Wartezeit)
     restarts: airplay::Restarts,
@@ -3022,8 +3023,9 @@ impl App {
                     }
                     self.set_android(false);
                     self.pair_note = Some((
+                        ui::WaitIcon::Android,
                         tr("Android getrennt", "Android disconnected").into(),
-                        tr("Neu einstecken oder Einstellungen →\n„Android wieder verbinden“", "Plug in again or Settings →\n“Reconnect Android”").into(),
+                        tr("Neu einstecken oder Einstellungen → Verbindung →\n„Android wieder verbinden“", "Plug in again or Settings → Connection →\n“Reconnect Android”").into(),
                         Instant::now(),
                     ));
                     self.on_disconnected();
@@ -3086,8 +3088,8 @@ impl App {
                 Wait::new(Mirror, if en { format!("Connecting to {who} …") } else { format!("Verbinde mit {who} …") }, tr("Gleich geht's los", "Almost there"))
             };
         }
-        if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
-            return Wait::new(Android, title.clone(), t.clone());
+        if let Some((icon, title, t, _)) = self.pair_note.as_ref().filter(|(_, _, _, at)| at.elapsed() < Duration::from_secs(10)) {
+            return Wait::new(*icon, title.clone(), t.clone());
         }
         if let Some((who, _)) = self.lost.as_ref().filter(|_| self.lost_android) {
             return Wait::new(
@@ -3578,6 +3580,7 @@ impl App {
                         self.bridge = None;
                         self.on_disconnected();
                         self.pair_note = Some((
+                            ui::WaitIcon::Warning,
                             tr("H.265 geht hier nicht", "H.265 does not work here").into(),
                             tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
                             Instant::now(),
@@ -3674,7 +3677,7 @@ impl App {
                         match a.pairing() {
                             android::Pairing::Done(t) | android::Pairing::Failed(t) => {
                                 self.settings.log(&format!("Android: {t}"));
-                                self.pair_note = Some((tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
+                                self.pair_note = Some((ui::WaitIcon::Android, tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
                                 self.pair_qr = None;
                                 a.cancel_pairing();
                             }
@@ -3692,6 +3695,7 @@ impl App {
                         self.settings.log("iPhone verlangt H.265, AirPlay-Dienst startet mit H.265 neu");
                         self.want_h265 = true;
                         self.pair_note = Some((
+                            ui::WaitIcon::Warning,
                             tr("Umstellung auf H.265", "Switching to H.265").into(),
                             tr("Das iPhone schickt H.265. Bitte am iPhone neu verbinden.", "The iPhone sends H.265. Please reconnect on the iPhone.").into(),
                             Instant::now(),
@@ -3814,7 +3818,7 @@ impl App {
                 airplay::Event::Exited(why) => self.on_bridge_exited(&why),
             }
         }
-        if self.pair_note.as_ref().is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(10)) {
+        if self.pair_note.as_ref().is_some_and(|(_, _, _, t)| t.elapsed() > Duration::from_secs(10)) {
             self.pair_note = None;
             self.dirty = true;
         }

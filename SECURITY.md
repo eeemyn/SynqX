@@ -3,7 +3,7 @@
 ## English
 
 ### Supported versions
-Only the **latest release** of SynqX receives fixes. The app checks for updates at start and installs
+Only the **latest release** of SynqX receives fixes. The app checks for updates at start and every 6 hours and installs
 them with one click.
 
 ### Reporting a vulnerability
@@ -31,7 +31,7 @@ You will get an answer as soon as possible; SynqX is a hobby project, so please 
 ## Deutsch
 
 ### Unterstützte Versionen
-Nur die **neueste Version** von SynqX bekommt Korrekturen. Die App sucht beim Start nach Updates und installiert
+Nur die **neueste Version** von SynqX bekommt Korrekturen. Die App sucht beim Start und alle 6 Stunden nach Updates und installiert
 sie per Klick.
 
 ### Sicherheitslücke melden
