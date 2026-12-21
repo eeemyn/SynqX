@@ -114,6 +114,8 @@ and `usbmuxd` are included in most distributions). H.265 works out of the box.
 
 **Wireless (Android 11+):** in SynqX open Settings → **Pair Android wirelessly**. On the phone:
 Developer options → **Wireless debugging** → "Pair device with QR code" → scan the code in the app window.
+
+Do both and SynqX switches by itself: cable unplugged → Wi-Fi, plugged in → USB.
 </details>
 
 ### Controls
@@ -283,6 +285,8 @@ Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.
 
 **Kabellos (ab Android 11):** in SynqX Einstellungen → **Android kabellos koppeln**. Am Handy:
 Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code koppeln“ → Code im App-Fenster scannen.
+
+Mit beidem wechselt SynqX von selbst: Kabel ab → WLAN, Kabel dran → USB.
 </details>
 
 ### Bedienung
