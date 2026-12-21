@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+use airplay::cable::{self, Cable, Device};
 
 /// Monotone Uhr in ns – dieselbe wie in airplay-bridge (CLOCK_MONOTONIC), damit die Ankunftszeiten
 /// der Bilder aus der Bridge direkt mit der Zeit in der App verglichen werden können.
@@ -148,8 +149,7 @@ fn ipv4_addrs() -> Vec<(String, [u8; 4])> {
     out
 }
 
-/// Ist eine Schnittstelle das USB-Netz des iPhones?
-/// Erkannt am Treiber „ipheth“.
+/// Schnittstellen mit Apples USB-Netzwerktreiber „ipheth“ (auch ohne Verbindung)
 fn usb_interfaces() -> Vec<String> {
     let Ok(rd) = std::fs::read_dir("/sys/class/net") else { return vec![] };
     rd.flatten()
@@ -163,23 +163,44 @@ fn usb_interfaces() -> Vec<String> {
         .collect()
 }
 
-/// iPhone-Hotspot per USB-Kabel aktiv (Schnittstelle da und mit Adresse, keine 169.254.x.x)?
-pub fn usb_hotspot() -> bool {
-    let usb = usb_interfaces();
-    if usb.is_empty() {
-        return false;
-    }
-    ipv4_addrs().iter().any(|(n, ip)| usb.contains(n) && !(ip[0] == 169 && ip[1] == 254))
+/// Echte Netzwerkkarte, die weder WLAN noch Bluetooth ist? Mit einer Hotspot-Adresse ist das ein
+/// iPhone/iPad am Kabel mit anderem Treiber (gleiche Regel wie bridge/mdnsd/mdnsd.c).
+fn is_wired(name: &str) -> bool {
+    let p = std::path::Path::new("/sys/class/net").join(name);
+    !name.starts_with("bnep") && p.join("device").exists() && !p.join("wireless").exists()
 }
 
-/// Prüft alle 3 s, ob das iPhone per USB-Kabel da ist. Bei einer Änderung wird `wake()` aufgerufen.
-pub fn watch_usb(usb: Arc<AtomicBool>, wake: impl Fn() + Send + 'static) {
+/// iPhone oder iPad am USB-Kabel (auch ohne Hotspot)?
+fn usb_device() -> Option<Device> {
+    let hex = |p: std::path::PathBuf| u16::from_str_radix(std::fs::read_to_string(p).ok()?.trim(), 16).ok();
+    std::fs::read_dir("/sys/bus/usb/devices").ok()?.flatten().find_map(|e| {
+        (hex(e.path().join("idVendor"))? == cable::APPLE_VID).then_some(())?;
+        Device::from_pid(hex(e.path().join("idProduct"))?)
+    })
+}
+
+/// Zustand der Kabelverbindung
+pub fn cable_state() -> Cable {
+    let usb = usb_interfaces();
+    let ready = ipv4_addrs().iter().any(|(n, ip)| {
+        (usb.contains(n) && ip[..2] != [169, 254]) || (cable::is_hotspot_ip(*ip) && is_wired(n))
+    });
+    if ready {
+        return Cable::Ready;
+    }
+    match usb_device() {
+        Some(device) => Cable::Plugged { device, adapter: !usb.is_empty() },
+        None => Cable::None,
+    }
+}
+
+/// Prüft jede Sekunde das USB-Kabel. Bei einer Änderung wird `wake()` aufgerufen.
+pub fn watch_usb(usb: Arc<cable::Shared>, wake: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("netz".into()).spawn(move || loop {
-        let u = usb_hotspot();
-        if usb.swap(u, Ordering::Relaxed) != u {
+        if usb.set(cable_state()) {
             wake();
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_secs(1));
     });
 }
 
@@ -196,7 +217,7 @@ mod tests {
 
     #[test]
     fn netzwerk_abfrage_stuerzt_nicht_ab() {
-        let _ = usb_hotspot();
+        let _ = cable_state();
         assert!(ipv4_addrs().iter().all(|(n, _)| !n.is_empty()));
     }
 

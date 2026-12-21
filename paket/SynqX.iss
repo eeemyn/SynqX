@@ -80,6 +80,9 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\SynqX.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX AirPlay"" dir=in action=allow program=""{app}\airplay-bridge.exe"" enable=yes profile=private"; Flags: runhidden
+; iPhone/iPad per USB-Kabel: Windows stuft das Netz des Persönlichen Hotspots meist als „Öffentlich“ ein. Freigabe
+; darum für alle Profile, aber nur für 172.20.10.1 – das ist immer das Gerät, das den Hotspot bereitstellt.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX AirPlay USB"" dir=in action=allow program=""{app}\airplay-bridge.exe"" enable=yes profile=any remoteip=172.20.10.1"; Flags: runhidden
 ; Android kabellos: adb sucht Handys per mDNS im WLAN (nur privates Netz)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\android\adb.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX Android"" dir=in action=allow program=""{app}\android\adb.exe"" enable=yes profile=private"; Flags: runhidden

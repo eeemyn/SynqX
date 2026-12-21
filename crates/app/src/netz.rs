@@ -3,10 +3,11 @@
 //! Häufigster Grund, warum das iPhone den PC nicht findet: In öffentlichen Netzwerken blockt
 //! Windows die Gerätesuche (mDNS) und die Firewall-Regel des Setups gilt nur für private Netze.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use airplay::cable::{self, Cable, Device};
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::NetworkListManager::*;
@@ -31,6 +32,10 @@ pub unsafe fn public_network() -> Option<String> {
         let internet = net
             .GetConnectivity()
             .is_ok_and(|c| c.0 & (NLM_CONNECTIVITY_IPV4_INTERNET.0 | NLM_CONNECTIVITY_IPV6_INTERNET.0) != 0);
+        // Netz des iPhones am USB-Kabel: dafür gibt es eine eigene Freigabe, „Privat“ ist nicht nötig
+        if internet && only_usb(&net) && usb_firewall_rule() {
+            continue;
+        }
         if internet && net.GetCategory().is_ok_and(|c| c == NLM_NETWORK_CATEGORY_PUBLIC) {
             let name = net.GetName().map(|n| n.to_string()).unwrap_or_default();
             return Some(if name.is_empty() { "Netzwerk".into() } else { name });
@@ -38,33 +43,72 @@ pub unsafe fn public_network() -> Option<String> {
     }
 }
 
-/// Ist das USB-Netzwerk des iPhones da (Persönlicher Hotspot per Kabel, „Apple Mobile Device Ethernet“)
-/// und hat es eine Adresse? Dann läuft AirPlay über das Kabel (airplay-bridge antwortet nur dort).
-pub fn usb_hotspot() -> bool {
+/// Läuft dieses Netzwerk nur über das USB-Kabel von iPhone/iPad?
+unsafe fn only_usb(net: &INetwork) -> bool {
+    let cards = usb_cards().ready;
+    let Ok(list) = net.GetNetworkConnections() else { return false };
+    let mut any = false;
+    loop {
+        let mut one = [None];
+        let mut got = 0u32;
+        if list.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+            return any;
+        }
+        let Some(id) = one[0].take().and_then(|c| c.GetAdapterId().ok()) else { return false };
+        if !cards.contains(&format!("{{{id:?}}}").to_uppercase()) {
+            return false;
+        }
+        any = true;
+    }
+}
+
+/// Netzwerkkarten von iPhone/iPad am USB-Kabel
+#[derive(Default)]
+struct UsbCards {
+    /// eine Apple-Netzwerkkarte ist vorhanden (auch ohne Verbindung)
+    adapter: bool,
+    /// Karten mit Adresse vom Persönlichen Hotspot: Kennung „{GUID}“ in Großbuchstaben
+    ready: Vec<String>,
+}
+
+/// Netzwerkkarten des Persönlichen Hotspots per Kabel suchen („Apple Mobile Device Ethernet“, bei anderem
+/// Treiber am Hotspot-Netz erkannt; gleiche Regel wie bridge/mdnsd/mdnsd.c).
+/// Hat eine davon eine Adresse, läuft AirPlay über das Kabel (airplay-bridge zieht es dem WLAN vor).
+fn usb_cards() -> UsbCards {
+    let mut out = UsbCards::default();
     unsafe {
         let mut len: u32 = 16 * 1024;
         for _ in 0..3 {
-            let mut buf = vec![0u8; len as usize];
+            // u64 statt u8: die Windows-Struktur muss auf 8 Byte ausgerichtet sein
+            let mut buf = vec![0u64; len as usize / 8 + 1];
             let list = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
-            let r = GetAdaptersAddresses(AF_INET.0 as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, None, Some(list), &mut len);
+            let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
+            let r = GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(list), &mut len);
             if r == 111 {
                 continue; // ERROR_BUFFER_OVERFLOW: größerer Puffer
             }
             if r != 0 {
-                return false;
+                return out;
             }
             let mut a = list as *const IP_ADAPTER_ADDRESSES_LH;
             while !a.is_null() {
                 let ad = &*a;
                 let desc = ad.Description.to_string().unwrap_or_default();
-                if ad.OperStatus == IfOperStatusUp && desc.contains("Apple Mobile Device Ethernet") {
+                let apple = desc.contains("Apple Mobile Device");
+                out.adapter |= apple;
+                let cable = ad.IfType == IF_TYPE_ETHERNET_CSMACD
+                    && !ad.FirstGatewayAddress.is_null()
+                    && !["Bluetooth", "Hyper-V", "Virtual", "WSL", "vEthernet"].iter().any(|v| desc.contains(v));
+                if ad.OperStatus == IfOperStatusUp && (apple || cable) {
                     let mut u = ad.FirstUnicastAddress;
                     while !u.is_null() {
                         let sa = (*u).Address.lpSockaddr;
                         if !sa.is_null() && (*sa).sa_family == AF_INET {
                             let ip = u32::from_be((*(sa as *const SOCKADDR_IN)).sin_addr.S_un.S_addr);
-                            if ip >> 16 != 0xa9fe {
-                                return true; // keine 169.254.x.x-Notadresse: Hotspot hat eine Adresse vergeben
+                            // 169.254.x.x ist nur eine Notadresse: der Hotspot hat noch keine vergeben
+                            if (apple && ip >> 16 != 0xa9fe) || cable::is_hotspot_ip(ip.to_be_bytes()) {
+                                out.ready.push(ad.AdapterName.to_string().unwrap_or_default().to_uppercase());
+                                break;
                             }
                         }
                         u = (*u).Next;
@@ -72,22 +116,54 @@ pub fn usb_hotspot() -> bool {
                 }
                 a = ad.Next;
             }
-            return false;
+            return out;
         }
-        false
+    }
+    out
+}
+
+/// iPhone oder iPad am USB-Kabel (auch ohne Hotspot)?
+fn usb_device() -> Option<Device> {
+    let filter = windows::core::w!("USB");
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    unsafe {
+        let mut len = 0u32;
+        if CM_Get_Device_ID_List_SizeW(&mut len, filter, flags) != CR_SUCCESS || len == 0 {
+            return None;
+        }
+        // etwas Reserve, falls gerade ein Gerät dazukommt
+        let mut buf = vec![0u16; len as usize + 512];
+        if CM_Get_Device_ID_ListW(filter, &mut buf, flags) != CR_SUCCESS {
+            return None;
+        }
+        buf.split(|c| *c == 0).filter(|s| !s.is_empty()).find_map(|s| Device::from_windows_id(&String::from_utf16_lossy(s)))
     }
 }
 
-/// Prüft im Hintergrund: „Öffentlich“ alle 15 s, USB-Netzwerk des iPhones alle 3 s.
+/// Zustand der Kabelverbindung
+fn cable_state() -> Cable {
+    let cards = usb_cards();
+    if !cards.ready.is_empty() {
+        return Cable::Ready;
+    }
+    match usb_device() {
+        Some(device) => Cable::Plugged { device, adapter: cards.adapter },
+        None => Cable::None,
+    }
+}
+
+/// Prüft im Hintergrund: USB-Kabel jede Sekunde, „Öffentlich“ alle 15 s und wenn sich am Kabel etwas ändert.
 /// Bei einer Änderung wird `wake()` aufgerufen.
-pub fn watch(shared: Shared, usb: Arc<AtomicBool>, wake: impl Fn() + Send + 'static) {
+pub fn watch(shared: Shared, usb: Arc<cable::Shared>, wake: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("netz".into()).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut round = 0u32;
         loop {
-            let mut changed = false;
-            #[allow(clippy::manual_is_multiple_of)] // läuft auch mit älterem Rust
-            if round % 5 == 0 {
+            let mut changed = usb.set(cable_state());
+            if changed || round >= 15 {
+                round = 0;
+            }
+            if round == 0 {
                 let now = public_network();
                 changed |= match shared.lock() {
                     Ok(mut s) if *s != now => {
@@ -97,19 +173,28 @@ pub fn watch(shared: Shared, usb: Arc<AtomicBool>, wake: impl Fn() + Send + 'sta
                     _ => false,
                 };
             }
-            let u = usb_hotspot();
-            changed |= usb.swap(u, Ordering::Relaxed) != u;
             if changed {
                 wake();
             }
-            round = round.wrapping_add(1);
-            std::thread::sleep(Duration::from_secs(3));
+            round += 1;
+            std::thread::sleep(Duration::from_secs(1));
         }
     });
 }
 
+/// Gibt es die Firewall-Freigabe fürs USB-Kabel (gilt auch in „öffentlichen“ Netzen, aber nur für das
+/// iPhone/iPad am Kabel)? Ändert sich nur durch das Setup, darum nur einmal prüfen.
+fn usb_firewall_rule() -> bool {
+    static RULE: OnceLock<bool> = OnceLock::new();
+    *RULE.get_or_init(|| rule_exists("SynqX AirPlay USB") == Some(true))
+}
+
 /// Gibt es die Firewall-Freigabe des Setups für den AirPlay-Dienst? (None = konnte nicht prüfen)
 pub fn firewall_rule() -> Option<bool> {
+    rule_exists("SynqX AirPlay")
+}
+
+fn rule_exists(name: &str) -> Option<bool> {
     let sys = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
     let mut c = std::process::Command::new(sys.join("System32").join("netsh.exe"));
     c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -117,7 +202,7 @@ pub fn firewall_rule() -> Option<bool> {
     {
         use std::os::windows::process::CommandExt;
         // genau so wie im Setup (Name mit Leerzeichen in Anführungszeichen)
-        c.raw_arg(r#"advfirewall firewall show rule name="SynqX AirPlay""#);
+        c.raw_arg(format!(r#"advfirewall firewall show rule name="{name}""#));
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     c.status().ok().map(|s| s.success())
