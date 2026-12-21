@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/bilder/demo.gif" width="300" alt="SynqX demo: waiting screen, settings, mini mode">
+  <img src="docs/bilder/demo.gif" width="300" alt="SynqX demo: waiting screen, settings pages, PIN">
 </p>
 
 <p align="center">
