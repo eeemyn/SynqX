@@ -20,13 +20,16 @@ pub fn now_ns() -> u64 {
 /// Läuft SynqX schon? Hält eine Sperre auf `synqx.lock` im Datenordner, solange die App läuft.
 /// Zwei Instanzen würden sich um den AirPlay-Empfang streiten.
 pub fn already_running(dir: &Path) -> bool {
-    use std::os::unix::io::IntoRawFd;
+    use std::os::unix::io::{AsRawFd, IntoRawFd};
     let _ = std::fs::create_dir_all(dir);
     let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("synqx.lock")) else {
         return false;
     };
-    let fd = f.into_raw_fd(); // bewusst offen lassen: gilt bis zum Beenden
-    unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) != 0 }
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return true;
+    }
+    let _ = f.into_raw_fd(); // bewusst offen lassen: gilt bis zum Beenden
+    false
 }
 
 /// Standby und Bildschirmschoner verhindern, solange gespiegelt wird.

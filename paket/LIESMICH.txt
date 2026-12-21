@@ -1,5 +1,5 @@
-﻿SynqX 1.6.0
-===========
+﻿SynqX
+=====
 
 Zeigt dein iPhone oder iPad (per AirPlay über WLAN) oder Android-Handy auf dem PC an.
 Früher hieß die App „iPhoneSpiegel“.
@@ -24,6 +24,9 @@ Bedienung
 - Handy ziehen = Fenster verschieben, an Kante/Ecke ziehen oder Strg + Mausrad = Größe ändern
 - Einstellungen → Gehäusefarbe: Farbe deines Geräts wählen
 - Doppelklick oder F11 = Vollbild, Esc = zurück, Leertaste = Pause
+- Pfeil hoch/runter = Lautstärke, M = Ton an/aus
+- Strg + M = Mini-Modus, Strg + P = Präsentationsmodus, Strg + F = an Bildschirm anpassen
+- Alle Tastenkürzel: Einstellungen → Tastenkürzel
 - Schieberegler-Symbol = Einstellungen, Tray-Symbol unten rechts = Anzeigen/Beenden
 
 Lizenz

@@ -20,9 +20,10 @@ You will get an answer as soon as possible; SynqX is a hobby project, so please 
 - **Private networks only** – the installer allows SynqX in the Windows Firewall for *private* networks only.
 - **View only** – SynqX never controls the phone (Android: scrcpy runs with control disabled).
 - **Updates only from this repository** – the updater accepts downloads from `github.com/eeemyn/SynqX` releases only.
-  Every release lists the **SHA256 checksum** of the setup.
+  Every release lists the **SHA256 checksum**; the updater checks it before installing and discards a file that
+  does not match.
 - **Error reports stay private** – the error report contains logs and basic PC information, but never the pairing
-  keys (`server.pem`, `gekoppelte_iphones.txt`). It is only shared if you send it yourself.
+  keys (`server.pem`, `gekoppelte_iphones.txt`) or the PIN. It is only shared if you send it yourself.
 - The setup is **not code-signed** (no paid certificate), so Windows SmartScreen shows “Unknown publisher”.
   Download it only from the [Releases](https://github.com/eeemyn/SynqX/releases/latest) page and compare the checksum:
   `Get-FileHash .\SynqX-Setup-x.y.z.exe` (PowerShell).
@@ -47,9 +48,10 @@ SynqX ist ein Hobbyprojekt – eine Antwort kann ein paar Tage dauern.
 - **Nur private Netzwerke** – das Setup gibt SynqX in der Windows-Firewall nur für *private* Netzwerke frei.
 - **Nur anzeigen** – SynqX steuert das Handy nie (Android: scrcpy läuft ohne Steuerung).
 - **Updates nur aus diesem Repo** – die Update-Funktion lädt nur Dateien aus den Releases von `github.com/eeemyn/SynqX`.
-  Jedes Release nennt die **SHA256-Prüfsumme** des Setups.
+  Jedes Release nennt die **SHA256-Prüfsumme**; vor dem Installieren wird sie geprüft, eine Datei mit falscher
+  Prüfsumme wird verworfen.
 - **Fehlerberichte bleiben privat** – sie enthalten Protokolle und Angaben zum PC, aber nie die Kopplungsschlüssel
-  (`server.pem`, `gekoppelte_iphones.txt`), und werden nur verschickt, wenn du sie selbst verschickst.
+  (`server.pem`, `gekoppelte_iphones.txt`) oder die PIN, und werden nur verschickt, wenn du sie selbst verschickst.
 - Das Setup ist **nicht signiert** (kein kostenpflichtiges Zertifikat), darum zeigt Windows „Unbekannter Herausgeber“.
   Nur über die [Releases](https://github.com/eeemyn/SynqX/releases/latest) herunterladen und die Prüfsumme vergleichen:
   `Get-FileHash .\SynqX-Setup-x.y.z.exe` (PowerShell).

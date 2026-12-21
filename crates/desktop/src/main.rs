@@ -8,6 +8,9 @@
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 #[cfg(unix)]
+#[path = "../../app/src/absturz.rs"]
+mod absturz;
+#[cfg(unix)]
 #[path = "../../app/src/anim.rs"]
 mod anim;
 #[cfg(unix)]
@@ -44,6 +47,7 @@ fn main() {
 fn main() {
     use airplay::lang::tr;
 
+    absturz::begin();
     let settings = settings::Settings::load();
     let dir = settings.dir.clone();
     // Absturz: Ursache ins app.log schreiben, damit sie sich später finden lässt
@@ -57,12 +61,13 @@ fn main() {
                 .map(|s| s.to_string())
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            app::log_line(&dir, &format!("ABSTURZ{wo}: {was}"));
+            let neu = absturz::restart();
+            settings::log_line(&dir, &format!("ABSTURZ{wo}: {was}{}", if neu { " (SynqX startet neu)" } else { "" }));
             eprintln!("SynqX: Absturz{wo}: {was}");
         }));
     }
     app::apply_language(&settings);
-    if sys::already_running(&dir) {
+    if absturz::other_running(|| sys::already_running(&dir)) {
         eprintln!("{}", tr("SynqX läuft schon.", "SynqX is already running."));
         return;
     }
@@ -107,7 +112,7 @@ fn main() {
     );
     if let Err(e) = result {
         // z. B. kein OpenGL: melden statt still zu verschwinden
-        app::log_line(&dir, &format!("Fehler beim Start: {e}"));
+        settings::log_line(&dir, &format!("Fehler beim Start: {e}"));
         eprintln!("{} {e}", tr("SynqX konnte nicht starten:", "SynqX could not start:"));
         sys::alert(&format!("{}\n\n{e}", tr("SynqX konnte nicht starten.", "SynqX could not start.")));
         std::process::exit(1);
