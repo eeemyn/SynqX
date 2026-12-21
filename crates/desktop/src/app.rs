@@ -2763,12 +2763,12 @@ impl App {
         let menu_a = fx.menu.clamp(0.0, 1.0);
         let open = self.menu.is_some();
         if open || (self.menu_ghost.is_some() && menu_a > 0.01) {
-            let colors: Vec<(&str, u32)> = self.shape.model.map(|m| m.farben.iter().map(|f| (f.name, f.rand)).collect()).unwrap_or_default();
+            let colors: Vec<(&str, u32)> = self.shape.model.map(|m| m.farben.iter().map(|f| (f.anzeige(), f.rand)).collect()).unwrap_or_default();
             let info = menu::Info {
                 chosen: self.menu_chosen(),
                 model: self.shape.model.map(|m| m.name),
                 colors,
-                color: self.shape.color.map(|f| f.name),
+                color: self.shape.color.map(|f| f.anzeige()),
                 mini_key: key_name(self.settings.mini_key),
                 present_key: key_name(self.settings.present_key),
                 present_on: self.present,

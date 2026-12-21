@@ -2801,7 +2801,7 @@ unsafe fn draw_menu_inner(
                     // Farbname rechts neben „Gehäusefarbe“
                     brush.SetColor(&secondary(0.6));
                     if let Some((_, lr)) = geo.rows.get(1) {
-                        text(dc, &value, f.name, *lr, brush);
+                        text(dc, &value, f.anzeige(), *lr, brush);
                     }
                 }
             }

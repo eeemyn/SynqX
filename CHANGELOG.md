@@ -8,6 +8,7 @@
   and network problems. The PIN appears in large single digits.
 - The side bar is readable on light desktops too, with clearer icons. Pages change with a smooth transition; if
   animations are off in Windows, the waves on the waiting screen stay off as well. Linux has the same pages.
+- Case colors have English names when the app is set to English.
 - **New: iPad support.** An iPad now appears in its own frame instead of a small picture inside a phone: 36 models from
   2017 on with real dimensions, bezels, Home button or front camera, buttons and case colors. The frame follows portrait
   and landscape, also when the iPad connects in landscape. Older and future iPads get a matching generic frame.
@@ -57,6 +58,7 @@
   und Netzwerkproblemen. Die PIN erscheint in großen einzelnen Ziffern.
 - Die Seitenleiste ist auch auf hellem Desktop gut lesbar und hat klarere Symbole. Seiten wechseln mit weichem Übergang;
   sind Animationen in Windows aus, bleiben auch die Wellen auf dem Warte-Bildschirm aus. Linux hat dieselben Seiten.
+- Gehäusefarben heißen auf Englisch auch englisch, wenn die App auf Englisch steht.
 - **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
   36 Modelle ab 2017 mit echten Maßen, Rändern, Home-Taste bzw. Frontkamera, Tasten und Gehäusefarben. Der Rahmen folgt
   Hoch- und Querformat, auch wenn das iPad schon quer verbunden wird. Ältere und künftige iPads bekommen einen

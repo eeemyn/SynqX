@@ -233,7 +233,7 @@ fn vorschau() {
         st.paused = true;
         st.banner = Some("Verbindung unterbrochen …".into());
         sichern("pause", &l, &st, DUNKEL);
-        let qr = (25usize, (0..625).map(|i| (i * 7 + i / 25 * 3) % 5 < 2).collect::<Vec<bool>>());
+        let qr = android::qr_matrix("WIFI:T:ADB;S:synqx-vorschau;P:123456;;").unwrap();
         let mut lp = l;
         lp.pair = true;
         sichern("koppeln", &lp, &DrawState { pair_qr: Some(&qr), ..zustand(None, false) }, DUNKEL);
@@ -256,9 +256,19 @@ fn vorschau() {
         ];
         for (name, m) in &seiten {
             airplay::lang::set_english(true);
+            let m = &MenuState { mini_key: "Ctrl + M".into(), present_key: "Ctrl + P".into(), ..m.clone() };
             sichern(&format!("{name}-en"), &layout(1.5, 370.0, handy, false, Some(m)), &zustand(Some(m), false), DUNKEL);
             airplay::lang::set_english(false);
         }
+        // Bilder fürs README (englisch)
+        airplay::lang::set_english(true);
+        let wait = Wait::new(WaitIcon::Mirror, "Waiting for device …", "").with_steps(vec!["Open Control Center".into(), "Screen Mirroring".into(), "Choose “SynqX”".into()]);
+        let en = || DrawState { wait: wait.clone(), mini_tip: "Mini mode (Ctrl + M)".into(), ..zustand(None, false) };
+        sichern("warten-en", &l, &en(), DUNKEL);
+        sichern("pin-en", &l, &DrawState { pin: Some("4827".into()), ..en() }, DUNKEL);
+        sichern("tooltip-en", &l, &DrawState { tooltip: Some((ui::Button::Pause, 1.0)), ..en() }, DUNKEL);
+        sichern("koppeln-en", &lp, &DrawState { pair_qr: Some(&qr), ..en() }, DUNKEL);
+        airplay::lang::set_english(false);
         for (name, m) in seiten {
             sichern(name, &layout(1.5, 370.0, handy, false, Some(&m)), &zustand(Some(&m), false), DUNKEL);
             sichern(&format!("{name}-quer"), &layout(1.5, 370.0, handy, true, Some(&m)), &zustand(Some(&m), true), DUNKEL);

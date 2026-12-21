@@ -17,6 +17,62 @@ pub struct Farbe {
     pub front: u32,
 }
 
+impl Farbe {
+    /// Name in der eingestellten Sprache. Gespeichert wird immer `name`.
+    pub fn anzeige(&self) -> &'static str {
+        if airplay::lang::english() {
+            self.englisch()
+        } else {
+            self.name
+        }
+    }
+
+    fn englisch(&self) -> &'static str {
+        match self.name {
+            "Alpingrün" => "Alpine Green",
+            "Blau" => "Blue",
+            "Blaugrün" => "Teal",
+            "Burgunder" => "Burgundy",
+            "Dunkellila" => "Deep Purple",
+            "Gelb" => "Yellow",
+            "Gletscher" => "Glacier",
+            "Graphit" => "Graphite",
+            "Grün" => "Green",
+            "Hellgold" => "Light Gold",
+            "Himmelblau" => "Sky Blue",
+            "Koralle" => "Coral",
+            "Lavendel" => "Lavender",
+            "Mitternacht" => "Midnight",
+            "Mitternachtsgrün" => "Midnight Green",
+            "Nachthimmel" => "Night Sky",
+            "Nebelblau" => "Mist Blue",
+            "Pazifikblau" => "Pacific Blue",
+            "Polarstern" => "Starlight",
+            "Rosé" => "Rose",
+            "Roségold" => "Rose Gold",
+            "Salbei" => "Sage",
+            "Schwarz" => "Black",
+            "Sierrablau" => "Sierra Blue",
+            "Silber" => "Silver",
+            "Space Grau" => "Space Gray",
+            "Space Schwarz" => "Space Black",
+            "Sternenweiß" => "Star White",
+            "Tiefblau" => "Deep Blue",
+            "Titan Blau" => "Blue Titanium",
+            "Titan Natur" => "Natural Titanium",
+            "Titan Schwarz" => "Black Titanium",
+            "Titan Weiß" => "White Titanium",
+            "Titan Wüstensand" => "Desert Titanium",
+            "Ultramarin" => "Ultramarine",
+            "Violett" => "Purple",
+            "Weiß" => "White",
+            "Wolkenweiß" => "Cloud White",
+            "Zartrosa" => "Blush",
+            gleich => gleich,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anzeige {
     /// Gehäuse Breite × Höhe in mm (hochkant)
@@ -418,6 +474,14 @@ impl Anzeige {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jede_farbe_hat_einen_englischen_namen() {
+        for f in MODELLE.iter().flat_map(|m| m.farben) {
+            let gleich = ["Gold", "Pink", "Cosmic Orange", "(PRODUCT)RED"].contains(&f.name);
+            assert_eq!(f.englisch() == f.name, gleich, "{}", f.name);
+        }
+    }
 
     #[test]
     fn rahmen_passt_zum_gehaeuse() {
