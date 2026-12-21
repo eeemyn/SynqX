@@ -1,5 +1,38 @@
 # Changelog / Änderungen
 
+## 2.0.0
+**English**
+- **The picture keeps running while you move the window.** Before, it froze until you let go of the phone.
+- **SynqX restarts itself after a crash** (if it had been running for at least a minute) and tells you to reconnect.
+- **Graphics problems heal themselves:** after a driver restart, or if drawing keeps failing, the picture output is
+  rebuilt. A driver restart can no longer switch H.265 off by mistake.
+- **SynqX no longer keeps the PC awake while it waits.** The sound device is only open while sound is playing; before,
+  it was always open, which can stop Windows from going to sleep.
+- **Safer updates:** the download is compared with the SHA256 checksum of the release before it is installed. SynqX
+  now also looks for updates every 6 hours while running, not only at start, and “try again” downloads right away.
+- **New: arrow up / down changes the volume.**
+- Full screen fits again after the resolution or scaling changes. If a monitor is unplugged, the window comes back.
+- A button only reacts if the mouse was pressed and released on it.
+- Error reports no longer contain the PIN. Log entries show date and time. Settings can no longer be lost if the app
+  is closed while saving.
+
+**Deutsch**
+- **Das Bild läuft weiter, während du das Fenster verschiebst.** Bisher stand es still, bis du das Handy losgelassen hast.
+- **SynqX startet sich nach einem Absturz selbst neu** (wenn es mindestens eine Minute lief) und bittet dich, neu zu
+  verbinden.
+- **Grafikprobleme beheben sich selbst:** Nach einem Treiber-Neustart oder wenn das Zeichnen mehrmals scheitert, wird
+  die Bildausgabe neu aufgebaut. Ein Treiber-Neustart kann H.265 nicht mehr versehentlich abschalten.
+- **SynqX hält den PC beim Warten nicht mehr wach.** Das Tongerät ist nur noch offen, solange Ton kommt; bisher war es
+  dauernd offen, das kann den Standby von Windows verhindern.
+- **Sicherere Updates:** Der Download wird vor dem Installieren mit der SHA256-Prüfsumme des Releases verglichen. SynqX
+  sucht jetzt auch im Betrieb alle 6 Stunden nach Updates, nicht nur beim Start, und „nochmal versuchen“ lädt sofort.
+- **Neu: Pfeil hoch / runter ändert die Lautstärke.**
+- Das Vollbild passt wieder, wenn sich Auflösung oder Skalierung ändern. Wird ein Monitor abgesteckt, kommt das Fenster
+  zurück.
+- Ein Knopf reagiert nur noch, wenn die Maustaste auf ihm gedrückt und losgelassen wurde.
+- Fehlerberichte enthalten die PIN nicht mehr. Protokolle zeigen Datum und Uhrzeit. Einstellungen können nicht mehr
+  verloren gehen, wenn die App beim Speichern beendet wird.
+
 ## 1.7.1
 **English**
 - **Fit to screen (Ctrl + F) now centers the phone** on the current monitor's work area (without the taskbar).

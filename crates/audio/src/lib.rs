@@ -1,6 +1,8 @@
 //! Ton-Ausgabe für SynqX: PCM (s16, Stereo, 44,1 kHz) über WASAPI (Windows) bzw. cpal (Linux).
 //!
 //! Eigener Thread, anpassender Puffer: klein bei gutem WLAN, größer wenn der Ton abreißt.
+//! Das Ausgabegerät ist nur offen, solange Ton kommt: Ein laufender (auch stiller) Tonstrom hält den
+//! Computer sonst wach, obwohl SynqX nur im Hintergrund auf ein Handy wartet.
 //! Läuft zu viel Ton auf, wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.
 //! Lautstärke als 0..1 (wird mit einer Hörkurve angewendet), stumm = 0.
 
@@ -62,7 +64,13 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
     use std::sync::Mutex;
     let shared = Arc::new(Mutex::new(unix::Queue::new()));
     let mut quick = 0u32;
+    let mut sleeping = true;
     loop {
+        if sleeping {
+            let Some(s) = wait_for_sound(&rx) else { return };
+            shared.lock().unwrap_or_else(|e| e.into_inner()).push(&s);
+            sleeping = false;
+        }
         let Some(out) = unix::open(shared.clone(), gain.clone()) else {
             // kein Gerät: Ton verwerfen, in 1 s erneut versuchen
             if !idle(&rx, Duration::from_secs(1)) {
@@ -71,15 +79,20 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
             if let Ok(mut q) = shared.lock() {
                 q.clear();
             }
+            sleeping = true;
             continue;
         };
         let opened = std::time::Instant::now();
+        let mut heard = opened;
         loop {
             let cmd = match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            if matches!(cmd, Some(Cmd::Pcm(_))) {
+                heard = std::time::Instant::now();
+            }
             let mut q = shared.lock().unwrap_or_else(|e| e.into_inner());
             match cmd {
                 Some(Cmd::Pcm(s)) => q.push(&s),
@@ -97,12 +110,33 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
                 q.failed = false;
                 break;
             }
+            if heard.elapsed() > IDLE_CLOSE {
+                q.clear();
+                sleeping = true;
+                break;
+            }
         }
         drop(out);
+        if sleeping {
+            continue;
+        }
         // Gerät fällt gleich nach dem Öffnen wieder aus: nicht ständig neu öffnen
         let wait = reopen_wait(&mut quick, opened.elapsed());
         if !wait.is_zero() && !idle(&rx, wait) {
             return;
+        }
+    }
+}
+
+/// So lange ohne neuen Ton bleibt das Ausgabegerät offen (kurze Pausen sollen nichts verzögern)
+const IDLE_CLOSE: Duration = Duration::from_secs(10);
+
+/// Schläft, bis Ton kommt. None = die App wurde beendet.
+fn wait_for_sound(rx: &Receiver<Cmd>) -> Option<Vec<i16>> {
+    loop {
+        match rx.recv().ok()? {
+            Cmd::Pcm(s) if !s.is_empty() => return Some(s),
+            _ => {}
         }
     }
 }
@@ -133,6 +167,17 @@ fn reopen_wait(quick: &mut u32, ran: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schlaeft_bis_ton_kommt() {
+        let (tx, rx) = channel();
+        tx.send(Cmd::Flush).unwrap();
+        tx.send(Cmd::Pcm(vec![])).unwrap();
+        tx.send(Cmd::Pcm(vec![1, 2])).unwrap();
+        assert_eq!(wait_for_sound(&rx), Some(vec![1, 2]));
+        drop(tx);
+        assert_eq!(wait_for_sound(&rx), None);
+    }
 
     #[test]
     fn neu_oeffnen_ohne_dauerschleife() {
@@ -325,12 +370,24 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
     }
     let mut queue: VecDeque<i16> = VecDeque::with_capacity(RATE);
     let mut quick = 0u32;
+    let mut sleeping = true;
     loop {
+        if sleeping {
+            let Some(s) = wait_for_sound(&rx) else { return };
+            queue.extend(s);
+            sleeping = false;
+        }
         match wasapi::Out::open() {
             Ok(out) => {
                 let opened = std::time::Instant::now();
-                if !pump(&out, &rx, &gain, &mut queue) {
-                    return; // App beendet
+                match pump(&out, &rx, &gain, &mut queue) {
+                    End::Quit => return,
+                    End::Idle => {
+                        queue.clear();
+                        sleeping = true;
+                        continue;
+                    }
+                    End::Reopen => {}
                 }
                 // Gerät weg (z. B. Kopfhörer abgesteckt, AUDCLNT_E_DEVICE_INVALIDATED) oder anderes
                 // Standardgerät: neu öffnen. Fällt es gleich wieder aus, erst kurz warten (keine Dauerschleife).
@@ -349,18 +406,30 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
                     return;
                 }
                 queue.clear();
+                sleeping = true;
             }
         }
     }
 }
 
-/// Gibt false zurück, wenn die App beendet wurde.
+/// Warum `pump` aufgehört hat
+#[cfg(windows)]
+enum End {
+    /// App beendet
+    Quit,
+    /// Gerät weg oder anderes Standardgerät: neu öffnen
+    Reopen,
+    /// seit `IDLE_CLOSE` kein Ton mehr: Gerät schließen
+    Idle,
+}
+
+/// Ton abspielen, bis einer der Gründe in `End` eintritt.
 ///
 /// Anpassender Puffer: Bei gutem WLAN bleibt er klein (geringe Verzögerung). Reißt der Ton ab,
 /// weil Pakete stoßweise kommen, wird er größer (bis 300 ms) und erst wieder abgespielt, wenn
 /// genug da ist – statt ständig zu knacken. Nach 20 s ohne Aussetzer schrumpft er langsam zurück.
 #[cfg(windows)]
-fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut VecDeque<i16>) -> bool {
+fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut VecDeque<i16>) -> End {
     const MS: usize = RATE / 1000 * 2; // Werte pro Millisekunde (Stereo)
     const BASE: usize = 40 * MS;
     const MAX: usize = 300 * MS;
@@ -368,20 +437,27 @@ fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut Vec
     let mut playing = false;
     let mut calm = std::time::Instant::now();
     let mut checked = std::time::Instant::now();
+    let mut heard = std::time::Instant::now();
     loop {
         // Standard-Ausgabegerät gewechselt (z. B. Kopfhörer eingesteckt)? Dann dorthin wechseln.
         if checked.elapsed() > Duration::from_secs(1) {
             checked = std::time::Instant::now();
             if wasapi::default_id().is_some_and(|id| id != out.id) {
-                return true;
+                return End::Reopen;
             }
+        }
+        if heard.elapsed() > IDLE_CLOSE {
+            return End::Idle;
         }
         let mut flushed = false;
         match rx.recv_timeout(Duration::from_millis(5)) {
-            Ok(Cmd::Pcm(s)) => queue.extend(s),
+            Ok(Cmd::Pcm(s)) => {
+                queue.extend(s);
+                heard = std::time::Instant::now();
+            }
             Ok(Cmd::Flush) => flushed = true,
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Disconnected) => return End::Quit,
         }
         while let Ok(c) = rx.try_recv() {
             match c {
@@ -412,7 +488,7 @@ fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut Vec
         let g = f32::from_bits(gain.load(Ordering::Relaxed));
         let left = match out.write(queue, g) {
             Ok(l) => l,
-            Err(_) => return true,
+            Err(_) => return End::Reopen,
         };
         if queue.is_empty() && left < 5 {
             // Aussetzer: Puffer vergrößern und neu sammeln

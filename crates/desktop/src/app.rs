@@ -14,7 +14,7 @@ use airplay::lang::{english, tr};
 use egui::{pos2, vec2, CursorIcon, Event, Key, Pos2, Rect, ResizeDirection, TextureHandle, TextureOptions, Vec2, ViewportCommand};
 
 use crate::menu::{self, Action, MenuState};
-use crate::settings::{self, Settings};
+use crate::settings::{self, log_line, Settings};
 use crate::ui::{self, Button, Hit, Layout, Shape, Style};
 use crate::video::{self, Cmd, Note};
 use crate::{anim, bericht, leistung, modelle, sys, update};
@@ -105,15 +105,6 @@ pub fn apply_language(settings: &Settings) {
         _ => !sys::system_german(),
     };
     airplay::lang::set_english(en);
-}
-
-/// Zeile ins app.log schreiben (für Hintergrund-Threads)
-pub fn log_line(dir: &std::path::Path, msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app.log")) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = writeln!(f, "[{t}] {msg}");
-    }
 }
 
 /// Rahmen für eine Modellkennung: exakte Maße und gespeicherte Farbe, sonst Bauform aus der Kennung.
@@ -242,9 +233,9 @@ fn mods_bits(m: egui::Modifiers) -> u8 {
 fn shortcut_taken(mods: u8, vk: u16, other: (u8, u16)) -> bool {
     let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
     let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
-    // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste, Esc; Strg + 0, F, Komma, Q, W, H
+    // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste, Esc, Pfeil hoch/runter; Strg + 0, F, Komma, Q, W, H
     // sowie Strg + I (Leistungsanzeige) und Strg + T (immer im Vordergrund)
-    (mods, vk) == other || (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08 | 0x1B)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48 | 0x49 | 0x54))
+    (mods, vk) == other || (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08 | 0x1B | 0x26 | 0x28)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48 | 0x49 | 0x54))
 }
 
 /// Verschiebung/Skalierung des Inhalts bei der Minimier-Animation (`v` = 1 normal, 0 ganz minimiert):
@@ -377,7 +368,7 @@ pub struct App {
     client_name: Option<String>,
     connected: bool,
     problem: Option<String>,
-    update: update::Shared,
+    update: update::Updater,
     stream_h265: bool,
     hevc_broken: bool,
     hevc_ok: bool,
@@ -453,6 +444,11 @@ impl App {
         let start_shape = settings.last_model.clone().map(|id| model_shape(&id, &settings, Shape::DEFAULT.aspect)).unwrap_or(Shape::DEFAULT);
         let wake_ctx = ctx.clone();
         let worker = video::Worker::start(move || wake_ctx.request_repaint());
+        let updater = {
+            let dir = settings.dir.clone();
+            let ctx = ctx.clone();
+            update::Updater::start(settings.updates, move |m| log_line(&dir, m), move || ctx.request_repaint())
+        };
         let hevc_ok = decoder::hevc_available();
         settings.log(&format!("Start ({}, H.265: {})", sys::os_version(), if hevc_ok { "ja" } else { "nein" }));
         Self {
@@ -525,7 +521,7 @@ impl App {
             client_name: None,
             connected: false,
             problem: None,
-            update: Arc::new(Mutex::new(update::State::None)),
+            update: updater,
             stream_h265: false,
             hevc_broken: false,
             hevc_ok,
@@ -577,8 +573,13 @@ impl App {
         self.start_android();
         let ctx = self.ctx.clone();
         sys::watch_usb(self.usb.clone(), move || ctx.request_repaint());
-        if self.settings.updates {
-            self.check_for_update();
+        if crate::absturz::restarted() {
+            self.pair_note = Some((
+                tr("SynqX wurde neu gestartet", "SynqX was restarted").into(),
+                tr("Es gab einen Fehler. Bitte am Handy neu verbinden.", "There was a problem. Please reconnect on your phone.").into(),
+                Instant::now(),
+            ));
+            self.settings.log("Neustart nach Absturz");
         }
         if !self.settings.setup_done {
             self.open_setup();
@@ -593,7 +594,7 @@ impl App {
     fn layout(&self) -> Layout {
         let mut l = Layout::new(self.win.x, self.win.y, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
-        l.update = self.video.is_none() && self.update_text().is_some();
+        l.update = self.video.is_none() && self.update.text().is_some();
         l.pair = self.pair_qr.is_some();
         if self.mini {
             l.set_mini();
@@ -1317,9 +1318,7 @@ impl App {
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
-                        if self.settings.updates {
-                            self.check_for_update();
-                        }
+                        self.update.set_enabled(self.settings.updates);
                     }
                     (7, o) => self.settings.h265 = o == 1,
                     (8, o) => {
@@ -1544,78 +1543,6 @@ impl App {
             self.save_window();
             self.ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-    }
-
-    // -----------------------------------------------------------------------
-    // Updates
-    // -----------------------------------------------------------------------
-
-    fn update_text(&self) -> Option<String> {
-        match &*self.update.lock().ok()? {
-            update::State::Available(v, _) if english() => Some(format!("Install update {v}")),
-            update::State::Available(v, _) => Some(format!("Update auf {v} installieren")),
-            update::State::Downloading(v) if english() => Some(format!("Downloading update {v} …")),
-            update::State::Downloading(v) => Some(format!("Update {v} wird geladen …")),
-            update::State::Installing => Some(tr("Update wird installiert …", "Installing update …").into()),
-            update::State::Failed(_) => Some(tr("Update fehlgeschlagen – nochmal versuchen", "Update failed – try again").into()),
-            update::State::None => None,
-        }
-    }
-
-    fn check_for_update(&self) {
-        let shared = self.update.clone();
-        let wake = self.wake();
-        let log_dir = self.settings.dir.clone();
-        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            let msg = match update::check() {
-                Ok(Some((v, url))) => {
-                    if let Ok(mut s) = shared.lock() {
-                        *s = update::State::Available(v.clone(), url);
-                    }
-                    format!("Update verfügbar: {v} (installiert: {})", update::VERSION)
-                }
-                Ok(None) => format!("Version {} ist aktuell", update::VERSION),
-                Err(e) => format!("Update-Prüfung: {e}"),
-            };
-            log_line(&log_dir, &msg);
-            wake();
-        });
-    }
-
-    fn start_update(&mut self) {
-        let (url, version, failed) = match &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
-            update::State::Available(v, u) => (Some(u.clone()), v.clone(), false),
-            update::State::Failed(_) => (None, String::new(), true),
-            _ => (None, String::new(), false),
-        };
-        let Some(url) = url else {
-            if failed {
-                if let Ok(mut s) = self.update.lock() {
-                    *s = update::State::None;
-                }
-                self.check_for_update();
-            }
-            return;
-        };
-        if let Ok(mut s) = self.update.lock() {
-            *s = update::State::Downloading(version.clone());
-        }
-        self.settings.log(&format!("Update {version} wird geladen"));
-        let shared = self.update.clone();
-        let wake = self.wake();
-        let log_dir = self.settings.dir.clone();
-        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-            let (state, msg) = match update::download_and_run(&url) {
-                Ok(()) => (update::State::Installing, "Update wird installiert, SynqX startet neu".to_string()),
-                Err(e) => (update::State::Failed(e.clone()), format!("Update fehlgeschlagen: {e}")),
-            };
-            log_line(&log_dir, &msg);
-            if let Ok(mut s) = shared.lock() {
-                *s = state;
-            }
-            wake();
-        });
     }
 
     // -----------------------------------------------------------------------
@@ -2150,7 +2077,7 @@ impl App {
                 self.start_bridge();
             }
         }
-        if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Installing) {
+        if self.update.installing() {
             self.quit();
         }
     }
@@ -2264,7 +2191,7 @@ impl App {
         if l.mini_exit_hit(p) {
             self.exit_mini();
         } else if l.update_rect().is_some_and(|r| r.contains(p)) {
-            self.start_update();
+            self.update.install();
         } else if let Some(b) = l.button_at(p) {
             self.press(b);
         } else if self.pair_qr.is_some() && self.menu.is_none() {
@@ -2323,6 +2250,11 @@ impl App {
             }
             return;
         }
+        // Pfeil hoch / runter: lauter / leiser
+        if mods == 0 && matches!(vk, 0x26 | 0x28) {
+            self.change_volume(if vk == 0x26 { 0.05 } else { -0.05 });
+            return self.show_toast(format!("{} {:.0} %", tr("Lautstärke", "Volume"), self.volume * 100.0));
+        }
         if mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0 {
             match vk {
                 0x4D => {
@@ -2356,10 +2288,15 @@ impl App {
             self.resize_centered(s);
             self.save_window();
         } else if !resize && self.layout().button_at(self.mouse) == Some(Button::Volume) {
-            self.volume = (self.volume + notches * 0.05).clamp(0.0, 1.0);
-            self.muted = false;
-            self.apply_volume();
+            self.change_volume(notches * 0.05);
         }
+    }
+
+    /// Lauter (+) oder leiser (−), hebt „stumm“ auf
+    fn change_volume(&mut self, by: f32) {
+        self.volume = (self.volume + by).clamp(0.0, 1.0);
+        self.muted = false;
+        self.apply_volume();
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -2477,7 +2414,8 @@ impl App {
         // Tastatur und Mausrad
         for ev in events {
             match ev {
-                Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
+                // gehaltene Taste: nur die Lautstärke läuft weiter, Umschalter reagieren einmal
+                Event::Key { key, pressed: true, repeat, modifiers, .. } if !repeat || matches!(key, Key::ArrowUp | Key::ArrowDown) => {
                     let capturing = self.menu.as_ref().is_some_and(|m| m.capture);
                     if typing && !capturing {
                         continue;
@@ -2674,7 +2612,7 @@ impl App {
             crop: self.crop,
             message: self.message(),
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
-            update: if self.video.is_none() { self.update_text() } else { None },
+            update: if self.video.is_none() { self.update.text() } else { None },
             update_hover: layout.update_rect().is_some_and(|r| r.contains(self.mouse)),
             pair_hover: self.pair_qr.is_some() && self.menu.is_none() && layout.pair_close_hit(self.mouse),
             // kurze Rückmeldung (Strg + I / Strg + T) vor dem Verbindungs-Hinweis
@@ -2753,7 +2691,7 @@ impl App {
         if let Some(d) = self.perf_wait() {
             wait = wait.min(d);
         }
-        if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || self.pair_qr.is_some() || (self.connected && self.video.is_none()) || self.update_text().is_some() {
+        if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || self.pair_qr.is_some() || (self.connected && self.video.is_none()) || self.update.text().is_some() {
             wait = wait.min(Duration::from_secs(1));
         }
         self.ctx.request_repaint_after(wait);

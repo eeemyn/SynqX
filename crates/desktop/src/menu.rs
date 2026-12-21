@@ -119,7 +119,7 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
         (tr("Mini-Modus verlassen", "Exit mini mode"), tr("Doppelklick", "Double-click").into()),
         (tr("Präsentationsmodus an / aus", "Presentation mode on / off"), present.to_string()),
         (tr("Einstellungen", "Settings"), format!("{ctrl} + ,")),
-        (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊").into()),
+        (tr("Lautstärke", "Volume"), tr("↑ ↓ · Mausrad auf 🔊", "↑ ↓ · Wheel on 🔊").into()),
         (tr("Ton an / aus", "Mute / unmute"), "M".into()),
         (tr("Leistungsanzeige an / aus", "Performance overlay on / off"), format!("{ctrl} + I")),
         (tr("Immer im Vordergrund an / aus", "Always on top on / off"), format!("{ctrl} + T")),

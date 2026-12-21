@@ -371,7 +371,7 @@ static void cb_audio_set_volume(void *cls, float volume) {
 }
 
 static void cb_display_pin(void *cls, char *pin) {
-    logf_("PIN: %s", pin);
+    logf_("PIN wird angezeigt"); /* die PIN selbst nicht ins Protokoll (landet im Fehlerbericht) */
     send_msg(MSG_PIN, pin, (uint32_t) strlen(pin));
 }
 

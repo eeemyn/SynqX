@@ -1938,7 +1938,7 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
         (tr("An Bildschirm anpassen", "Fit to screen"), tr("Strg + F", "Ctrl + F")),
         (tr("Fenstergröße zurücksetzen", "Reset window size"), tr("Strg + 0", "Ctrl + 0")),
         (tr("Einstellungen", "Settings"), tr("Strg + ,", "Ctrl + ,")),
-        (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊")),
+        (tr("Lautstärke", "Volume"), tr("↑ ↓ · Mausrad auf 🔊", "↑ ↓ · Wheel on 🔊")),
         (tr("Ton an / aus", "Mute / unmute"), "M"),
     ]
     .into_iter()

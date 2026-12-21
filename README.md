@@ -61,7 +61,7 @@ floating window that looks exactly like your phone. View only – no remote cont
   sight until you need them (Ctrl + P or Settings → Window, shortcut adjustable).
 - **Easy start** – a short setup guide on first start checks the network and firewall for you; one click creates an
   **error report** (ZIP) you can send if something goes wrong.
-- **Automatic updates** with one click. English and German.
+- **Automatic updates** with one click, verified with the SHA256 checksum of the release. English and German.
 - **Windows and Linux** – one release, two downloads, the same features.
 
 ### Installation (Windows)
@@ -132,7 +132,7 @@ Developer options → **Wireless debugging** → "Pair device with QR code" → 
 | Space | Pause |
 | M | Mute / unmute |
 | F11 or double-click | Full screen (Esc to exit) |
-| Mouse wheel over the speaker icon | Volume |
+| Arrow up / down, or mouse wheel over the speaker icon | Volume |
 
 On Linux, **Ctrl + Q** quits.
 
@@ -229,7 +229,7 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
   unsichtbar, bis man sie braucht (Strg + P oder Einstellungen → Fenster, Kürzel änderbar).
 - **Einfacher Start:** Eine kurze Einrichtungshilfe prüft beim ersten Start Netzwerk und Firewall; per Klick entsteht
   ein **Fehlerbericht** (ZIP), den man bei Problemen schicken kann.
-- **Automatische Updates** per Klick. Deutsch und Englisch.
+- **Automatische Updates** per Klick, geprüft mit der SHA256-Prüfsumme des Releases. Deutsch und Englisch.
 - **Windows und Linux:** ein Release, zwei Downloads, dieselben Funktionen.
 
 ### Installieren (Windows)
@@ -301,7 +301,7 @@ Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code kopp
 | Leertaste | Pause |
 | M | Ton an / aus |
 | F11 oder Doppelklick | Vollbild (Esc beendet) |
-| Mausrad über dem Lautsprecher-Symbol | Lautstärke |
+| Pfeil hoch / runter oder Mausrad über dem Lautsprecher-Symbol | Lautstärke |
 
 Unter Linux beendet **Strg + Q** die App.
 

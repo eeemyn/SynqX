@@ -96,6 +96,11 @@ jobs:
         shell: cmd
         run: call paket\paket-bauen.bat
 
+      # Unit tests of the Windows app (window logic, settings, updater, sound)
+      - name: Tests (Windows parts)
+        shell: cmd
+        run: cargo test -p app -p airplay -p android -p audio -p decoder
+
       - name: SHA256 checksum
         shell: pwsh
         run: |
@@ -152,7 +157,7 @@ jobs:
         run: bash paket/unix-bauen.sh
 
       - name: Tests (Linux parts)
-        run: SYNQX_FFMPEG="$HOME/synqx-deps" cargo test --release -p synqx-desktop -p decoder -p audio
+        run: SYNQX_FFMPEG="$HOME/synqx-deps" cargo test --release -p synqx-desktop -p decoder -p audio -p airplay -p android
 
       - uses: actions/upload-artifact@v4
         with:

@@ -3,6 +3,7 @@
 //!
 //! Enthalten: app.log, airplay.log (auch die älteren .alt.log), einstellungen.txt und info.txt.
 //! NICHT enthalten: gekoppelte_iphones.txt und server.pem (Schlüssel) – die bleiben privat.
+//! Auch die PIN wird in den Protokollen unkenntlich gemacht.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -108,7 +109,7 @@ pub fn create(data_dir: &Path, extra: &[String]) -> std::io::Result<PathBuf> {
     let mut entries = vec![("info.txt".to_string(), info.into_bytes())];
     for f in FILES {
         if let Ok(data) = fs::read(data_dir.join(f)) {
-            entries.push((f.to_string(), data));
+            entries.push((f.to_string(), airplay::mask_pins(&data)));
         }
     }
     let dos_time = (h << 11) | (mi << 5) | (s / 2);
@@ -140,12 +141,12 @@ mod tests {
     fn bericht_ohne_schluessel() {
         let dir = std::env::temp_dir().join(format!("synqx-bericht-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("app.log"), "log").unwrap();
+        fs::write(dir.join("app.log"), "log\nPIN: 4711\n").unwrap();
         fs::write(dir.join("server.pem"), "GEHEIM").unwrap();
         let p = create(&dir, &[]).unwrap();
         let bytes = fs::read(&p).unwrap();
         let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("app.log") && !text.contains("GEHEIM"));
+        assert!(text.contains("app.log") && !text.contains("GEHEIM") && !text.contains("4711"));
         let _ = fs::remove_file(p);
         let _ = fs::remove_dir_all(dir);
     }
