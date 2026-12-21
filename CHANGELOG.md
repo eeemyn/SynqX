@@ -39,6 +39,9 @@
   - Other devices on the Wi-Fi can still find the PC while an iPhone is on the cable.
   - The AirPlay service also starts when the PC has no network at all yet.
   - USB priority now also works on Linux.
+- **New: USB cable without Personal Hotspot (Windows 11).** iPads without cellular can now mirror over the cable too. Turn
+  it on under Settings → Connection. No third-party driver is needed. While it is on, Windows cannot import photos from
+  the device over the cable; turning it off restores everything.
 - The performance overlay (Ctrl + I) shows whether the picture comes over USB or Wi-Fi/LAN.
 - **Android connection rebuilt.** If the connection drops, the last picture stays and SynqX finds the
   phone again by itself. Pull the cable and it continues over Wi-Fi (once paired); plug it back in and it returns to USB.
@@ -93,6 +96,9 @@
   - Andere Geräte im WLAN finden den PC auch dann, wenn ein iPhone am Kabel hängt.
   - Der AirPlay-Dienst startet auch, wenn der PC noch gar kein Netzwerk hat.
   - Der USB-Vorrang gilt jetzt auch unter Linux.
+- **Neu: USB-Kabel ohne Persönlichen Hotspot (Windows 11).** Damit spiegeln auch iPads ohne Mobilfunk übers Kabel.
+  Einschalten unter Einstellungen → Verbindung. Ein fremder Treiber ist nicht nötig. Solange es an ist, kann Windows über
+  das Kabel keine Fotos vom Gerät importieren; beim Ausschalten wird alles zurückgesetzt.
 - Die Leistungsanzeige (Strg + I) zeigt, ob das Bild über USB oder WLAN/LAN kommt.
 - **Android-Verbindung neu gebaut.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
   findet das Handy von selbst wieder. Kabel gezogen: weiter über WLAN (wenn einmal gekoppelt); wieder eingesteckt:

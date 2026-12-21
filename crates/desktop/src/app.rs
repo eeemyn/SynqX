@@ -2705,7 +2705,7 @@ impl App {
             Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
             Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
             // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
-            plugged @ Cable::Plugged { device, .. } => {
+            plugged @ (Cable::Plugged { device, .. } | Cable::Helper { device, .. }) => {
                 let who = if device == Device::IPad { "iPad" } else { "iPhone" };
                 Wait::new(Usb, if en { format!("Waiting for {who} …") } else { format!("Warte auf {who} …") }, plugged.hint(false).unwrap_or_default())
             }

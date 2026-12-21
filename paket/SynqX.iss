@@ -86,6 +86,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""S
 ; Android kabellos: adb sucht Handys per mDNS im WLAN (nur privates Netz)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\android\adb.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX Android"" dir=in action=allow program=""{app}\android\adb.exe"" enable=yes profile=private"; Flags: runhidden
+; Kabel ohne Hotspot: nur wenn es eingeschaltet ist, den Dienst auf die neue Version bringen
+Filename: "{app}\synqx-kabel.exe"; Parameters: "aktualisieren"; Flags: runhidden
 Filename: "{app}\SynqX.exe"; Description: "{cm:StartNow}"; Flags: nowait postinstall skipifsilent
 ; automatisches Update aus der App (still): danach die App wieder starten
 Filename: "{app}\SynqX.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
@@ -94,9 +96,12 @@ Filename: "{app}\SynqX.exe"; Flags: nowait runasoriginaluser; Check: WizardSilen
 Type: files; Name: "{app}\sprache.txt"
 
 [UninstallRun]
+; Kabel ohne Hotspot: Dienst entfernen und das iPad/iPhone zurücksetzen (tut nichts, wenn es nie an war)
+Filename: "{app}\synqx-kabel.exe"; Parameters: "entfernen"; Flags: runhidden skipifdoesntexist; RunOnceId: "KabelWeg"
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im airplay-bridge.exe"; Flags: runhidden; RunOnceId: "KillBridge"
 Filename: "{app}\android\adb.exe"; Parameters: "kill-server"; Flags: runhidden skipifdoesntexist; RunOnceId: "KillAdb"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SynqX AirPlay"""; Flags: runhidden; RunOnceId: "DelFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SynqX AirPlay USB"""; Flags: runhidden; RunOnceId: "DelFirewallUsb"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SynqX Android"""; Flags: runhidden; RunOnceId: "DelFirewallAndroid"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden; RunOnceId: "DelFirewallProg"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\android\adb.exe"""; Flags: runhidden; RunOnceId: "DelFirewallAdb"

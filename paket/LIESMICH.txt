@@ -13,6 +13,12 @@ Wenn das iPhone/iPad „SynqX“ nicht findet
 - Windows-Einstellungen → Netzwerk und Internet → dein Netzwerk → Netzwerkprofil „Privat“.
   (In „öffentlichen“ Netzen ist der Empfang aus Sicherheitsgründen gesperrt.)
 
+iPhone/iPad per USB-Kabel
+- Windows 11, ohne Hotspot (auch iPads ohne Mobilfunk): Einstellungen → Verbindung → „Kabel ohne Hotspot einschalten“,
+  Gerät entsperren und anstecken. Solange es an ist, geht der Fotoimport von Windows über das Kabel nicht.
+- Mit Persönlichem Hotspot: am Gerät einschalten, am PC „Apple-Geräte“ (Microsoft Store) installieren, anstecken.
+Sobald SynqX „USB-Kabel bereit“ zeigt, wie oben verbinden.
+
 Android-Handy (per USB-Kabel)
 1. Am Handy: Einstellungen → Über das Telefon → 7× auf „Build-Nummer“ tippen.
 2. Einstellungen → System → Entwickleroptionen → „USB-Debugging“ einschalten.

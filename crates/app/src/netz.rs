@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use airplay::cable::{self, Cable, Device};
+use crate::kabel::{self, Switch, Work};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
@@ -99,14 +100,15 @@ fn usb_cards() -> UsbCards {
                 let cable = ad.IfType == IF_TYPE_ETHERNET_CSMACD
                     && !ad.FirstGatewayAddress.is_null()
                     && !["Bluetooth", "Hyper-V", "Virtual", "WSL", "vEthernet"].iter().any(|v| desc.contains(v));
-                if ad.OperStatus == IfOperStatusUp && (apple || cable) {
+                let ethernet = ad.IfType == IF_TYPE_ETHERNET_CSMACD;
+                if ad.OperStatus == IfOperStatusUp && (apple || ethernet) {
                     let mut u = ad.FirstUnicastAddress;
                     while !u.is_null() {
                         let sa = (*u).Address.lpSockaddr;
                         if !sa.is_null() && (*sa).sa_family == AF_INET {
                             let ip = u32::from_be((*(sa as *const SOCKADDR_IN)).sin_addr.S_un.S_addr);
                             // 169.254.x.x ist nur eine Notadresse: der Hotspot hat noch keine vergeben
-                            if (apple && ip >> 16 != 0xa9fe) || cable::is_hotspot_ip(ip.to_be_bytes()) {
+                            if (apple && ip >> 16 != 0xa9fe) || (cable && cable::is_hotspot_ip(ip.to_be_bytes())) || cable::is_helper_ip(ip.to_be_bytes()) {
                                 out.ready.push(ad.AdapterName.to_string().unwrap_or_default().to_uppercase());
                                 break;
                             }
@@ -147,6 +149,7 @@ fn cable_state() -> Cable {
         return Cable::Ready;
     }
     match usb_device() {
+        Some(device) if kabel::switch() == Switch::On && kabel::work() != Work::Idle => Cable::Helper { device, failed: kabel::work() == Work::Failed },
         Some(device) => Cable::Plugged { device, adapter: cards.adapter },
         None => Cable::None,
     }
@@ -159,7 +162,8 @@ pub fn watch(shared: Shared, usb: Arc<cable::Shared>, wake: impl Fn() + Send + '
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut round = 0u32;
         loop {
-            let mut changed = usb.set(cable_state());
+            let mut changed = kabel::poll();
+            changed |= usb.set(cable_state());
             if changed || round >= 15 {
                 round = 0;
             }

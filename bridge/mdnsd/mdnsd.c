@@ -134,6 +134,12 @@ static int mdns_is_hotspot(uint32_t addr)
     return (ntohl(addr) & 0xfffffff0u) == 0xac140a00u;
 }
 
+/* 192.168.237.1: Adresse des PCs am Kabel ohne Hotspot, vergeben von synqx-kabel (crates/kabel) */
+static int mdns_is_kabel(uint32_t addr)
+{
+    return ntohl(addr) == 0xc0a8ed01u;
+}
+
 static int mdns_put_u8(mdns_packet_t *packet, unsigned int value)
 {
     if (packet->length + 1 > sizeof(packet->bytes)) {
@@ -538,9 +544,9 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
             }
             int apple = wcsstr(a->Description, L"Apple Mobile Device") != NULL;
             int cable = a->IfType == IF_TYPE_ETHERNET_CSMACD && !wcsstr(a->Description, L"Bluetooth");
-            int skip = wcsstr(a->Description, L"Hyper-V") || wcsstr(a->Description, L"Virtual") ||
-                       wcsstr(a->Description, L"WSL") || wcsstr(a->Description, L"vEthernet") ||
-                       a->FirstGatewayAddress == NULL;
+            int virt = wcsstr(a->Description, L"Hyper-V") || wcsstr(a->Description, L"Virtual") ||
+                       wcsstr(a->Description, L"WSL") || wcsstr(a->Description, L"vEthernet");
+            int skip = virt || a->FirstGatewayAddress == NULL;
             for (PIP_ADAPTER_UNICAST_ADDRESS u = a->FirstUnicastAddress; u && n < max; u = u->Next) {
                 struct sockaddr_in *sin = (struct sockaddr_in *) u->Address.lpSockaddr;
                 uint32_t host = ntohl(sin->sin_addr.s_addr);
@@ -548,7 +554,9 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
                     continue;
                 }
                 /* USB: Apples Treiber, sonst (anderer Treiber, z. B. NCM) am Hotspot-Netz erkannt */
-                int usb = apple || (cable && !skip && mdns_is_hotspot(sin->sin_addr.s_addr));
+                int usb = apple || (cable && !skip && mdns_is_hotspot(sin->sin_addr.s_addr)) ||
+                          /* ohne Hotspot: hat absichtlich kein Gateway */
+                          (cable && !virt && mdns_is_kabel(sin->sin_addr.s_addr));
                 if (skip && !usb) {
                     continue;
                 }

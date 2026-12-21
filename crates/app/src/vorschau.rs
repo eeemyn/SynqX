@@ -170,6 +170,7 @@ fn menue(seite: u8, schritt: u8) -> MenuState {
         fw_ok: Some(false),
         airplay_name: "SynqX".into(),
         android_paused: false,
+        cable: Default::default(),
     }
 }
 

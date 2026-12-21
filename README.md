@@ -52,8 +52,8 @@ floating window that looks exactly like your device. View only – no remote con
 - **Rotates automatically** with your phone; photos and videos fill the window.
 - **Android via USB or Wi-Fi** – plug in the phone or pair once with a QR code. Picture and, from
   Android 11, sound.
-- **iPhone via USB cable** – with Personal Hotspot, AirPlay runs over the cable instead of Wi-Fi. (Wi-Fi-only iPads have
-  no Personal Hotspot and connect over Wi-Fi.)
+- **iPhone and iPad via USB cable** – AirPlay runs over the cable instead of Wi-Fi, with Personal Hotspot or, on
+  Windows 11, without it. That way Wi-Fi-only iPads can use the cable too.
 - **Secure by default** – PIN on first connection, paired devices are remembered, only works in private networks.
 - **Polished, minimal UI** in an Apple-like style with smooth spring animations, full screen, pause,
   tray icon and keyboard shortcuts.
@@ -97,9 +97,19 @@ compositing …). Settings and logs are in `~/.config/SynqX`.
 <details>
 <summary><b>iPhone or iPad via USB cable</b></summary>
 
-The cable needs **Personal Hotspot**. iPads without cellular do not have it; use Wi-Fi with them.
+There are two ways. With **Personal Hotspot** it works on Windows and Linux. **Without hotspot** it needs Windows 11 and
+also works with iPads without cellular.
 
-**Windows:**
+**Windows 11, without hotspot:**
+1. In SynqX: Settings → **Connection** → **Turn on cable without hotspot**. Windows asks for administrator rights once.
+2. Unlock the device and plug in the cable. The first time takes up to a minute.
+3. Once SynqX shows "USB cable ready", connect via Screen Mirroring as usual.
+
+SynqX sets up a small Windows service for this (`SynqXKabel`). It uses only drivers that come with Windows; no third-party
+driver is installed. While it is on, Windows cannot import photos from the device over the cable. Turning it off in the
+same place (unplug the device first) or uninstalling SynqX restores everything. So far tested with an iPad (10th generation).
+
+**Windows, with Personal Hotspot:**
 1. Install **Apple Devices** (Microsoft Store) or iTunes for the USB driver.
 2. Device: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
    SynqX shows on the waiting screen what is still missing.
@@ -180,6 +190,7 @@ FFmpeg packages of the system (e.g. `libavcodec-dev libswscale-dev`) and `airpla
 | `crates/airplay` | Starts the AirPlay service and reads its messages |
 | `crates/android` | Android mirroring via adb and scrcpy-server |
 | `crates/decoder` | Video decoding: Windows Media Foundation (GPU); Linux FFmpeg |
+| `crates/kabel` | Windows service for the USB cable without Personal Hotspot (`synqx-kabel.exe`, off by default) |
 | `crates/audio` | Audio output: WASAPI (Windows), [cpal](https://github.com/RustAudio/cpal) (Linux: ALSA/PulseAudio/PipeWire) |
 | `paket/` | Windows installer (Inno Setup), `unix-bauen.sh` for the Linux AppImage |
 | `.github/workflows/build.yml` | Builds both downloads on GitHub Actions and attaches them with their SHA256 checksums to one draft release |
@@ -230,8 +241,8 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
   quer. Ältere und künftige iPads bekommen einen passenden allgemeinen Rahmen.
 - **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt.
 - **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
-- **iPhone per USB-Kabel:** mit persönlichem Hotspot läuft AirPlay über das Kabel statt übers WLAN. (Reine
-  WLAN-iPads haben keinen Hotspot und verbinden sich übers WLAN.)
+- **iPhone und iPad per USB-Kabel:** AirPlay läuft über das Kabel statt übers WLAN, mit persönlichem Hotspot oder unter
+  Windows 11 auch ohne. So können auch iPads ohne Mobilfunk das Kabel nutzen.
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
 - **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
 - **Mini-Modus:** kleines randloses Fenster in einer Ecke, das nur das Bild zeigt, z. B. für ein Video nebenbei
@@ -275,9 +286,20 @@ Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.
 <details>
 <summary><b>iPhone oder iPad per USB-Kabel</b></summary>
 
-Übers Kabel geht es nur mit **Persönlichem Hotspot**. iPads ohne Mobilfunk haben ihn nicht, dort bitte WLAN nutzen.
+Es gibt zwei Wege. Mit **Persönlichem Hotspot** geht es unter Windows und Linux. **Ohne Hotspot** braucht es Windows 11
+und klappt auch mit iPads ohne Mobilfunk.
 
-**Windows:**
+**Windows 11, ohne Hotspot:**
+1. In SynqX: Einstellungen → **Verbindung** → **Kabel ohne Hotspot einschalten**. Windows fragt einmal nach Adminrechten.
+2. Gerät entsperren und Kabel anstecken. Beim ersten Mal dauert es bis zu einer Minute.
+3. Sobald SynqX „USB-Kabel bereit“ zeigt, wie gewohnt über die Bildschirmsynchronisierung verbinden.
+
+SynqX richtet dafür einen kleinen Windows-Dienst ein (`SynqXKabel`). Er nutzt nur Treiber, die Windows schon mitbringt,
+ein fremder Treiber wird nicht installiert. Solange er an ist, kann Windows über das Kabel keine Fotos vom Gerät
+importieren. Ausschalten an derselben Stelle (Gerät vorher abziehen) oder das Deinstallieren von SynqX setzt alles
+zurück. Bisher getestet mit einem iPad (10. Generation).
+
+**Windows, mit Persönlichem Hotspot:**
 1. Am PC **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (USB-Treiber).
 2. Gerät: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
    SynqX sagt auf dem Warte-Bildschirm, was noch fehlt.

@@ -117,10 +117,15 @@ fn reg_text(name: &str) -> Option<String> {
     }
 }
 
+/// Build-Nummer von Windows (ab 22000 = Windows 11)
+pub fn windows_build() -> u32 {
+    reg_text("CurrentBuildNumber").and_then(|b| b.parse().ok()).unwrap_or(0)
+}
+
 fn windows_version() -> String {
     let product = reg_text("ProductName").unwrap_or_else(|| "Windows".into());
     let display = reg_text("DisplayVersion").unwrap_or_default();
-    let build: u32 = reg_text("CurrentBuildNumber").and_then(|b| b.parse().ok()).unwrap_or(0);
+    let build = windows_build();
     // Windows 11 meldet sich in der Registry noch als „Windows 10“ (Build ab 22000 = Windows 11)
     let product = if build >= 22000 { product.replace("Windows 10", "Windows 11") } else { product };
     format!("{product} {display} (Build {build})")
@@ -163,6 +168,14 @@ pub fn create(data_dir: &Path, extra: &[String]) -> std::io::Result<PathBuf> {
     for f in FILES {
         if let Ok(d) = fs::read(data_dir.join(f)) {
             entries.push((f.to_string(), airplay::mask_pins(&d)));
+        }
+    }
+    // Protokoll des Hilfsprogramms „Kabel ohne Hotspot“ (liegt neben seinem Programm, siehe crates/kabel)
+    if let Some(dir) = std::env::var_os("ProgramFiles") {
+        for f in ["kabel.log", "kabel.alt.log"] {
+            if let Ok(d) = fs::read(Path::new(&dir).join("SynqX-Kabel").join(f)) {
+                entries.push((f.to_string(), d));
+            }
         }
     }
     // DOS-Zeit: Bits Stunde/Minute/Sekunde÷2 bzw. Jahr−1980/Monat/Tag

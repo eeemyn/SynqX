@@ -29,6 +29,7 @@ echo [3/5] Dateien zusammenstellen ...
 if exist paket\dist rmdir /s /q paket\dist
 mkdir paket\dist
 copy /y target\paket\release\SynqX.exe paket\dist\ >nul || goto fehler
+copy /y target\paket\release\synqx-kabel.exe paket\dist\ >nul || goto fehler
 copy /y bridge\build\airplay-bridge.exe paket\dist\ >nul || goto fehler
 REM alle DLLs, die der AirPlay-Dienst aus MSYS2 braucht (rekursiv, per objdump)
 "%BASH%" -lc "bash paket/dlls-sammeln.sh bridge/build/airplay-bridge.exe paket/dist"

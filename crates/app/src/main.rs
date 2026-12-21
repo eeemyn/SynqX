@@ -18,6 +18,7 @@
 mod absturz;
 mod anim;
 mod bericht;
+mod kabel;
 mod leistung;
 mod modelle;
 mod netz;
@@ -1514,6 +1515,18 @@ impl App {
             self.lost = None;
             self.dirty = true;
         }
+        let cable = kabel::switch();
+        if let Some(m) = self.menu.as_mut().filter(|m| m.cable != cable) {
+            m.cable = cable;
+            self.dirty = true;
+        }
+        if let Some(note) = kabel::take_note() {
+            self.settings.log(&format!("Kabel ohne Hotspot: {note}"));
+            if let Some(m) = self.menu.as_mut() {
+                m.note = note.into();
+                self.dirty = true;
+            }
+        }
         let usb = self.usb.get();
         if usb != self.usb_logged {
             self.usb_logged = usb;
@@ -2125,6 +2138,15 @@ impl App {
                     }
                 }
             }
+            CableHelper => {
+                self.finish_name_edit(true);
+                self.settings.log("Kabel ohne Hotspot: Umschalten angefragt");
+                let note = kabel::toggle();
+                if let Some(m) = self.menu.as_mut() {
+                    m.note = note.into();
+                    m.cable = kabel::switch();
+                }
+            }
             FitScreen => {
                 self.finish_name_edit(true);
                 self.fit_screen()?;
@@ -2245,6 +2267,7 @@ impl App {
             net_name: String::new(),
             fw_ok: None,
             airplay_name: self.settings.name.clone(),
+            cable: kabel::switch(),
             android_paused: self.android.as_ref().is_some_and(|a| a.paused()),
         }
     }
@@ -2308,6 +2331,7 @@ impl App {
         let public = self.public_net.lock().ok().and_then(|n| n.clone());
         extra.push(format!("Netzwerk öffentlich: {}", public.as_deref().unwrap_or("nein")));
         extra.push(format!("USB-Kabel: {}", self.usb.get().log_text()));
+        extra.push(format!("Kabel ohne Hotspot: {}", if kabel::switch() == kabel::Switch::On { "an" } else { "aus" }));
         extra.push(format!("Android-Werkzeuge: {}", if self.android.is_some() { "ja" } else { "nein" }));
         extra.push(format!("Verbunden: {} ({})", if self.connected { "ja" } else { "nein" }, self.client_name.as_deref().unwrap_or("-")));
         extra.push(format!("H.265 verfügbar: {}", if decoder::hevc_available() { "ja" } else { "nein" }));
@@ -3135,7 +3159,7 @@ impl App {
             Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
             Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
             // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
-            plugged @ Cable::Plugged { device, .. } => {
+            plugged @ (Cable::Plugged { device, .. } | Cable::Helper { device, .. }) => {
                 let who = if device == Device::IPad { "iPad" } else { "iPhone" };
                 Wait::new(Usb, if en { format!("Waiting for {who} …") } else { format!("Warte auf {who} …") }, plugged.hint(true).unwrap_or_default())
             }

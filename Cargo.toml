@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio", "crates/desktop"]
+members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio", "crates/desktop", "crates/kabel"]
 # Windows: `cargo build --release` baut wie bisher nur die Windows-App (crates/app).
 # Linux: `cargo build --release -p synqx-desktop` (siehe paket/unix-bauen.sh).
-default-members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio"]
+default-members = ["crates/app", "crates/airplay", "crates/android", "crates/decoder", "crates/audio", "crates/kabel"]
 
 [workspace.package]
 version = "2.0.0"

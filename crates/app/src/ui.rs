@@ -10,6 +10,7 @@ use windows_numerics::Matrix3x2;
 
 use airplay::lang::{english, tr};
 
+use crate::kabel::Switch;
 use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell};
 
 const MARGIN: f32 = 28.0; // Platz für den Schatten (DIP)
@@ -1768,6 +1769,8 @@ pub enum MenuHit {
     Toggle(u8),
     Forget,
     PairAndroid,
+    /// Kabel ohne Hotspot ein- oder ausschalten
+    CableHelper,
     OpenFile,
     /// Fenstergröße zurücksetzen
     ResetSize,
@@ -1873,6 +1876,8 @@ pub struct MenuState {
     pub airplay_name: String,
     /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
     pub android_paused: bool,
+    /// Kabel ohne Hotspot: aus, an oder wird gerade umgestellt
+    pub cable: Switch,
 }
 
 /// Schritte der Einrichtungshilfe
@@ -1996,6 +2001,7 @@ fn page_blocks(page: u8) -> &'static [Block] {
             Header("iPhone und iPad", "iPhone and iPad"),
             Toggle(5),
             Action(MenuHit::Forget),
+            Action(MenuHit::CableHelper),
             Header("Android", "Android"),
             Action(MenuHit::PairAndroid),
         ],
@@ -2593,13 +2599,18 @@ unsafe fn page_icon(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
 }
 
 /// Beschriftung und Farbe einer Aktions-Zeile
-fn action_text(hit: MenuHit, present: bool, android_paused: bool) -> (&'static str, u32) {
+fn action_text(hit: MenuHit, present: bool, android_paused: bool, cable: Switch) -> (&'static str, u32) {
     match hit {
         MenuHit::FitScreen => (tr("An Bildschirm anpassen", "Fit to screen"), BLUE),
         MenuHit::ResetSize => (tr("Fenstergröße zurücksetzen", "Reset window size"), BLUE),
         MenuHit::PresentStart if present => (tr("Präsentation beenden", "Exit presentation"), BLUE),
         MenuHit::PresentStart => (tr("Präsentation starten", "Start presentation"), BLUE),
         MenuHit::PairAndroid => (pair_label(android_paused), BLUE),
+        MenuHit::CableHelper => match cable {
+            Switch::Off => (tr("Kabel ohne Hotspot einschalten …", "Turn on cable without hotspot …"), BLUE),
+            Switch::On => (tr("Kabel ohne Hotspot ausschalten …", "Turn off cable without hotspot …"), BLUE),
+            Switch::Busy => (tr("Kabel ohne Hotspot: einen Moment …", "Cable without hotspot: one moment …"), BLUE),
+        },
         MenuHit::Forget => (tr("Gekoppelte Geräte vergessen", "Forget paired devices"), RED),
         MenuHit::Setup => (tr("Einrichtungshilfe anzeigen", "Show setup guide"), BLUE),
         MenuHit::Report => (tr("Fehlerbericht erstellen …", "Create error report …"), BLUE),
@@ -2839,7 +2850,7 @@ unsafe fn draw_menu_inner(
                 text(dc, &c, t, r, brush);
             }
             _ => {
-                let (t, c) = action_text(hit, l.present, m.android_paused);
+                let (t, c) = action_text(hit, l.present, m.android_paused, m.cable);
                 brush.SetColor(&hex(c, 1.0));
                 text(dc, &body, t, rect(tl, r.top, tr_x, r.bottom), brush);
             }
@@ -3398,9 +3409,9 @@ mod tests {
             assert_eq!(n, 1, "Zeile {row} ({})", MENU_ROWS_DE[row as usize].0);
         }
         use MenuHit::*;
-        for a in [FitScreen, ResetSize, PresentStart, PairAndroid, Forget, Setup, Report, OpenFile] {
+        for a in [FitScreen, ResetSize, PresentStart, PairAndroid, CableHelper, Forget, Setup, Report, OpenFile] {
             assert_eq!(all.iter().filter(|b| **b == Block::Action(a)).count(), 1, "{a:?}");
-            assert!(!action_text(a, false, false).0.is_empty(), "{a:?}");
+            assert!(!action_text(a, false, false, Switch::Off).0.is_empty(), "{a:?}");
         }
         for k in [MiniKey, PresentKey] {
             assert_eq!(all.iter().filter(|b| **b == Block::KeyRow(k)).count(), 1, "{k:?}");
