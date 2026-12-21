@@ -1,0 +1,210 @@
+//! Vorschaubilder der Oberfläche: zeichnet echte `ui::draw`-Zustände ohne Fenster in BMP-Dateien.
+//! Damit lässt sich das Aussehen prüfen, ohne ein Handy anzuschließen:
+//!   set SYNQX_VORSCHAU=C:\Ordner  &&  cargo test -p app vorschau -- --ignored
+//! Ist die Variable nicht gesetzt, landen die Bilder in `target\vorschau`.
+
+use std::path::{Path, PathBuf};
+
+use windows::core::*;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+
+use crate::ui::{self, DrawState, Fx, Layout, MenuState, Shape};
+
+struct Flaeche {
+    d3d: ID3D11Device,
+    dc: ID2D1DeviceContext,
+    dw: IDWriteFactory,
+}
+
+impl Flaeche {
+    unsafe fn neu() -> Result<Self> {
+        let mut dev: Option<ID3D11Device> = None;
+        // ohne Grafikkarte (CI) rechnet WARP
+        let geht = [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP].into_iter().any(|t| {
+            D3D11CreateDevice(None, t, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None).is_ok()
+        });
+        assert!(geht, "kein Direct3D 11");
+        let d3d = dev.unwrap();
+        let fac: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let dc = fac.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        Ok(Flaeche { d3d, dc, dw: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? })
+    }
+
+    /// Einen Zustand zeichnen und über `hinter` (Farbe des gedachten Desktops) gelegt als BMP speichern
+    unsafe fn bild(&self, l: &Layout, st: &DrawState, hinter: [u8; 3], ziel: &Path) -> Result<()> {
+        let (w, h) = (l.w as u32, l.h as u32);
+        let mut desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let mut tex = None;
+        self.d3d.CreateTexture2D(&desc, None, Some(&mut tex))?;
+        let tex = tex.unwrap();
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let bmp = self.dc.CreateBitmapFromDxgiSurface(&tex.cast::<IDXGISurface>()?, Some(&props))?;
+        self.dc.SetTarget(&bmp);
+        self.dc.BeginDraw();
+        ui::draw(&self.dc, &self.dw, l, st)?;
+        self.dc.EndDraw(None, None)?;
+        self.dc.SetTarget(None);
+
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut lesen = None;
+        self.d3d.CreateTexture2D(&desc, None, Some(&mut lesen))?;
+        let lesen = lesen.unwrap();
+        let ctx = self.d3d.GetImmediateContext()?;
+        ctx.CopyResource(&lesen, &tex);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&lesen, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        let groesse = 54 + (w * h * 4) as usize;
+        let mut aus = Vec::with_capacity(groesse);
+        aus.extend_from_slice(b"BM");
+        for v in [groesse as u32, 0, 54, 40, w, (h as i32).wrapping_neg() as u32, 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0] {
+            aus.extend_from_slice(&v.to_le_bytes());
+        }
+        for y in 0..h as usize {
+            let zeile = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4);
+            for p in zeile.chunks_exact(4) {
+                let rest = 255 - p[3] as u32;
+                for i in 0..3 {
+                    aus.push((p[i] as u32 + hinter[2 - i] as u32 * rest / 255).min(255) as u8);
+                }
+                aus.push(255);
+            }
+        }
+        ctx.Unmap(&lesen, 0);
+        std::fs::write(ziel, aus).unwrap();
+        Ok(())
+    }
+}
+
+fn fx(menue: bool) -> Fx {
+    Fx {
+        hover: [0.0; ui::NB],
+        press: [0.0; ui::NB],
+        tl: 0.0,
+        collapse: 0.0,
+        pause: 0.0,
+        volume: 0.8,
+        menu: menue as u8 as f32,
+        video_in: 1.0,
+        intro: 1.0,
+        seg: [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        tip: 0.0,
+    }
+}
+
+fn zustand<'a>(menue: Option<&'a MenuState>, quer: bool) -> DrawState<'a> {
+    DrawState {
+        fx: fx(menue.is_some()),
+        pair_qr: None,
+        angle: if quer { 90.0 } else { 0.0 },
+        turn: 90.0,
+        landscape: quer,
+        paused: false,
+        volume: 0.8,
+        muted: false,
+        bar_alpha: 1.0,
+        can_rotate: false,
+        tooltip: None,
+        fullscreen_on: false,
+        video: None,
+        crop: None,
+        message: ("Warte auf iPhone …".into(), "Kontrollzentrum → Bildschirmsynchronisierung → SynqX".into()),
+        pin: None,
+        menu: menue,
+        update: None,
+        update_hover: false,
+        pair_hover: false,
+        banner: None,
+        mini_hover: false,
+        mini_tip: "Mini-Modus (Strg + M)".into(),
+        present_bg: 1,
+        present_hint: 0.0,
+        perf: None,
+    }
+}
+
+fn menue(seite: u8, schritt: u8) -> MenuState {
+    MenuState {
+        name: "SynqX".into(),
+        editing: false,
+        chosen: [0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1],
+        note: String::new(),
+        hovered: None,
+        page: seite,
+        mini_key: "Strg + M".into(),
+        capture: false,
+        present_key: "Strg + P".into(),
+        capture_present: false,
+        step: schritt,
+        net_ok: Some(true),
+        net_name: "Heimnetz".into(),
+        fw_ok: Some(false),
+        airplay_name: "SynqX".into(),
+    }
+}
+
+fn form(id: &str) -> Shape {
+    let m = crate::modelle::finden(id).unwrap();
+    Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color: m.farben.get(1).copied() }
+}
+
+fn layout(skala: f32, pw: f32, form: Shape, quer: bool, m: Option<&MenuState>) -> Layout {
+    let (w, h) = Layout::window_size(skala, pw * skala, form.ratio(), quer);
+    let mut l = Layout::new(w.round(), h.round(), skala, pw * skala, form, quer, false, false);
+    if let Some(m) = m {
+        l.menu = true;
+        l.menu_page = m.page;
+        l.menu_step = m.step;
+    }
+    l
+}
+
+#[test]
+#[ignore = "schreibt Bilder; nur von Hand und in der CI"]
+fn vorschau() {
+    let ziel = std::env::var_os("SYNQX_VORSCHAU").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vorschau"));
+    std::fs::create_dir_all(&ziel).unwrap();
+    const DUNKEL: [u8; 3] = [0x1c, 0x1c, 0x1e];
+    const HELL: [u8; 3] = [0xe8, 0xea, 0xf0];
+    unsafe {
+        let f = Flaeche::neu().unwrap();
+        let handy = form("iPhone18,1");
+        let sichern = |name: &str, l: &Layout, st: &DrawState, hinter| f.bild(l, st, hinter, &ziel.join(format!("{name}.bmp"))).unwrap();
+        let l = layout(1.5, 370.0, handy, false, None);
+        sichern("warten", &l, &zustand(None, false), DUNKEL);
+        sichern("warten-hell", &l, &zustand(None, false), HELL);
+        let mut st = zustand(None, false);
+        st.pin = Some("4827".into());
+        sichern("pin", &l, &st, DUNKEL);
+        sichern("warten-quer", &layout(1.5, 370.0, handy, true, None), &zustand(None, true), DUNKEL);
+        for (name, m) in [("einstellungen", menue(0, 0)), ("tastenkuerzel", menue(1, 0)), ("einrichtung", menue(2, 1))] {
+            sichern(name, &layout(1.5, 370.0, handy, false, Some(&m)), &zustand(Some(&m), false), DUNKEL);
+            sichern(&format!("{name}-quer"), &layout(1.5, 370.0, handy, true, Some(&m)), &zustand(Some(&m), true), DUNKEL);
+        }
+    }
+}

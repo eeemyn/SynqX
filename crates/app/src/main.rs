@@ -23,6 +23,8 @@ mod netz;
 mod settings;
 mod ui;
 mod update;
+#[cfg(test)]
+mod vorschau;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
