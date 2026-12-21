@@ -58,6 +58,8 @@ pub struct Info<'a> {
     pub present_on: bool,
     pub airplay_name: String,
     pub has_android: bool,
+    /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
+    pub android_paused: bool,
 }
 
 pub const SETUP_STEPS: u8 = 3;
@@ -439,7 +441,8 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
     });
     header(ui, tr("Verbindungen", "Connections"));
     card(ui, |ui| {
-        if info.has_android && row_button(ui, tr("Android kabellos koppeln …", "Pair Android wirelessly …"), None) {
+        let pair = if info.android_paused { tr("Android wieder verbinden", "Reconnect Android") } else { tr("Android kabellos koppeln …", "Pair Android wirelessly …") };
+        if info.has_android && row_button(ui, pair, None) {
             acts.push(Action::PairAndroid);
         }
         if row_button(ui, tr("Gekoppelte Geräte vergessen", "Forget paired devices"), None) {

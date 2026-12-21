@@ -10,6 +10,15 @@
   past the top and bottom edge. It now shrinks to fit and returns to its previous size afterwards (iPhone and Android too).
 - After an iPad, an unknown phone model no longer starts with the iPad's screen shape.
 - Texts in the app mention the iPad or speak of the device.
+- **Android connection rebuilt.** If the connection drops, the last picture stays and SynqX finds the
+  phone again by itself. Pull the cable and it continues over Wi-Fi (once paired); plug it back in and it returns to USB.
+- **Android: sharper picture and cleaner sound.** The data rate is more than doubled over USB and adapts to slow Wi-Fi;
+  sound is converted with a proper filter instead of simple interpolation.
+- **Android: more phones work.** If a phone cannot handle the best settings, SynqX tries simpler ones by itself.
+- Android no longer stays invisible after an iPhone was mirroring, and their sound no longer mixes.
+- Resolution and frame rate now also apply to Android immediately. Changing the name or PIN no longer interrupts it.
+- New in Settings after disconnecting: **Reconnect Android**, without plugging in again.
+- Android phones stay awake while mirroring and charging; their own setting is restored afterwards.
 
 **Deutsch**
 - **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
@@ -22,6 +31,17 @@
   für iPhone und Android).
 - Nach einem iPad startet ein unbekanntes Handy-Modell nicht mehr mit der Bildschirmform des iPads.
 - Die Texte der App nennen auch das iPad oder sprechen vom Gerät.
+- **Android-Verbindung neu gebaut.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
+  findet das Handy von selbst wieder. Kabel gezogen: weiter über WLAN (wenn einmal gekoppelt); wieder eingesteckt:
+  zurück auf USB.
+- **Android: schärferes Bild und saubererer Ton.** Die Datenrate ist per USB mehr als doppelt so hoch und passt sich
+  langsamem WLAN an; der Ton wird mit einem richtigen Filter umgerechnet.
+- **Android: mehr Handys funktionieren.** Kommt ein Handy mit den besten Einstellungen nicht zurecht, probiert SynqX
+  von selbst einfachere.
+- Android bleibt nicht mehr unsichtbar, nachdem ein iPhone gespiegelt hat, und der Ton beider mischt sich nicht mehr.
+- Auflösung und Bildrate gelten jetzt auch für Android sofort. Name oder PIN ändern unterbricht es nicht mehr.
+- Neu in den Einstellungen nach dem Trennen: **Android wieder verbinden**, ohne neu einzustecken.
+- Android-Handys bleiben beim Spiegeln am Ladekabel wach; danach gilt wieder ihre eigene Einstellung.
 
 ## 1.7.1
 **English**

@@ -1806,6 +1806,15 @@ pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); MENU_N]
     }
 }
 
+/// Beschriftung der Android-Zeile im Menü
+fn pair_label(m: &MenuState) -> &'static str {
+    if m.android_paused {
+        tr("Android wieder verbinden", "Reconnect Android")
+    } else {
+        tr("Android kabellos koppeln …", "Pair Android wirelessly …")
+    }
+}
+
 #[derive(Clone)]
 pub struct MenuState {
     pub name: String,
@@ -1833,6 +1842,8 @@ pub struct MenuState {
     pub fw_ok: Option<bool>,
     /// Name, unter dem der PC am iPhone erscheint
     pub airplay_name: String,
+    /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
+    pub android_paused: bool,
 }
 
 /// Schritte der Einrichtungshilfe
@@ -2588,7 +2599,7 @@ unsafe fn draw_menu_inner(
                     brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
                     dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
                 }
-                let (t, c) = if hit == MenuHit::Forget { (tr("Gekoppelte Geräte vergessen", "Forget paired devices"), RED) } else { (tr("Android kabellos koppeln …", "Pair Android wirelessly …"), BLUE) };
+                let (t, c) = if hit == MenuHit::Forget { (tr("Gekoppelte Geräte vergessen", "Forget paired devices"), RED) } else { (pair_label(m), BLUE) };
                 brush.SetColor(&hex(c, 1.0));
                 text(dc, &body, t, rect(r.left + ROW_IN * u, r.top, r.right - ROW_IN * u, r.bottom), brush);
             }
