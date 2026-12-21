@@ -662,6 +662,8 @@ struct FxSprings {
     intro: anim::Spring,
     seg: [anim::Spring; ui::MENU_N],
     tip: anim::Spring,
+    page: anim::Spring,
+    pulse: anim::Spring,
 }
 
 impl FxSprings {
@@ -679,6 +681,8 @@ impl FxSprings {
             intro: z,
             seg: [z; ui::MENU_N],
             tip: z,
+            page: anim::Spring::new(1.0),
+            pulse: z,
         }
     }
 
@@ -695,6 +699,8 @@ impl FxSprings {
             intro: self.intro.v,
             seg: self.seg.map(|s| s.v),
             tip: self.tip.v,
+            page: self.page.v,
+            pulse: self.pulse.v,
         }
     }
 }
@@ -738,6 +744,10 @@ pub struct App {
     menu_ghost: Option<ui::MenuState>,
     menu_was_open: bool,
     fx: FxSprings,
+    /// Startzeit (Takt der Wellen auf dem Warte-Bildschirm)
+    started: Instant,
+    /// Windows erlaubt Animationen (Einstellungen → Bedienungshilfen)
+    animate: bool,
     /// in dieser Verbindung kam schon Ton ohne Bild
     audio_session: bool,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
@@ -960,6 +970,8 @@ impl App {
             menu_ghost: None,
             menu_was_open: false,
             fx: FxSprings::new(),
+            started: Instant::now(),
+            animate: window_animations(),
             audio_session: false,
             staging: None,
             crop_pending: false,
@@ -1503,8 +1515,10 @@ impl App {
     fn step_fx(&mut self, dt: f32) -> bool {
         let l = self.layout();
         let hovered = if self.hover { l.button_at(self.mouse.0, self.mouse.1) } else { None };
+        let pulse = self.pulse_on();
         let f = &mut self.fx;
-        let mut busy = false;
+        // Wellen laufen endlos, solange sie sichtbar sind
+        let mut busy = f.pulse.step(pulse as u8 as f32, dt, 0.6, 1.0) || pulse;
         for (i, b) in ui::BUTTONS_ALL.iter().enumerate() {
             busy |= f.hover[i].step((hovered == Some(*b)) as u8 as f32, dt, 0.28, 1.0);
             let down = self.pressed == Some(*b) && hovered == Some(*b);
@@ -1516,6 +1530,7 @@ impl App {
         busy |= f.collapse.step(self.collapsed as u8 as f32, dt, 0.42, 0.86);
         busy |= f.pause.step(self.paused as u8 as f32, dt, 0.32, 0.8);
         busy |= f.volume.step(if self.muted { 0.0 } else { self.volume }, dt, 0.25, 1.0);
+        busy |= f.page.step(1.0, dt, 0.36, 0.95);
         busy |= f.intro.step(1.0, dt, 0.6, 0.78);
         // Videobild: beim ersten Bild einblenden, beim Trennen sofort zurück
         if self.video.is_some() {
@@ -1707,10 +1722,9 @@ impl App {
             Input::Key(_, _, true) if self.menu.as_ref().is_some_and(|m| m.capture) => {}
             Input::Key(vk, _, true) if VIRTUAL_KEY(vk) == VK_ESCAPE => {}
             Input::Key(vk, mods, true) if (mods, vk) == self.settings.mini_key || (mods, vk) == self.settings.present_key => {}
-            Input::Key(vk, _, _) if self.menu.as_ref().is_some_and(|m| m.page == 1) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
-                if let Some(m) = self.menu.as_mut() {
-                    m.page = 0;
-                }
+            // Unterseite: Esc geht zurück zur Übersicht
+            Input::Key(vk, _, _) if self.menu.as_ref().is_some_and(|m| m.page != 0 && m.page != ui::PAGE_SETUP) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
+                self.menu_page(0)
             }
             Input::Key(vk, _, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.close_menu(),
             Input::Key(vk, _, _) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
@@ -2042,19 +2056,11 @@ impl App {
                 self.finish_name_edit(true);
                 self.reset_size()?;
             }
-            Shortcuts => {
+            Page(p) => {
                 self.finish_name_edit(true);
-                if let Some(m) = self.menu.as_mut() {
-                    m.page = 1;
-                    m.hovered = None;
-                }
+                self.menu_page(p);
             }
-            Back => {
-                if let Some(m) = self.menu.as_mut() {
-                    m.page = 0;
-                    m.hovered = None;
-                }
-            }
+            Back => self.menu_page(0),
             Forget => {
                 let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
                 self.settings.log("gekoppelte Geräte vergessen");
@@ -2121,6 +2127,18 @@ impl App {
         Ok(())
     }
 
+    /// Im offenen Menü auf eine andere Seite blättern (mit Übergang)
+    fn menu_page(&mut self, page: u8) {
+        if let Some(m) = self.menu.as_mut().filter(|m| m.page != page) {
+            m.from = m.page;
+            m.page = page;
+            m.hovered = None;
+            m.note = String::new();
+            self.fx.page.snap(0.0);
+            self.dirty = true;
+        }
+    }
+
     /// Menü schließen. Die Einrichtungshilfe gilt danach als gesehen.
     fn close_menu(&mut self) {
         if self.menu.as_ref().is_some_and(|m| m.page == 2) && !self.settings.setup_done {
@@ -2140,6 +2158,7 @@ impl App {
             note: String::new(),
             hovered: None,
             page: 0,
+            from: 0,
             mini_key: key_name(self.settings.mini_key),
             capture: false,
             present_key: key_name(self.settings.present_key),
@@ -2168,7 +2187,8 @@ impl App {
             let _ = self.exit_mini();
         }
         let mut m = self.menu.take().unwrap_or_else(|| self.new_menu());
-        m.page = 2;
+        m.from = ui::PAGE_SETUP;
+        m.page = ui::PAGE_SETUP;
         m.step = 0;
         m.hovered = None;
         m.capture = false;
@@ -2880,6 +2900,96 @@ impl App {
         Ok(())
     }
 
+    /// Was der Warte-Bildschirm gerade zeigt (`audio_now`: es kommt gerade Ton an)
+    fn wait_screen(&self, audio_now: bool) -> ui::Wait {
+        use ui::{Wait, WaitIcon::*};
+        let name = &self.settings.name;
+        let en = english();
+        let steps = vec![
+            tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
+            tr("Bildschirmsynchronisierung", "Screen Mirroring").to_string(),
+            if en { format!("Choose “{name}”") } else { format!("„{name}“ auswählen") },
+        ];
+        if let Some(p) = &self.problem {
+            return Wait::new(Warning, tr("Problem", "Problem"), p.clone());
+        }
+        if self.connected {
+            let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+            return if self.stalled {
+                Wait::new(
+                    Warning,
+                    tr("Verbindung unterbrochen", "Connection interrupted"),
+                    if en { format!("Waiting for {who} …\nIs the Wi-Fi back?") } else { format!("Warte auf {who} …\nIst das WLAN wieder da?") },
+                )
+            } else if audio_now {
+                Wait::new(Audio, if en { format!("Audio from {who}") } else { format!("Ton von {who}") }, tr("Es wird nur Ton übertragen", "Only audio is being streamed"))
+            } else if self.audio_session {
+                Wait::new(
+                    Audio,
+                    if en { format!("Connected to {who}") } else { format!("Verbunden mit {who}") },
+                    tr("Ton pausiert. Warte auf Bild oder Ton …", "Audio paused. Waiting for picture or sound …"),
+                )
+            } else {
+                Wait::new(Mirror, if en { format!("Connecting to {who} …") } else { format!("Verbinde mit {who} …") }, tr("Gleich geht's los", "Almost there"))
+            };
+        }
+        if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
+            return Wait::new(Android, title.clone(), t.clone());
+        }
+        if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
+            // Verbindung ging unterwegs verloren (WLAN weg): SynqX ist sofort wieder bereit
+            return Wait::new(Warning, tr("Verbindung verloren", "Connection lost"), if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
+                .with_steps(steps);
+        }
+        if let Some(n) = &self.notice {
+            return Wait::new(Android, tr("Android-Handy", "Android phone"), n.clone());
+        }
+        if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
+            return Wait::new(
+                Warning,
+                tr("Netzwerk steht auf „Öffentlich“", "Network is set to “Public”"),
+                if en { format!("Your device may not find this PC on “{net}”.") } else { format!("In „{net}“ findet das Gerät den PC evtl. nicht.") },
+            )
+            .with_steps(vec![
+                tr("Windows: Netzwerk und Internet", "Windows: Network & internet").into(),
+                tr("Eigenschaften", "Properties").into(),
+                tr("„Privates Netzwerk“ wählen", "Choose “Private network”").into(),
+            ]);
+        }
+        if self.bridge.is_none() {
+            return Wait::new(Mirror, tr("Starte …", "Starting …"), "");
+        }
+        if self.need_hevc {
+            // iPhone schickt H.265 (per USB-Kabel ab iOS 27), dieser PC kann es nicht abspielen
+            return Wait::new(
+                Warning,
+                tr("iPhone schickt H.265", "iPhone sends H.265"),
+                tr(
+                    "„HEVC-Videoerweiterungen“ aus dem Microsoft Store installieren\noder ohne Kabel per WLAN verbinden",
+                    "Install “HEVC Video Extensions” from the Microsoft Store\nor connect without cable over Wi-Fi",
+                ),
+            );
+        }
+        if self.usb.load(std::sync::atomic::Ordering::Relaxed) {
+            return Wait::new(Cable, tr("iPhone per USB erkannt", "iPhone connected via USB"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")).with_steps(steps);
+        }
+        Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), "").with_steps(steps)
+    }
+
+    /// Wellen um das Symbol des Warte-Bildschirms: nur wenn jemand hinschaut (Maus über dem Fenster) oder gerade
+    /// eine Verbindung entsteht. Sonst zeichnet SynqX im Leerlauf nichts und braucht keinen Strom.
+    fn pulse_on(&self) -> bool {
+        self.video.is_none()
+            && self.pin.is_none()
+            && self.pair_qr.is_none()
+            && self.menu.is_none()
+            && !self.mini
+            && self.problem.is_none()
+            && !self.stalled
+            && self.animate
+            && (self.hover || self.connected && !self.audio_session)
+    }
+
     unsafe fn render(&mut self, new_frame: bool) -> Result<()> {
         let layout = self.layout();
         // Trefferprüfung von Windows (WM_NCHITTEST) immer mit dem gezeichneten Stand füttern,
@@ -2890,82 +3000,7 @@ impl App {
         if audio_now && self.video.is_none() {
             self.audio_session = true;
         }
-        let name = &self.settings.name;
-        let message = if let Some(p) = &self.problem {
-            (tr("Problem", "Problem").to_string(), p.clone())
-        } else if self.connected {
-            let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
-            let en = english();
-            if self.stalled {
-                if en {
-                    ("Connection interrupted".to_string(), format!("Waiting for {who} …\nIs the Wi-Fi back?"))
-                } else {
-                    ("Verbindung unterbrochen".to_string(), format!("Warte auf {who} …\nIst das WLAN wieder da?"))
-                }
-            } else if audio_now {
-                if en {
-                    (format!("Audio from {who}"), "Only audio is being streamed".to_string())
-                } else {
-                    (format!("Ton von {who}"), "Es wird nur Ton übertragen".to_string())
-                }
-            } else if self.audio_session {
-                if en {
-                    (format!("Connected to {who}"), "Audio paused. Waiting for picture or sound …".to_string())
-                } else {
-                    (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".to_string())
-                }
-            } else if en {
-                (format!("Connecting to {who} …"), "Almost there".to_string())
-            } else {
-                (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
-            }
-        } else if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
-            (title.clone(), t.clone())
-        } else if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
-            // Verbindung ging unterwegs verloren (WLAN weg): SynqX ist sofort wieder bereit
-            if english() {
-                ("Connection lost".to_string(), format!("SynqX is ready again.\nOn {who}: Screen Mirroring → {name}"))
-            } else {
-                ("Verbindung verloren".to_string(), format!("SynqX ist wieder bereit.\nAm {who}: Bildschirmsynchronisierung → {name}"))
-            }
-        } else if let Some(n) = &self.notice {
-            (tr("Android-Handy", "Android phone").to_string(), n.clone())
-        } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
-            if english() {
-                (
-                    "Network is set to “Public”".to_string(),
-                    format!("On “{net}” your device may not find the PC.\nWindows Settings → Network & internet → Properties → Private network"),
-                )
-            } else {
-                (
-                    "Netzwerk steht auf „Öffentlich“".to_string(),
-                    format!("In „{net}“ findet dein Gerät den PC evtl. nicht.\nWindows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk"),
-                )
-            }
-        } else if self.bridge.is_some() && self.need_hevc {
-            // iPhone schickt H.265 (per USB-Kabel ab iOS 27), dieser PC kann es nicht abspielen
-            if english() {
-                (
-                    "iPhone sends H.265".to_string(),
-                    "Install “HEVC Video Extensions” from the Microsoft Store\nor connect without cable over Wi-Fi".to_string(),
-                )
-            } else {
-                (
-                    "iPhone schickt H.265".to_string(),
-                    "„HEVC-Videoerweiterungen“ aus dem Microsoft Store installieren\noder ohne Kabel per WLAN verbinden".to_string(),
-                )
-            }
-        } else if self.bridge.is_some() {
-            let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
-            match (english(), usb) {
-                (true, false) => ("Waiting for device …".to_string(), format!("Control Center → Screen Mirroring → {name}")),
-                (false, false) => ("Warte auf Gerät …".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
-                (true, true) => ("iPhone connected via USB".to_string(), format!("Control Center → Screen Mirroring → {name}\nThe picture comes over the cable")),
-                (false, true) => ("iPhone per USB-Kabel erkannt".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}\nDas Bild kommt übers Kabel")),
-            }
-        } else {
-            (tr("Starte …", "Starting …").to_string(), String::new())
-        };
+        let wait = self.wait_screen(audio_now);
         let fx = self.fx.values();
         let state = ui::DrawState {
             fx,
@@ -2983,7 +3018,8 @@ impl App {
             video: self.video.as_ref().map(|v| (&v.bitmap, v.width, v.height)),
             crop: self.crop,
             menu: self.menu.as_ref().or(self.menu_ghost.as_ref().filter(|_| fx.menu > 0.01)),
-            message,
+            wait,
+            time: self.started.elapsed().as_secs_f32(),
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
             update: if self.video.is_none() { self.update_text() } else { None },
             update_hover: layout.update_rect().is_some_and(|r| {

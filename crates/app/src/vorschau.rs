@@ -15,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 
-use crate::ui::{self, DrawState, Fx, Layout, MenuState, Shape};
+use crate::ui::{self, DrawState, Fx, Layout, MenuState, Shape, Wait, WaitIcon};
 
 struct Flaeche {
     d3d: ID3D11Device,
@@ -114,6 +114,8 @@ fn fx(menue: bool) -> Fx {
         intro: 1.0,
         seg: [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
         tip: 0.0,
+        page: 1.0,
+        pulse: 1.0,
     }
 }
 
@@ -133,7 +135,8 @@ fn zustand<'a>(menue: Option<&'a MenuState>, quer: bool) -> DrawState<'a> {
         fullscreen_on: false,
         video: None,
         crop: None,
-        message: ("Warte auf iPhone …".into(), "Kontrollzentrum → Bildschirmsynchronisierung → SynqX".into()),
+        wait: Wait::new(WaitIcon::Mirror, "Warte auf Gerät …", "").with_steps(vec!["Kontrollzentrum öffnen".into(), "Bildschirmsynchronisierung".into(), "„SynqX“ auswählen".into()]),
+        time: 1.0,
         pin: None,
         menu: menue,
         update: None,
@@ -156,6 +159,7 @@ fn menue(seite: u8, schritt: u8) -> MenuState {
         note: String::new(),
         hovered: None,
         page: seite,
+        from: seite,
         mini_key: "Strg + M".into(),
         capture: false,
         present_key: "Strg + P".into(),
@@ -201,8 +205,52 @@ fn vorschau() {
         let mut st = zustand(None, false);
         st.pin = Some("4827".into());
         sichern("pin", &l, &st, DUNKEL);
+        sichern("pin-quer", &layout(1.5, 370.0, handy, true, None), &DrawState { pin: Some("4827".into()), ..zustand(None, true) }, DUNKEL);
+        let warnung = Wait::new(WaitIcon::Warning, "Netzwerk steht auf „Öffentlich“", "In „FRITZ!Box 7590“ findet das Gerät den PC evtl. nicht.").with_steps(vec![
+            "Windows: Netzwerk und Internet".into(),
+            "Eigenschaften".into(),
+            "„Privates Netzwerk“ wählen".into(),
+        ]);
+        let kabel = Wait::new(WaitIcon::Cable, "iPhone per USB erkannt", "Das Bild kommt übers Kabel").with_steps(zustand(None, false).wait.steps);
+        let ton = Wait::new(WaitIcon::Audio, "Ton von Emins iPhone", "Es wird nur Ton übertragen");
+        let android = Wait::new(WaitIcon::Android, "Android-Handy", "Bitte am Handy „USB-Debugging zulassen“ bestätigen");
+        for (name, w) in [("warten-netz", warnung), ("warten-usb", kabel), ("warten-ton", ton), ("warten-android", android)] {
+            sichern(name, &l, &DrawState { wait: w.clone(), ..zustand(None, false) }, DUNKEL);
+            // quer zusammen mit dem Update-Knopf: der engste Fall
+            let mut lq = layout(1.5, 370.0, handy, true, None);
+            lq.update = true;
+            sichern(&format!("{name}-quer"), &lq, &DrawState { wait: w, update: Some("Update auf 2.0.0 installieren".into()), ..zustand(None, true) }, DUNKEL);
+        }
+        let mut lu = l;
+        lu.update = true;
+        let tipp = DrawState { update: Some("Update auf 2.0.0 installieren".into()), tooltip: Some((ui::Button::Pause, 1.0)), can_rotate: true, ..zustand(None, false) };
+        sichern("update", &lu, &tipp, HELL);
+        let mut st = zustand(None, false);
+        st.paused = true;
+        st.banner = Some("Verbindung unterbrochen …".into());
+        sichern("pause", &l, &st, DUNKEL);
+        let qr = (25usize, (0..625).map(|i| (i * 7 + i / 25 * 3) % 5 < 2).collect::<Vec<bool>>());
+        let mut lp = l;
+        lp.pair = true;
+        sichern("koppeln", &lp, &DrawState { pair_qr: Some(&qr), ..zustand(None, false) }, DUNKEL);
+        let pad = form("iPad13,18");
+        sichern("ipad", &layout(1.0, 560.0, pad, false, None), &zustand(None, false), DUNKEL);
+        let m = menue(ui::PAGE_WINDOW, 0);
+        sichern("ipad-quer-menue", &layout(1.0, 560.0, pad, true, Some(&m)), &zustand(Some(&m), true), DUNKEL);
+        let klein = layout(1.0, 170.0, handy, false, None);
+        sichern("klein", &klein, &zustand(None, false), DUNKEL);
         sichern("warten-quer", &layout(1.5, 370.0, handy, true, None), &zustand(None, true), DUNKEL);
-        for (name, m) in [("einstellungen", menue(0, 0)), ("tastenkuerzel", menue(1, 0)), ("einrichtung", menue(2, 1))] {
+        let seiten = [
+            ("einstellungen", menue(0, 0)),
+            ("tastenkuerzel", menue(ui::PAGE_KEYS, 0)),
+            ("einrichtung", menue(ui::PAGE_SETUP, 1)),
+            ("bild", menue(ui::PAGE_PICTURE, 0)),
+            ("fenster", menue(ui::PAGE_WINDOW, 0)),
+            ("allgemein", menue(ui::PAGE_GENERAL, 0)),
+            ("verbindung", menue(ui::PAGE_CONNECT, 0)),
+            ("hilfe", menue(ui::PAGE_HELP, 0)),
+        ];
+        for (name, m) in seiten {
             sichern(name, &layout(1.5, 370.0, handy, false, Some(&m)), &zustand(Some(&m), false), DUNKEL);
             sichern(&format!("{name}-quer"), &layout(1.5, 370.0, handy, true, Some(&m)), &zustand(Some(&m), true), DUNKEL);
         }
