@@ -207,6 +207,8 @@ SynqX stands on the shoulders of these projects:
   [cpal](https://github.com/RustAudio/cpal) (MIT/Apache-2.0) – window, drawing and sound on Linux;
   [libplist](https://github.com/libimobiledevice/libplist) (LGPL-2.1), [AppImage](https://appimage.org) tools
 - mDNS part of UxPlay (kgbook, LGPL-2.1) – adapted copy in `bridge/mdnsd`
+- [**iphone-usb-reverse-tethering-windows**](https://github.com/0xaander/iphone-usb-reverse-tethering-windows) by Baksa (MIT) and the
+  research by Synacktiv – the groundwork for the cable without hotspot (`crates/kabel`)
 - [**OpenSSL**](https://www.openssl.org), [llhttp](https://github.com/nodejs/llhttp), [windows-rs](https://github.com/microsoft/windows-rs),
   [MSYS2](https://www.msys2.org) and [Inno Setup](https://jrsoftware.org/isinfo.php)
 
