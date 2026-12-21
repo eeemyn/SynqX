@@ -5,7 +5,7 @@
 <h1 align="center">SynqX</h1>
 
 <p align="center">
-  <b>Mirror your iPhone and Android screen to your computer (Windows, Linux) – smooth, with sound, inside a realistic device frame.</b>
+  <b>Mirror your iPhone, iPad and Android screen to your computer (Windows, Linux) – smooth, with sound, inside a realistic device frame.</b>
 </p>
 
 <p align="center">
@@ -37,8 +37,8 @@
 ## English
 
 SynqX (formerly *iPhoneSpiegel*) is a free, open-source screen mirroring app for Windows 10/11 and Linux.
-Tap **Screen Mirroring** on your iPhone, or plug in your Android phone, and your screen appears in a
-floating window that looks exactly like your phone. View only – no remote control.
+Tap **Screen Mirroring** on your iPhone or iPad, or plug in your Android phone, and your screen appears in a
+floating window that looks exactly like your device. View only – no remote control.
 
 ### Features
 - **Low latency** – hardware decoding on the GPU on Windows (Media Foundation + Direct3D 11), FFmpeg decoding on
@@ -47,10 +47,13 @@ floating window that looks exactly like your phone. View only – no remote cont
   automatically to unstable Wi-Fi.
 - **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max (including the foldable iPhone Duo),
   with the real notch / Dynamic Island size and selectable case color.
+- **iPad too** – every iPad from 2017 on (iPad, mini, Air, Pro) with its real proportions, bezels and colors, in portrait
+  and landscape. Older and future iPads get a matching generic frame.
 - **Rotates automatically** with your phone; photos and videos fill the window.
 - **Android via USB or Wi-Fi** – plug in the phone or pair once with a QR code. Picture and, from
   Android 11, sound.
-- **iPhone via USB cable** – with Personal Hotspot, AirPlay runs over the cable instead of Wi-Fi.
+- **iPhone via USB cable** – with Personal Hotspot, AirPlay runs over the cable instead of Wi-Fi. (Wi-Fi-only iPads have
+  no Personal Hotspot and connect over Wi-Fi.)
 - **Secure by default** – PIN on first connection, paired devices are remembered, only works in private networks.
 - **Polished, minimal UI** in an Apple-like style with smooth spring animations, full screen, pause,
   tray icon and keyboard shortcuts.
@@ -68,7 +71,7 @@ floating window that looks exactly like your phone. View only – no remote cont
 1. Download `SynqX-Setup-x.y.z.exe` from the [**latest release**](https://github.com/eeemyn/SynqX/releases/latest) and run it.
    Each release lists the SHA256 checksum – check it with `Get-FileHash .\SynqX-Setup-x.y.z.exe` in PowerShell.
 2. Put your phone and PC on the same home network. In Windows the network must be set to **Private**.
-3. **iPhone:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
+3. **iPhone/iPad:** Control Center → **Screen Mirroring** → **SynqX** → enter the PIN shown in the app window.
 
 > [!NOTE]
 > **“Windows protected your PC” / “Unknown publisher”?** That is expected. SynqX is a free hobby project and the
@@ -86,7 +89,7 @@ floating window that looks exactly like your phone. View only – no remote cont
    (`sudo apt install libfuse2` on Ubuntu/Debian) or run it with `--appimage-extract-and-run`.
 3. If a firewall is active, allow AirPlay: UDP 5353 (device discovery) and TCP/UDP 7000–7100, e.g.
    `sudo ufw allow 5353/udp && sudo ufw allow 7000:7100/tcp && sudo ufw allow 7000:7100/udp`.
-4. **iPhone:** Control Center → **Screen Mirroring** → **SynqX**.
+4. **iPhone/iPad:** Control Center → **Screen Mirroring** → **SynqX**.
 
 The transparent window around the phone needs a compositing desktop (GNOME, KDE Plasma, Cinnamon, Xfce with
 compositing …). Settings and logs are in `~/.config/SynqX`.
@@ -206,9 +209,9 @@ This project is not affiliated with Apple or Google.
 ## Deutsch
 
 SynqX (früher *iPhoneSpiegel*) ist eine kostenlose Open-Source-App für Windows 10/11 und Linux, die den Bildschirm
-deines iPhones oder Android-Handys auf den Computer spiegelt. Am iPhone **Bildschirmsynchronisierung** antippen
+deines iPhones, iPads oder Android-Handys auf den Computer spiegelt. Am iPhone oder iPad **Bildschirmsynchronisierung** antippen
 oder das Android-Handy anstecken – das Bild erscheint in einem schwebenden Fenster, das genau wie dein
-Handy aussieht. Nur anzeigen, keine Fernsteuerung.
+Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
 
 ### Funktionen
 - **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Windows) bzw. mit FFmpeg (Linux), bis 120 Bilder/s, optionale
@@ -217,9 +220,12 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
   automatisch an wackliges WLAN an.
 - **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max (auch das faltbare iPhone Duo),
   mit echter Notch/Dynamic Island und wählbarer Gehäusefarbe.
+- **Auch fürs iPad:** alle iPads ab 2017 (iPad, mini, Air, Pro) mit echten Maßen, Rändern und Farben, hochkant und
+  quer. Ältere und künftige iPads bekommen einen passenden allgemeinen Rahmen.
 - **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt.
 - **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
-- **iPhone per USB-Kabel:** mit persönlichem Hotspot läuft AirPlay über das Kabel statt übers WLAN.
+- **iPhone per USB-Kabel:** mit persönlichem Hotspot läuft AirPlay über das Kabel statt übers WLAN. (Reine
+  WLAN-iPads haben keinen Hotspot und verbinden sich übers WLAN.)
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
 - **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
 - **Mini-Modus:** kleines randloses Fenster in einer Ecke, das nur das Bild zeigt, z. B. für ein Video nebenbei
@@ -236,7 +242,7 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
 1. Unter [**Releases**](https://github.com/eeemyn/SynqX/releases/latest) `SynqX-Setup-x.y.z.exe` herunterladen und starten.
    Jedes Release nennt die SHA256-Prüfsumme – prüfen mit `Get-FileHash .\SynqX-Setup-x.y.z.exe` in PowerShell.
 2. Handy und PC ins selbe Heimnetz. Das Netzwerk muss in Windows auf **Privat** stehen.
-3. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
+3. **iPhone/iPad:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX** → PIN aus dem App-Fenster eingeben.
 
 > [!NOTE]
 > **„Der Computer wurde durch Windows geschützt“ / „Unbekannter Herausgeber“?** Das ist normal. SynqX ist ein
@@ -255,7 +261,7 @@ Handy aussieht. Nur anzeigen, keine Fernsteuerung.
    (`sudo apt install libfuse2` unter Ubuntu/Debian) oder mit `--appimage-extract-and-run` starten.
 3. Ist eine Firewall aktiv, AirPlay freigeben: UDP 5353 (Gerätesuche) und TCP/UDP 7000–7100, z. B.
    `sudo ufw allow 5353/udp && sudo ufw allow 7000:7100/tcp && sudo ufw allow 7000:7100/udp`.
-4. **iPhone:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX**.
+4. **iPhone/iPad:** Kontrollzentrum → **Bildschirmsynchronisierung** → **SynqX**.
 
 Das durchsichtige Fenster um das Handy braucht einen Desktop mit Compositing (GNOME, KDE Plasma, Cinnamon, Xfce mit
 Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.

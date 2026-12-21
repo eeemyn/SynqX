@@ -127,7 +127,10 @@ pub fn model_shape(id: &str, settings: &Settings, aspect: f32) -> Shape {
                 .copied();
             Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color }
         }
-        None => Shape { style: Style::from_model(id), aspect, model: None, inner: false, color: None },
+        None => {
+            let style = Style::from_model(id);
+            Shape { style, aspect: modelle::start_form(style, aspect), model: None, inner: false, color: None }
+        }
     }
 }
 
@@ -1374,7 +1377,7 @@ impl App {
             }
             Action::Forget => {
                 let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
-                self.settings.log("gekoppelte iPhones vergessen");
+                self.settings.log("gekoppelte Geräte vergessen");
                 self.note(tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection"));
             }
             Action::OpenFile => sys::open(&self.settings.dir.join("einstellungen.txt")),
@@ -1453,7 +1456,7 @@ impl App {
     fn apply_settings(&mut self, restart_bridge: bool) {
         self.settings.save();
         let note = if restart_bridge && self.connected {
-            tr("Gespeichert. Bitte am iPhone neu verbinden.", "Saved. Please reconnect on the iPhone.")
+            tr("Gespeichert. Bitte am Gerät neu verbinden.", "Saved. Please reconnect on your device.")
         } else {
             tr("Gespeichert", "Saved")
         };
@@ -1908,7 +1911,7 @@ impl App {
                         self.on_disconnected();
                         self.pair_note = Some((
                             tr("H.265 geht hier nicht", "H.265 does not work here").into(),
-                            tr("Es wird H.264 benutzt. Bitte am iPhone neu verbinden.", "Using H.264 instead. Please reconnect on the iPhone.").into(),
+                            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
                             Instant::now(),
                         ));
                     } else {
@@ -2043,7 +2046,7 @@ impl App {
                 }
                 airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
                 airplay::Event::Client { model, name, .. } => {
-                    self.settings.log(&format!("iPhone: {name} ({model})"));
+                    self.settings.log(&format!("Gerät: {name} ({model})"));
                     self.lost = None;
                     if !from_android && self.usb.load(Ordering::Relaxed) {
                         self.settings.log("Verbindung über USB-Kabel (Persönlicher Hotspot)");
@@ -2189,10 +2192,14 @@ impl App {
                 self.settings.log(if inner { "iPhone aufgeklappt" } else { "iPhone zugeklappt" });
                 self.set_shape(Shape { inner, aspect, ..self.shape });
             }
+        } else if self.shape.style.is_ipad() {
+            if let Some(aspect) = modelle::ipad_form(self.shape.model, self.shape.aspect, aspect) {
+                self.set_shape(Shape { aspect, ..self.shape });
+            }
         } else if !landscape && aspect > 1.6 && (aspect - self.shape.aspect).abs() > 0.01 {
             self.set_shape(Shape { aspect, ..self.shape });
         }
-        let tol = if faltbar.is_some() { 0.02 } else { 0.06 };
+        let tol = if faltbar.is_some() || self.shape.style.is_ipad() { modelle::FORM_TOL_ENG } else { 0.06 };
         let phone_shape = (aspect - self.shape.aspect).abs() < tol;
         self.media_mode = !phone_shape;
         if phone_shape {
@@ -2639,8 +2646,8 @@ impl App {
         if self.bridge.is_some() {
             let usb = self.usb.load(Ordering::Relaxed);
             return match (en, usb) {
-                (true, false) => ("Waiting for iPhone …".into(), format!("Control Center → Screen Mirroring → {name}")),
-                (false, false) => ("Warte auf iPhone …".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
+                (true, false) => ("Waiting for device …".into(), format!("Control Center → Screen Mirroring → {name}")),
+                (false, false) => ("Warte auf Gerät …".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
                 (true, true) => ("iPhone connected via USB".into(), format!("Control Center → Screen Mirroring → {name}\nThe picture comes over the cable")),
                 (false, true) => ("iPhone per USB-Kabel erkannt".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}\nDas Bild kommt übers Kabel")),
             };

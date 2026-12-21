@@ -22,7 +22,7 @@ const SLOT: f32 = 40.0; // Höhe eines Knopfs
 const BAR_PAD: f32 = 12.0;
 const TL_SLOT: f32 = 22.0; // Höhe eines Ampel-Knopfs
 
-/// Bauform des iPhones (aus der Modellkennung, z. B. "iPhone18,1").
+/// Bauform des Geräts (aus der Modellkennung, z. B. "iPhone18,1").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     Generic,
@@ -30,12 +30,23 @@ pub enum Style {
     Notch,
     HomeButton,
     Android,
+    /// iPad ohne Home-Taste: breiterer Rand rundum
+    IPad,
+    /// iPad mit Home-Taste
+    IPadHome,
 }
 
 impl Style {
+    pub fn is_ipad(self) -> bool {
+        matches!(self, Style::IPad | Style::IPadHome)
+    }
+
     pub fn from_model(model: &str) -> Self {
         if model.starts_with("Android") {
             return Style::Android;
+        }
+        if let Some(s) = crate::modelle::ipad_style(model) {
+            return s;
         }
         let Some(rest) = model.strip_prefix("iPhone") else { return Style::Generic };
         let mut it = rest.split(',');
@@ -54,12 +65,14 @@ impl Style {
         match self {
             Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.008),
             Style::Android => Geo::even(0.028, 0.0, 0.12, (0.12 - 0.028) / 0.944, 0.012),
+            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0062),
+            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0062),
             _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0144),
         }
     }
 }
 
-/// Gehäuseform passend zum Bildschirm-Seitenverhältnis des iPhones.
+/// Gehäuseform passend zum Bildschirm-Seitenverhältnis des Geräts.
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     pub style: Style,
@@ -758,6 +771,15 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 keyr(&mut m, r4(body.right() - 1.0, body.top() + ph * yy, body.right() + kw, body.top() + ph * (yy + hh)));
             }
         } else if duo_innen || style == Style::Generic {
+        } else if style.is_ipad() {
+            // Taste oben rechts, Lautstärke rechts oben (iPad mini ohne Home-Taste: oben links)
+            let oben = |a: f32, b: f32| r4(body.left() + pw * a, body.top() - kw, body.left() + pw * b, body.top() + 1.0);
+            let rechts = |a: f32, b: f32| r4(body.right() - 1.0, body.top() + pw * a, body.right() + kw, body.top() + pw * b);
+            keyr(&mut m, oben(0.84, 0.92));
+            let mini = l.shape.model.is_some_and(|m| m.lautstaerke_oben());
+            for (a, b) in [(0.10, 0.17), (0.18, 0.25)] {
+                keyr(&mut m, if mini { oben(a, b) } else { rechts(a, b) });
+            }
         } else {
             for (yy, hh) in [(0.17, 0.045), (0.25, 0.075), (0.34, 0.075)] {
                 keyr(&mut m, r4(body.left() - kw, body.top() + ph * yy, body.left() + 1.0, body.top() + ph * (yy + hh)));
@@ -786,6 +808,23 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let r = r4(x, l.cy - 0.6, x + e, l.cy + 0.6);
                 fill_convex(&mut m, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], feather * 0.5, &|_| k, None);
             }
+        }
+        let mm = pw / l.shape.display().map(|d| d.w).unwrap_or(170.0);
+        if style == Style::IPadHome {
+            // Home-Taste (ca. 11 mm) unten, Kamera oben in der Mitte
+            let hell = front_c != 0x000000;
+            let c = hex(if hell { 0xc9c9c7 } else { 0x3a3c40 }, 1.0);
+            let off = (side + chin) / 2.0;
+            stroke_closed(&mut m, &circle_points(pos2(l.cx, body.bottom() - off), mm * 5.5), 1.6, c);
+            fill_convex(&mut m, &circle_points(pos2(l.cx, body.top() + off), mm * 1.3), feather, &|_| c, None);
+        } else if let Some(Kamera::Rahmen { laengs }) = l.shape.display().map(|d| d.kamera) {
+            // Linse im Rand. An der langen Seite liegt sie quer immer oben, egal wie herum gedreht wird.
+            let c = match (laengs, st.turn > 0.0) {
+                (false, _) => pos2(l.cx, body.top() + side / 2.0),
+                (true, true) => pos2(body.left() + side / 2.0, l.cy),
+                (true, false) => pos2(body.right() - side / 2.0, l.cy),
+            };
+            fill_convex(&mut m, &circle_points(c, mm * 1.3), feather, &|_| hex(0x23262e, 1.0), None);
         }
         if style == Style::HomeButton {
             let hell = front_c != 0x000000;
@@ -898,7 +937,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
             fill_convex(&mut m, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], feather * 0.5, &|_| rgba(1.0, 1.0, 1.0, 0.07), None);
         }
         match (kamera, style) {
-            (Kamera::Keine, _) => {}
+            (Kamera::Keine | Kamera::Rahmen { .. }, _) => {}
             (Kamera::Loch { x, y, d }, _) => {
                 let r = d * mm / 2.0;
                 let c = pos2(l.cx - sw / 2.0 + x * sw, top + y * sh);
@@ -1103,7 +1142,7 @@ fn draw_wait_text(p: &Painter, l: &Layout, st: &DrawState, content: Rect, fade: 
     let w2 = cw * 0.84;
     let white = |a: f32| rgba(1.0, 1.0, 1.0, a * fade);
     if let Some(pin) = &st.pin {
-        let t = tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone");
+        let t = if l.shape.style.is_ipad() { tr("Diese PIN am iPad eingeben", "Enter this PIN on the iPad") } else { tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone") };
         let g = p.layout(t.to_string(), FontId::proportional(base * 0.85), white(0.8), w2);
         p.galley(pos2(l.cx - g.size().x / 2.0, l.cy - ch * 0.12), g, white(0.8));
         let spaced: String = pin.chars().flat_map(|c| [c, ' ']).collect::<String>().trim_end().to_string();

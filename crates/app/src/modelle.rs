@@ -1,6 +1,7 @@
-//! Alle iPhone-Modelle mit echten Maßen, Bildschirm und Gehäusefarben.
+//! Alle iPhone- und iPad-Modelle mit echten Maßen, Bildschirm und Gehäusefarben.
 //!
 //! Quellen (Stand 09.12.2026): Apple Technische Daten, everymac.com (Modellkennungen).
+//! iPads (Stand 21.12.2026): Wikipedia „List of iPad models“, Apple Technische Daten, appledb.dev (Kennungen).
 //! Eckradien aus den iOS-Bildschirmmaßen (Punkte). Farbwerte sind Näherungen der Rahmenfarbe.
 //! AirPlay meldet nur die Modellkennung (z. B. "iPhone18,1"), keine Gehäusefarbe:
 //! Die Farbe wählt man im Einstellungsmenü, sie wird je Modell gespeichert.
@@ -54,6 +55,8 @@ pub enum Kamera {
     Keine,
     /// rundes Kameraloch: Mitte als Anteil von Bildschirmbreite/-höhe, Durchmesser in mm
     Loch { x: f32, y: f32, d: f32 },
+    /// iPad: kleine Linse im Rand, oben in der Mitte oder (`laengs`) in der Mitte der langen Seite
+    Rahmen { laengs: bool },
 }
 
 impl Anzeige {
@@ -78,6 +81,11 @@ pub struct Modell {
 }
 
 impl Modell {
+    /// iPad mini ohne Home-Taste: Lautstärketasten oben links statt rechts
+    pub fn lautstaerke_oben(&self) -> bool {
+        self.style == Style::IPad && self.name.starts_with("iPad mini")
+    }
+
     /// Größe der Notch (Breite × Höhe in mm). Drei Bauformen:
     /// X/XS/11 Pro/12 (ca. 34,8 mm), XR/11 (LCD, etwas größer) und ab iPhone 13 (20 % schmaler, etwas höher).
     pub fn notch_mm(&self) -> (f32, f32) {
@@ -101,6 +109,31 @@ const fn fw(name: &'static str, rand: u32) -> Farbe {
 const fn a(w: f32, h: f32, px: (u32, u32), zoll: f32, ecke: f32) -> Anzeige {
     Anzeige { w, h, px, zoll, ecke, rand: None, kamera: Kamera::Stil }
 }
+
+/// iPad: Ränder aus Gehäusemaßen und Pixeldichte (oben/unten bei Modellen mit Home-Taste breiter)
+const fn pad(w: f32, h: f32, px: (u32, u32), ppi: f32, zoll: f32, ecke: f32, laengs: bool) -> Anzeige {
+    let seite = (w - px.0 as f32 / ppi * 25.4) / 2.0;
+    let oben = (h - px.1 as f32 / ppi * 25.4) / 2.0;
+    Anzeige { w, h, px, zoll, ecke, rand: Some(Rand { scharnier: seite, seite, oben, ecke_scharnier: ecke }), kamera: Kamera::Rahmen { laengs } }
+}
+
+// iPad-Bildschirme (Kamera oben bzw. ab iPad 10 / Air M2 / Pro M4 an der langen Seite)
+const P_97: Anzeige = pad(169.5, 240.0, (1536, 2048), 264.0, 9.7, 0.0, false);
+const P_102: Anzeige = pad(174.1, 250.6, (1620, 2160), 264.0, 10.2, 0.0, false);
+const P_105: Anzeige = pad(174.1, 250.6, (1668, 2224), 264.0, 10.5, 0.0, false);
+const P_129H: Anzeige = pad(220.6, 305.7, (2048, 2732), 264.0, 12.9, 0.0, false);
+const P_79: Anzeige = pad(134.8, 203.2, (1536, 2048), 326.0, 7.9, 0.0, false);
+const P_83: Anzeige = pad(134.8, 195.4, (1488, 2266), 326.0, 8.3, 21.5 / 744.0, false);
+// Eckradius beim iPad mini (A20 Pro) geschätzt
+const P_85: Anzeige = pad(132.6, 195.3, (1512, 2316), 326.0, 8.5, 21.5 / 756.0, false);
+const P_109: Anzeige = pad(179.5, 248.6, (1640, 2360), 264.0, 10.9, 25.0 / 820.0, true);
+const P_AIR: Anzeige = pad(178.5, 247.6, (1640, 2360), 264.0, 10.9, 18.0 / 820.0, false);
+const P_AIR11: Anzeige = pad(178.5, 247.6, (1640, 2360), 264.0, 10.9, 18.0 / 820.0, true);
+const P_AIR13: Anzeige = pad(214.9, 280.6, (2048, 2732), 264.0, 12.9, 18.0 / 1024.0, true);
+const P_PRO11: Anzeige = pad(178.5, 247.6, (1668, 2388), 264.0, 11.0, 18.0 / 834.0, false);
+const P_PRO129: Anzeige = pad(214.9, 280.6, (2048, 2732), 264.0, 12.9, 18.0 / 1024.0, false);
+const P_M4_11: Anzeige = pad(177.5, 249.7, (1668, 2420), 264.0, 11.1, 30.0 / 834.0, true);
+const P_M4_13: Anzeige = pad(215.5, 281.6, (2064, 2752), 264.0, 13.0, 30.0 / 1032.0, true);
 
 // Eckradien (Punkte ÷ Breite in Punkten)
 const E_X: f32 = 39.0 / 375.0;
@@ -142,11 +175,25 @@ const F_17E: &[Farbe] = &[f("Schwarz", 0x2c2c2e), f("Weiß", 0xf5f5f0), f("Zartr
 const F_18P: &[Farbe] = &[f("Schwarz", 0x2b2b2d), f("Silber", 0xe3e4e6), f("Gletscher", 0xcfe0e8), f("Burgunder", 0x6d2333)];
 const F_DUO: &[Farbe] = &[f("Nachthimmel", 0x1e2533), f("Sternenweiß", 0xf2f1ee)];
 
+// iPad (mit Home-Taste: Silber/Gold/Roségold mit weißer Vorderseite)
+const F_PAD_GS: &[Farbe] = &[f("Space Grau", 0x6f7074), fw("Silber", 0xdcdddf), fw("Gold", 0xe8d2bd)];
+const F_PAD_PRO105: &[Farbe] = &[f("Space Grau", 0x6f7074), fw("Silber", 0xdcdddf), fw("Gold", 0xe8d2bd), fw("Roségold", 0xe6c7c2)];
+const F_PAD_9: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Silber", 0xdcdddf)];
+const F_PAD_10: &[Farbe] = &[f("Silber", 0xdfe0e2), f("Blau", 0x5b86b8), f("Pink", 0xe0657a), f("Gelb", 0xf0d25a)];
+const F_PAD_MINI6: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Pink", 0xe8cfc9), f("Violett", 0xcfcbdc), f("Polarstern", 0xe6e0d6)];
+const F_PAD_MINI7: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Blau", 0xb5c7d6), f("Violett", 0xcfcbdc), f("Polarstern", 0xe6e0d6)];
+const F_PAD_MINI8: &[Farbe] = &[f("Mitternacht", 0x2a3039), f("Polarstern", 0xe6e0d6)];
+const F_PAD_AIR4: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Silber", 0xdcdddf), f("Roségold", 0xe8cbc4), f("Grün", 0xccd9c8), f("Himmelblau", 0xb9cddc)];
+const F_PAD_AIR5: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Polarstern", 0xe6e0d6), f("Pink", 0xe8d2d0), f("Violett", 0xcfcbdc), f("Blau", 0x8fabc7)];
+const F_PAD_AIR: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Blau", 0xb5c7d6), f("Violett", 0xcfcbdc), f("Polarstern", 0xe6e0d6)];
+const F_PAD_PRO: &[Farbe] = &[f("Space Grau", 0x6f7074), f("Silber", 0xdcdddf)];
+const F_PAD_M4: &[Farbe] = &[f("Space Schwarz", 0x35363a), f("Silber", 0xdcdddf)];
+
 const fn m(ids: &'static [&'static str], name: &'static str, style: Style, aussen: Anzeige, kamera_taste: bool, farben: &'static [Farbe]) -> Modell {
     Modell { ids, name, style, aussen, innen: None, kamera_taste, farben }
 }
 
-use Style::{DynamicIsland as DI, HomeButton as HB, Notch as NO};
+use Style::{DynamicIsland as DI, HomeButton as HB, IPad as PA, IPadHome as PH, Notch as NO};
 
 pub static MODELLE: &[Modell] = &[
     m(&["iPhone10,1", "iPhone10,4"], "iPhone 8", HB, a(67.3, 138.4, (750, 1334), 4.7, 0.0), false, F_8),
@@ -220,11 +267,79 @@ pub static MODELLE: &[Modell] = &[
         kamera_taste: false,
         farben: F_DUO,
     },
+    m(&["iPad6,11", "iPad6,12"], "iPad (5. Gen.)", PH, P_97, false, F_PAD_GS),
+    m(&["iPad7,5", "iPad7,6"], "iPad (6. Gen.)", PH, P_97, false, F_PAD_GS),
+    m(&["iPad7,11", "iPad7,12"], "iPad (7. Gen.)", PH, P_102, false, F_PAD_GS),
+    m(&["iPad11,6", "iPad11,7"], "iPad (8. Gen.)", PH, P_102, false, F_PAD_GS),
+    m(&["iPad12,1", "iPad12,2"], "iPad (9. Gen.)", PH, P_102, false, F_PAD_9),
+    m(&["iPad13,18", "iPad13,19"], "iPad (10. Gen.)", PA, P_109, false, F_PAD_10),
+    m(&["iPad15,7", "iPad15,8"], "iPad (A16)", PA, P_109, false, F_PAD_10),
+    m(&["iPad11,1", "iPad11,2"], "iPad mini (5. Gen.)", PH, P_79, false, F_PAD_GS),
+    m(&["iPad14,1", "iPad14,2"], "iPad mini (6. Gen.)", PA, P_83, false, F_PAD_MINI6),
+    m(&["iPad16,1", "iPad16,2"], "iPad mini (A17 Pro)", PA, P_83, false, F_PAD_MINI7),
+    m(&["iPad19,1", "iPad19,2"], "iPad mini (A20 Pro)", PA, P_85, false, F_PAD_MINI8),
+    m(&["iPad11,3", "iPad11,4"], "iPad Air (3. Gen.)", PH, P_105, false, F_PAD_GS),
+    m(&["iPad13,1", "iPad13,2"], "iPad Air (4. Gen.)", PA, P_AIR, false, F_PAD_AIR4),
+    m(&["iPad13,16", "iPad13,17"], "iPad Air (5. Gen.)", PA, P_AIR, false, F_PAD_AIR5),
+    m(&["iPad14,8", "iPad14,9"], "iPad Air 11″ (M2)", PA, P_AIR11, false, F_PAD_AIR),
+    m(&["iPad14,10", "iPad14,11"], "iPad Air 13″ (M2)", PA, P_AIR13, false, F_PAD_AIR),
+    m(&["iPad15,3", "iPad15,4"], "iPad Air 11″ (M3)", PA, P_AIR11, false, F_PAD_AIR),
+    m(&["iPad15,5", "iPad15,6"], "iPad Air 13″ (M3)", PA, P_AIR13, false, F_PAD_AIR),
+    m(&["iPad16,8", "iPad16,9"], "iPad Air 11″ (M4)", PA, P_AIR11, false, F_PAD_AIR),
+    m(&["iPad16,10", "iPad16,11"], "iPad Air 13″ (M4)", PA, P_AIR13, false, F_PAD_AIR),
+    m(&["iPad6,3", "iPad6,4"], "iPad Pro 9,7″", PH, P_97, false, F_PAD_PRO105),
+    m(&["iPad6,7", "iPad6,8"], "iPad Pro 12,9″ (1. Gen.)", PH, P_129H, false, F_PAD_GS),
+    m(&["iPad7,1", "iPad7,2"], "iPad Pro 12,9″ (2. Gen.)", PH, P_129H, false, F_PAD_GS),
+    m(&["iPad7,3", "iPad7,4"], "iPad Pro 10,5″", PH, P_105, false, F_PAD_PRO105),
+    m(&["iPad8,1", "iPad8,2", "iPad8,3", "iPad8,4"], "iPad Pro 11″ (1. Gen.)", PA, P_PRO11, false, F_PAD_PRO),
+    m(&["iPad8,9", "iPad8,10"], "iPad Pro 11″ (2. Gen.)", PA, P_PRO11, false, F_PAD_PRO),
+    m(&["iPad13,4", "iPad13,5", "iPad13,6", "iPad13,7"], "iPad Pro 11″ (3. Gen.)", PA, P_PRO11, false, F_PAD_PRO),
+    m(&["iPad14,3", "iPad14,4"], "iPad Pro 11″ (4. Gen.)", PA, P_PRO11, false, F_PAD_PRO),
+    m(&["iPad8,5", "iPad8,6", "iPad8,7", "iPad8,8"], "iPad Pro 12,9″ (3. Gen.)", PA, P_PRO129, false, F_PAD_PRO),
+    m(&["iPad8,11", "iPad8,12"], "iPad Pro 12,9″ (4. Gen.)", PA, P_PRO129, false, F_PAD_PRO),
+    m(&["iPad13,8", "iPad13,9", "iPad13,10", "iPad13,11"], "iPad Pro 12,9″ (5. Gen.)", PA, P_PRO129, false, F_PAD_PRO),
+    m(&["iPad14,5", "iPad14,6"], "iPad Pro 12,9″ (6. Gen.)", PA, P_PRO129, false, F_PAD_PRO),
+    m(&["iPad16,3", "iPad16,4"], "iPad Pro 11″ (M4)", PA, P_M4_11, false, F_PAD_M4),
+    m(&["iPad16,5", "iPad16,6"], "iPad Pro 13″ (M4)", PA, P_M4_13, false, F_PAD_M4),
+    m(&["iPad17,1", "iPad17,2"], "iPad Pro 11″ (M5)", PA, P_M4_11, false, F_PAD_M4),
+    m(&["iPad17,3", "iPad17,4"], "iPad Pro 13″ (M5)", PA, P_M4_13, false, F_PAD_M4),
 ];
 
 /// Modell zur AirPlay-Kennung (z. B. "iPhone18,1")
 pub fn finden(id: &str) -> Option<&'static Modell> {
     MODELLE.iter().find(|m| m.ids.contains(&id))
+}
+
+/// Bauform eines iPads, dessen Kennung nicht in der Liste steht (ältere und künftige Modelle)
+pub fn ipad_style(id: &str) -> Option<Style> {
+    let major: u32 = id.strip_prefix("iPad")?.split(',').next()?.parse().unwrap_or(99);
+    // Home-Taste: alles vor iPad8 sowie die Reihen iPad11 und iPad12
+    Some(if major < 8 || major == 11 || major == 12 { Style::IPadHome } else { Style::IPad })
+}
+
+/// Bildschirmform (Höhe/Breite), solange noch kein Bild da ist und das Modell nicht in der Liste steht.
+/// `letzte` = Form des vorher gezeigten Geräts: gilt nur weiter, wenn sie zur Geräteart passt.
+pub fn start_form(style: Style, letzte: f32) -> f32 {
+    match style {
+        Style::IPadHome => 4.0 / 3.0,
+        Style::IPad => 1.4317,
+        _ if letzte > 1.6 => letzte,
+        _ => crate::ui::Shape::DEFAULT.aspect,
+    }
+}
+
+/// So weit darf ein Bild von der Bildschirmform abweichen und gilt noch als „ganzer Bildschirm“.
+/// iPad und faltbares iPhone enger als normale iPhones: Fotos (3:2, 4:3) haben fast die gleiche Form.
+pub const FORM_TOL_ENG: f32 = 0.02;
+
+/// iPad: neue Bildschirmform aus einem Bild ableiten (`None` = Bild verrät nichts Neues).
+/// Anders als beim iPhone zählt auch Querformat, weil iPads meist quer benutzt werden.
+pub fn ipad_form(modell: Option<&Modell>, jetzt: f32, bild: f32) -> Option<f32> {
+    let passt = match modell {
+        Some(m) => (bild - m.aussen.aspect()).abs() < FORM_TOL_ENG,
+        None => (1.25..=1.6).contains(&bild),
+    };
+    (passt && (bild - jetzt).abs() > 0.002).then_some(bild)
 }
 
 /// Gehäusemaße als Anteile der Gehäusebreite
@@ -268,14 +383,8 @@ impl Geo {
 impl Anzeige {
     pub fn geo(&self) -> Geo {
         let asp = self.aspect();
-        if self.ecke == 0.0 {
-            // Home-Taste: Bildschirmbreite aus der Diagonale
-            let sw = self.zoll * 25.4 / (1.0 + asp * asp).sqrt();
-            let side = ((self.w - sw) / 2.0).max(1.0);
-            let chin = ((self.h - sw * asp) / 2.0 - side).max(0.0);
-            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.6 / self.w)
-        } else if let Some(r) = self.rand {
-            // feste Ränder (faltbar zugeklappt): Scharnierseite breiter, Ecken dort fast eckig
+        if let Some(r) = self.rand {
+            // feste Ränder (iPad; faltbar zugeklappt: Scharnierseite breiter, Ecken dort fast eckig)
             let side = r.seite / self.w;
             let hinge = (r.scharnier - r.seite).max(0.0) / self.w;
             let chin = (r.oben - r.seite).max(0.0) / self.w;
@@ -290,6 +399,12 @@ impl Anzeige {
                 screen_r_hinge: r.ecke_scharnier,
                 body_r_hinge: r.ecke_scharnier * sw + side,
             }
+        } else if self.ecke == 0.0 {
+            // Home-Taste: Bildschirmbreite aus der Diagonale
+            let sw = self.zoll * 25.4 / (1.0 + asp * asp).sqrt();
+            let side = ((self.w - sw) / 2.0).max(1.0);
+            let chin = ((self.h - sw * asp) / 2.0 - side).max(0.0);
+            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.6 / self.w)
         } else {
             // gleichmäßiger Rand rundum, so dass Bildschirm-Seitenverhältnis und Gehäusemaße passen
             let side = ((asp * self.w - self.h) / (2.0 * (asp - 1.0))).clamp(1.2, 6.0);
@@ -321,6 +436,64 @@ mod tests {
             assert!(!m.farben.is_empty() && m.farben.len() <= 6, "{}", m.name);
         }
         assert_eq!(finden("iPhone18,1").unwrap().name, "iPhone 17 Pro");
+    }
+
+    #[test]
+    fn kennungen_eindeutig() {
+        let mut ids: Vec<_> = MODELLE.iter().flat_map(|m| m.ids).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n);
+    }
+
+    #[test]
+    fn ipad_bauformen() {
+        // die Bauform nach Kennung stimmt mit jedem Eintrag der Liste überein
+        for m in MODELLE.iter().filter(|m| m.style.is_ipad()) {
+            for id in m.ids {
+                assert_eq!(ipad_style(id), Some(m.style), "{id}");
+            }
+            let g = m.aussen.geo();
+            assert_eq!(g.hinge, 0.0, "{}", m.name);
+            assert_eq!((g.screen_r_hinge, g.body_r_hinge), (g.screen_r, g.body_r), "{}", m.name);
+            // mit Home-Taste oben/unten deutlich breiter, sonst rundum (fast) gleich
+            let chin_mm = g.chin * m.aussen.w;
+            if m.style == Style::IPadHome {
+                assert!(chin_mm > 8.0, "{}: {chin_mm}", m.name);
+            } else {
+                assert!(chin_mm < 0.5, "{}: {chin_mm}", m.name);
+            }
+        }
+        assert_eq!(ipad_style("iPad5,3"), Some(Style::IPadHome));
+        assert_eq!(ipad_style("iPad21,1"), Some(Style::IPad));
+        assert_eq!(ipad_style("iPhone18,1"), None);
+    }
+
+    #[test]
+    fn ipad_form_aus_bild() {
+        let form = |w: f32, h: f32| w.max(h) / w.min(h);
+        for m in MODELLE.iter().filter(|m| m.style.is_ipad()) {
+            let a = m.aussen.aspect();
+            // auf 2160 bzw. 1080 Zeilen verkleinert und auf 16er-Blöcke gerundet: bleibt „ganzer Bildschirm“
+            for lang in [2160.0f32, 1080.0] {
+                let kurz = (lang / a / 16.0).round() * 16.0;
+                let bild = form(kurz, lang);
+                let neu = ipad_form(Some(m), a, bild).unwrap_or(a);
+                assert!((bild - neu).abs() < FORM_TOL_ENG, "{}: {bild} / {neu}", m.name);
+            }
+            // 16:9-Video und quadratisches Foto-Bild ändern den Rahmen nicht
+            assert_eq!(ipad_form(Some(m), a, 16.0 / 9.0), None);
+            assert_eq!(ipad_form(Some(m), a, 1.0), None);
+        }
+        // iPad mini: ein 3:2-Foto ist kein ganzer Bildschirm
+        let mini = finden("iPad14,1").unwrap();
+        assert_eq!(ipad_form(Some(mini), mini.aussen.aspect(), 1.5), None);
+        // unbekanntes iPad lernt die Form, ein iPhone danach erbt sie nicht
+        assert_eq!(ipad_form(None, 1.4317, 1.5), Some(1.5));
+        assert_eq!(ipad_form(None, 1.4317, 16.0 / 9.0), None);
+        assert!(start_form(Style::DynamicIsland, 1.33) > 2.0);
+        assert_eq!(start_form(Style::Android, 2.2), 2.2);
     }
 
     #[test]
