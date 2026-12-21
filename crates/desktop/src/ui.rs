@@ -334,7 +334,7 @@ impl Layout {
         };
         let w = (vw * 0.8).min(270.0);
         let h = 34.0f32.min(vh * 0.08).max(20.0);
-        let y = self.cy + vh / 2.0 * 0.62;
+        let y = self.cy + vh / 2.0 * if vw > vh { 0.8 } else { 0.66 };
         Some(Rect::from_center_size(pos2(self.cx, y), vec2(w, h)))
     }
 
@@ -460,6 +460,39 @@ pub struct Fx {
 }
 
 /// Alles, was zum Zeichnen gebraucht wird
+/// Deckkraft der Seitenleiste: weiße Symbole bleiben auch vor hellem Hintergrund lesbar
+const BAR_GLASS: f32 = 0.78;
+
+/// Symbol auf dem Warte-Bildschirm
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitIcon {
+    Mirror,
+    Cable,
+    Android,
+    Audio,
+    Warning,
+}
+
+/// Warte-Bildschirm wie unter Windows: Symbol, Überschrift, nummerierte Schritte und/oder ein kurzer Text
+#[derive(Clone, Debug)]
+pub struct Wait {
+    pub icon: WaitIcon,
+    pub title: String,
+    pub text: String,
+    pub steps: Vec<String>,
+}
+
+impl Wait {
+    pub fn new(icon: WaitIcon, title: impl Into<String>, text: impl Into<String>) -> Self {
+        Wait { icon, title: title.into(), text: text.into(), steps: vec![] }
+    }
+
+    pub fn with_steps(mut self, steps: Vec<String>) -> Self {
+        self.steps = steps;
+        self
+    }
+}
+
 pub struct DrawState<'a> {
     pub fx: Fx,
     pub pair_qr: Option<&'a (usize, Vec<bool>)>,
@@ -476,7 +509,8 @@ pub struct DrawState<'a> {
     /// Videobild: Textur, Breite, Höhe
     pub video: Option<(TextureId, u32, u32)>,
     pub crop: Option<[f32; 4]>,
-    pub message: (String, String),
+    /// Inhalt des Warte-Bildschirms
+    pub wait: Wait,
     pub pin: Option<String>,
     pub update: Option<String>,
     pub update_hover: bool,
@@ -1136,33 +1170,166 @@ fn notch(m: &mut Mesh, cx: f32, top: f32, w: f32, h: f32, feather: f32) {
     }
 }
 
+/// Zentrierter Text mit Umbruch, höchstens `max_h` hoch und kein Wort breiter als `w` (sonst kleinere Schrift)
+fn fit_para(p: &Painter, t: &str, w: f32, max_h: f32, size: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut now = size;
+    loop {
+        let longest = t.split_whitespace().map(|x| p.layout_no_wrap(x.to_string(), FontId::proportional(now), color).size().x).fold(0.0, f32::max);
+        let job = egui::text::LayoutJob { halign: egui::Align::Center, ..egui::text::LayoutJob::simple(t.to_string(), FontId::proportional(now), color, w) };
+        let g = p.fonts_mut(|f| f.layout_job(job));
+        if (g.size().y <= max_h && longest <= w) || now <= size * 0.5 {
+            return g;
+        }
+        now *= 0.94;
+    }
+}
+
+/// PIN beim ersten Verbinden: jede Ziffer in einem eigenen Feld
+fn draw_pin(p: &Painter, l: &Layout, pin: &str, cw: f32, ch: f32, fade: f32) {
+    let white = |a: f32| rgba(1.0, 1.0, 1.0, a * fade);
+    let n = pin.chars().count().max(1) as f32;
+    let b = (cw.min(ch) * 0.05).clamp(4.0, 21.0);
+    let k = (cw * 0.86 / (n * 3.3 * b + (n - 1.0) * 0.8 * b)).min(1.0);
+    let (bw, bh, gap) = (3.3 * b * k, 4.3 * b * k, 0.8 * b * k);
+    let head = if l.shape.style.is_ipad() { tr("PIN am iPad eingeben", "Enter PIN on iPad") } else { tr("PIN am iPhone eingeben", "Enter PIN on iPhone") };
+    let g = fit_para(p, head, cw * 0.86, b * 4.0, b * 1.5, white(1.0));
+    let mut y = l.cy - (g.size().y + bh + b * 4.5) / 2.0;
+    let hh = g.size().y;
+    p.galley(pos2(l.cx, y), g, white(1.0));
+    y += hh + b * 1.7;
+    let mut x = l.cx - (n * bw + (n - 1.0) * gap) / 2.0;
+    for c in pin.chars() {
+        let r = r4(x, y, x + bw, y + bh);
+        p.rect_filled(r, 0.85 * b * k, white(0.13));
+        p.rect_stroke(r, 0.85 * b * k, Stroke::new(1.0, white(0.24)), egui::StrokeKind::Inside);
+        p.text(r.center(), Align2::CENTER_CENTER, c, FontId::proportional(2.6 * b * k), white(1.0));
+        x += bw + gap;
+    }
+    let g = fit_para(p, tr("Nur beim ersten Verbinden nötig", "Only needed the first time"), cw * 0.86, b * 3.0, b * 0.98, white(0.72));
+    p.galley(pos2(l.cx, y + bh + b * 1.6), g, white(0.72));
+}
+
+/// Symbol, Überschrift und Schritte bzw. Text als ein Block in der Mitte (Handy quer: Schritte rechts daneben)
+fn draw_wait(p: &Painter, l: &Layout, st: &DrawState, cw: f32, ch: f32, fade: f32) {
+    let white = |a: f32| rgba(1.0, 1.0, 1.0, a * fade);
+    let w = &st.wait;
+    let side = cw > ch * 1.6 && !w.steps.is_empty();
+    let upd = l.update_rect().is_some();
+    let b = (cw.min(ch) * 0.05).clamp(4.0, 21.0);
+    let mx = if side { l.cx - cw * 0.2 } else { l.cx };
+    let tw = (cw * if side { 0.36 } else { 0.86 }).min(b * 24.0);
+    let (icon_r, row_h) = (b * 2.5, b * 2.5);
+    let title = fit_para(p, &w.title, tw, b * 4.4, b * 1.5, white(1.0));
+    let body = (!w.text.is_empty()).then(|| fit_para(p, &w.text, tw, b * 7.0, b * 0.98, white(0.72)));
+    let steps_h = row_h * w.steps.len() as f32;
+    let below = if side || w.steps.is_empty() { 0.0 } else { steps_h + b * 1.3 };
+    let total = icon_r * 2.0 + b * 1.4 + title.size().y + below + body.as_ref().map_or(0.0, |g| g.size().y + b * 0.7);
+    let mid_y = l.cy - if upd { ch * if cw > ch { 0.09 } else { 0.05 } } else { 0.0 };
+    let mut y = mid_y - total / 2.0;
+
+    let c = pos2(mx, y + icon_r);
+    for (k, a) in [(1.26, 0.10), (1.54, 0.05)] {
+        p.circle_stroke(c, icon_r * k, Stroke::new(1.2, white(a)));
+    }
+    p.circle_filled(c, icon_r, white(0.13));
+    p.circle_stroke(c, icon_r - 0.6, Stroke::new(1.2, white(0.2)));
+    wait_icon(p, w.icon, c, icon_r * 0.5, white(0.97));
+    y += icon_r * 2.0 + b * 1.4;
+    let th = title.size().y;
+    p.galley(pos2(mx, y), title, white(1.0));
+    y += th;
+
+    if !w.steps.is_empty() {
+        let (sx, sy) = if side { (l.cx + cw * 0.2, mid_y - steps_h / 2.0) } else { (l.cx, y + b * 1.3) };
+        let (pad, num) = (b * 0.9, b * 0.72);
+        let lead = pad + num * 2.0 + b * 0.8;
+        let max = cw * if side { 0.44 } else { 0.9 };
+        // Schrift so groß, dass der längste Schritt in die Karte passt
+        let mut size = b * 0.98;
+        let widest = |size: f32| w.steps.iter().map(|t| p.layout_no_wrap(t.clone(), FontId::proportional(size), white(1.0)).size().x).fold(0.0, f32::max);
+        while widest(size) + lead + pad > max && size > b * 0.5 {
+            size *= 0.95;
+        }
+        let card = Rect::from_min_size(pos2(sx - (widest(size) + lead + pad).min(max) / 2.0, sy), vec2((widest(size) + lead + pad).min(max), steps_h));
+        p.rect_filled(card, b, white(0.09));
+        for (i, t) in w.steps.iter().enumerate() {
+            let mid = sy + row_h * (i as f32 + 0.5);
+            let tx = card.left() + lead;
+            if i > 0 {
+                p.line_segment([pos2(tx, mid - row_h / 2.0), pos2(card.right(), mid - row_h / 2.0)], Stroke::new(1.0, white(0.12)));
+            }
+            let nc = pos2(card.left() + pad + num, mid);
+            p.circle_filled(nc, num, white(0.18));
+            p.text(nc, Align2::CENTER_CENTER, i + 1, FontId::proportional(size * 0.86), white(1.0));
+            p.text(pos2(tx, mid), Align2::LEFT_CENTER, t, FontId::proportional(size), white(0.94));
+        }
+        if !side {
+            y = sy + steps_h;
+        }
+    }
+    if let Some(g) = body {
+        p.galley(pos2(mx, y + b * 0.7), g, white(0.72));
+    }
+}
+
+/// Symbol des Warte-Bildschirms, `k` = halbe Größe
+fn wait_icon(p: &Painter, icon: WaitIcon, c: Pos2, k: f32, col: Color32) {
+    let s = Stroke::new(k * 0.15, col);
+    let at = |x: f32, y: f32| c + vec2(x, y) * k;
+    let frame = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
+        p.rect_stroke(Rect::from_min_max(at(x0, y0), at(x1, y1)), r * k, s, egui::StrokeKind::Middle);
+    };
+    match icon {
+        WaitIcon::Mirror => {
+            // zwei überlappende Bildschirme, vom hinteren nur der sichtbare Winkel
+            frame(-0.42, -0.3, 1.0, 0.74, 0.22);
+            let mut pts = vec![at(-0.64, 0.3)];
+            for (x, y, a0) in [(-0.78, 0.08, 90.0f32), (-0.78, -0.52, 180.0), (0.2, -0.52, 270.0)] {
+                pts.extend((0..=8).map(|i| {
+                    let a = (a0 + 90.0 * i as f32 / 8.0).to_radians();
+                    at(x + 0.22 * a.cos(), y + 0.22 * a.sin())
+                }));
+            }
+            p.add(EShape::line(pts, s));
+        }
+        WaitIcon::Cable => {
+            frame(-0.32, -0.95, 0.32, -0.4, 0.1);
+            p.rect_filled(Rect::from_min_max(at(-0.52, -0.4), at(0.52, 0.42)), 0.2 * k, col);
+            p.line_segment([at(0.0, 0.42), at(0.0, 0.95)], s);
+        }
+        WaitIcon::Android => {
+            frame(-0.52, -0.95, 0.52, 0.95, 0.22);
+            p.circle_filled(at(0.0, -0.66), 0.09 * k, col);
+            p.line_segment([at(-0.18, 0.68), at(0.18, 0.68)], s);
+        }
+        WaitIcon::Audio => {
+            p.rect_filled(Rect::from_min_max(at(-0.88, -0.28), at(-0.4, 0.28)), 0.08 * k, col);
+            p.add(EShape::convex_polygon(vec![at(-0.66, 0.0), at(-0.08, -0.6), at(-0.08, 0.6)], col, Stroke::NONE));
+            arc(p, at(-0.08, 0.0), 0.5 * k, -48.0, 48.0, s);
+            arc(p, at(-0.08, 0.0), 0.88 * k, -48.0, 48.0, s);
+        }
+        WaitIcon::Warning => {
+            p.line_segment([at(0.0, -0.8), at(0.0, 0.25)], Stroke::new(k * 0.24, col));
+            p.circle_filled(at(0.0, 0.72), 0.15 * k, col);
+        }
+    }
+}
+
 fn draw_wait_text(p: &Painter, l: &Layout, st: &DrawState, content: Rect, fade: f32) {
     let (cw, ch) = (content.width(), content.height());
-    let base = (cw.min(ch) * 0.05).clamp(9.0, 26.0);
-    let w2 = cw * 0.84;
     let white = |a: f32| rgba(1.0, 1.0, 1.0, a * fade);
-    if let Some(pin) = &st.pin {
-        let t = if l.shape.style.is_ipad() { tr("Diese PIN am iPad eingeben", "Enter this PIN on the iPad") } else { tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone") };
-        let g = p.layout(t.to_string(), FontId::proportional(base * 0.85), white(0.8), w2);
-        p.galley(pos2(l.cx - g.size().x / 2.0, l.cy - ch * 0.12), g, white(0.8));
-        let spaced: String = pin.chars().flat_map(|c| [c, ' ']).collect::<String>().trim_end().to_string();
-        let g = p.layout_no_wrap(spaced, FontId::proportional(base * 2.6), white(1.0));
-        p.galley(pos2(l.cx - g.size().x / 2.0, l.cy - ch * 0.04), g, white(1.0));
-    } else {
-        let g = p.layout(st.message.0.clone(), FontId::proportional(base * 1.15), white(0.95), w2);
-        let y = l.cy - ch * 0.02 - g.size().y;
-        p.galley(pos2(l.cx - g.size().x / 2.0, y), g, white(0.95));
-        let job = egui::text::LayoutJob {
-            halign: egui::Align::Center,
-            ..egui::text::LayoutJob::simple(st.message.1.clone(), FontId::proportional(base * 0.8), white(0.7), w2)
-        };
-        let g = p.fonts_mut(|f| f.layout_job(job));
-        p.galley(pos2(l.cx, l.cy + ch * 0.01), g, white(0.7));
+    // hinter dem offenen Menü ausblenden
+    let show = fade * (1.0 - st.fx.menu.clamp(0.0, 1.0));
+    if show > 0.01 && st.pair_qr.is_none() {
+        match &st.pin {
+            Some(pin) => draw_pin(p, l, pin, cw, ch, show),
+            None => draw_wait(p, l, st, cw, ch, show),
+        }
     }
     if let (Some(t), Some(r)) = (&st.update, l.update_rect()) {
         let hov = st.update_hover;
-        p.rect_filled(r, r.height() / 2.0, hex(0x8b4dff, if hov { 1.0 } else { 0.85 } * fade));
-        p.text(r.center(), Align2::CENTER_CENTER, t, FontId::proportional((r.height() * 0.4).max(9.0)), white(1.0));
+        p.rect_filled(r, r.height() / 2.0, white(if hov { 1.0 } else { 0.92 }));
+        p.text(r.center(), Align2::CENTER_CENTER, t, FontId::proportional((r.height() * 0.4).max(9.0)), hex(0x3510a8, fade));
     }
 }
 
@@ -1267,7 +1434,7 @@ fn draw_bar(p: &Painter, l: &Layout, st: &DrawState) {
     if c > 0.001 && c < 0.999 {
         let b = Rect::from_min_max(l.bar_open.min.lerp(l.bar_closed.min, c), l.bar_open.max.lerp(l.bar_closed.max, c));
         let rad = b.width() / 2.0;
-        p.rect_filled(b, rad, rgba(0.12, 0.12, 0.14, 0.5 * a));
+        p.rect_filled(b, rad, rgba(0.10, 0.10, 0.12, BAR_GLASS * a));
         let ia = (1.0 - c * 1.8).max(0.0);
         if ia > 0.01 {
             draw_bar_open(p, l, st, a * ia);
@@ -1277,7 +1444,7 @@ fn draw_bar(p: &Painter, l: &Layout, st: &DrawState) {
     let b = l.bar;
     if l.collapsed {
         let a = a.max(0.35);
-        p.rect_filled(b, b.width() / 2.0, rgba(0.12, 0.12, 0.14, 0.5 * a));
+        p.rect_filled(b, b.width() / 2.0, rgba(0.10, 0.10, 0.12, BAR_GLASS * a));
         let s = Stroke::new(1.4, rgba(1.0, 1.0, 1.0, 0.7 * a));
         let (cx, cy) = (b.center().x, b.center().y);
         p.line_segment([pos2(cx + 1.5, cy - 5.0), pos2(cx - 1.5, cy)], s);
@@ -1285,7 +1452,7 @@ fn draw_bar(p: &Painter, l: &Layout, st: &DrawState) {
         return;
     }
     let rad = b.width() / 2.0;
-    p.rect_filled(b, rad, rgba(0.12, 0.12, 0.14, 0.5 * a));
+    p.rect_filled(b, rad, rgba(0.10, 0.10, 0.12, BAR_GLASS * a));
     p.rect_stroke(b.shrink(0.5), rad, Stroke::new(1.0, rgba(1.0, 1.0, 1.0, 0.18 * a)), egui::StrokeKind::Inside);
     p.rect_stroke(b.shrink(1.5), rad - 1.0, Stroke::new(1.0, rgba(1.0, 1.0, 1.0, 0.06 * a)), egui::StrokeKind::Inside);
     draw_bar_open(p, l, st, a);
@@ -1372,7 +1539,7 @@ fn draw_bar_open(p: &Painter, l: &Layout, st: &DrawState, a: f32) {
                 }
             }
             Button::Volume => {
-                let x = cx - u * 0.55;
+                let x = cx - u * 0.42;
                 let pts = vec![
                     pos2(x - u * 0.45, cy - u * 0.3),
                     pos2(x - u * 0.1, cy - u * 0.3),
@@ -1416,11 +1583,14 @@ fn draw_bar_open(p: &Painter, l: &Layout, st: &DrawState, a: f32) {
                 }
             }
             Button::Rotate => {
-                arc(p, c, u * 0.75, -60.0, 210.0, s);
-                let an = (-60.0f32).to_radians();
-                let e = c + vec2(an.cos(), an.sin()) * u * 0.75;
-                p.line_segment([e, e + vec2(-u * 0.5, -u * 0.05)], s);
-                p.line_segment([e, e + vec2(u * 0.05, u * 0.5)], s);
+                // Handy mit Pfeil darum
+                let q = c + vec2(-u * 0.22, u * 0.16);
+                p.rect_stroke(Rect::from_center_size(q, vec2(u * 0.92, u * 1.56)), u * 0.2, s, egui::StrokeKind::Middle);
+                let (o, r) = (c + vec2(u * 0.12, -u * 0.12), u * 0.86);
+                arc(p, o, r, -75.0, 5.0, s);
+                let e = o + vec2(r, r * 0.09);
+                p.line_segment([e, e + vec2(-u * 0.3, -u * 0.27)], s);
+                p.line_segment([e, e + vec2(u * 0.27, -u * 0.3)], s);
             }
             Button::Disconnect => {
                 arc(p, c + vec2(0.0, u * 0.1), u * 0.8, -55.0, 235.0, s);

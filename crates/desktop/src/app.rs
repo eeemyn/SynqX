@@ -1373,6 +1373,7 @@ impl App {
             Action::Page(p) => {
                 if let Some(m) = self.menu.as_mut() {
                     m.page = p;
+                    m.note = String::new();
                 }
             }
             Action::Forget => {
@@ -2292,9 +2293,10 @@ impl App {
             return self.capture_key(vk, mods);
         }
         let esc = vk == 0x1B;
-        if esc && self.menu.as_ref().is_some_and(|m| m.page == 1) {
+        if esc && self.menu.as_ref().is_some_and(|m| m.page != 0 && m.page != menu::PAGE_SETUP) {
             if let Some(m) = self.menu.as_mut() {
                 m.page = 0;
+                m.note = String::new();
             }
             return;
         }
@@ -2589,70 +2591,65 @@ impl App {
         busy
     }
 
-    fn message(&self) -> (String, String) {
+    /// Was der Warte-Bildschirm gerade zeigt
+    fn wait_screen(&self) -> ui::Wait {
+        use ui::{Wait, WaitIcon::*};
         let last_audio = self.audio_at.load(Ordering::Relaxed);
         let audio_now = self.connected && sys::now_ns().saturating_sub(last_audio) < 2_000_000_000;
         let name = &self.settings.name;
         let en = english();
+        let steps = vec![
+            tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
+            tr("Bildschirmsynchronisierung", "Screen Mirroring").to_string(),
+            if en { format!("Choose “{name}”") } else { format!("„{name}“ auswählen") },
+        ];
         if let Some(p) = &self.problem {
-            return (tr("Problem", "Problem").to_string(), p.clone());
+            return Wait::new(Warning, tr("Problem", "Problem"), p.clone());
         }
         if self.connected {
             let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
             return if self.stalled {
-                if en {
-                    ("Connection interrupted".into(), format!("Waiting for {who} …\nIs the Wi-Fi back?"))
-                } else {
-                    ("Verbindung unterbrochen".into(), format!("Warte auf {who} …\nIst das WLAN wieder da?"))
-                }
+                Wait::new(
+                    Warning,
+                    tr("Verbindung unterbrochen", "Connection interrupted"),
+                    if en { format!("Waiting for {who} …\nIs the Wi-Fi back?") } else { format!("Warte auf {who} …\nIst das WLAN wieder da?") },
+                )
             } else if audio_now {
-                if en {
-                    (format!("Audio from {who}"), "Only audio is being streamed".into())
-                } else {
-                    (format!("Ton von {who}"), "Es wird nur Ton übertragen".into())
-                }
+                Wait::new(Audio, if en { format!("Audio from {who}") } else { format!("Ton von {who}") }, tr("Es wird nur Ton übertragen", "Only audio is being streamed"))
             } else if self.audio_session {
-                if en {
-                    (format!("Connected to {who}"), "Audio paused. Waiting for picture or sound …".into())
-                } else {
-                    (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".into())
-                }
-            } else if en {
-                (format!("Connecting to {who} …"), "Almost there".into())
+                Wait::new(
+                    Audio,
+                    if en { format!("Connected to {who}") } else { format!("Verbunden mit {who}") },
+                    tr("Ton pausiert. Warte auf Bild oder Ton …", "Audio paused. Waiting for picture or sound …"),
+                )
             } else {
-                (format!("Verbinde mit {who} …"), "Gleich geht's los".into())
+                Wait::new(Mirror, if en { format!("Connecting to {who} …") } else { format!("Verbinde mit {who} …") }, tr("Gleich geht's los", "Almost there"))
             };
         }
         if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
-            return (title.clone(), t.clone());
+            return Wait::new(Android, title.clone(), t.clone());
         }
         if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
-            return if en {
-                ("Connection lost".into(), format!("SynqX is ready again.\nOn {who}: Screen Mirroring → {name}"))
-            } else {
-                ("Verbindung verloren".into(), format!("SynqX ist wieder bereit.\nAm {who}: Bildschirmsynchronisierung → {name}"))
-            };
+            return Wait::new(Warning, tr("Verbindung verloren", "Connection lost"), if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
+                .with_steps(steps);
         }
         if let Some(n) = &self.notice {
-            return (tr("Android-Handy", "Android phone").to_string(), n.clone());
+            return Wait::new(Android, tr("Android-Handy", "Android phone"), n.clone());
         }
-        if self.bridge.is_some() && self.need_hevc {
-            return if en {
-                ("iPhone sends H.265".into(), "This computer cannot play H.265.\nConnect without cable over Wi-Fi".into())
-            } else {
-                ("iPhone schickt H.265".into(), "Dieser Computer kann H.265 nicht abspielen.\nOhne Kabel per WLAN verbinden".into())
-            };
+        if self.bridge.is_none() {
+            return Wait::new(Mirror, tr("Starte …", "Starting …"), "");
         }
-        if self.bridge.is_some() {
-            let usb = self.usb.load(Ordering::Relaxed);
-            return match (en, usb) {
-                (true, false) => ("Waiting for device …".into(), format!("Control Center → Screen Mirroring → {name}")),
-                (false, false) => ("Warte auf Gerät …".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
-                (true, true) => ("iPhone connected via USB".into(), format!("Control Center → Screen Mirroring → {name}\nThe picture comes over the cable")),
-                (false, true) => ("iPhone per USB-Kabel erkannt".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}\nDas Bild kommt übers Kabel")),
-            };
+        if self.need_hevc {
+            return Wait::new(
+                Warning,
+                tr("iPhone schickt H.265", "iPhone sends H.265"),
+                tr("Dieser Computer kann H.265 nicht abspielen.\nOhne Kabel per WLAN verbinden", "This computer cannot play H.265.\nConnect without cable over Wi-Fi"),
+            );
         }
-        (tr("Starte …", "Starting …").to_string(), String::new())
+        if self.usb.load(Ordering::Relaxed) {
+            return Wait::new(Cable, tr("iPhone per USB erkannt", "iPhone connected via USB"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")).with_steps(steps);
+        }
+        Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), "").with_steps(steps)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
@@ -2679,7 +2676,7 @@ impl App {
             fullscreen_on: self.fullscreen,
             video: self.video.and_then(|(w, h)| self.texture.as_ref().map(|t| (t.id(), w, h))),
             crop: self.crop,
-            message: self.message(),
+            wait: self.wait_screen(),
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
             update: if self.video.is_none() { self.update_text() } else { None },
             update_hover: layout.update_rect().is_some_and(|r| r.contains(self.mouse)),
