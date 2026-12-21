@@ -3,8 +3,11 @@
 #   Linux:   SynqX-<v>-linux-x86_64.AppImage (paket/unix-bauen.sh, built on Ubuntu 22.04 for wide compatibility)
 #
 # - Pull requests and "Run workflow": the files are available as downloads under the run ("Artifacts").
-# - "Run workflow" with "Create release" ticked, or pushing a tag v1.2.3: additionally creates ONE DRAFT release
-#   with both downloads and their SHA256 checksums. Check the text, then click "Publish release".
+# - "Run workflow" with "Create release" ticked: additionally creates ONE DRAFT release with both downloads and
+#   their SHA256 checksums. Check the text, then click "Publish release".
+#   If the version is already published, the files are still built, but no draft is created (warning on the run page).
+# - Tags do not start a build: "Publish release" creates the tag itself, and a second build of the same version
+#   could only fail.
 #   Only published releases are seen by the update function in the apps (each app takes its own file).
 #
 # Baut SynqX für Windows und Linux. Mit „Create release“ entsteht EIN Release-ENTWURF mit beiden
@@ -14,8 +17,6 @@ name: Build installer
 
 on:
   pull_request:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       release:
@@ -26,9 +27,11 @@ on:
 permissions:
   contents: write
 
+# Pull requests: every run finishes on its own. Cancelling the older run on each new push is reported like a failure.
+# Manual runs on the same branch wait for each other, so two runs never write the same draft.
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -45,10 +48,6 @@ jobs:
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "SynqX $v"
-          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$v" ]]; then
-            echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match version $v in Cargo.toml"
-            exit 1
-          fi
           # Version must be the same everywhere, otherwise the setup or the file version shows the wrong number
           grep -q "#define AppVersion \"$v\"" paket/SynqX.iss || { echo "::error::paket/SynqX.iss AppVersion is not $v"; exit 1; }
           grep -q "VALUE \"FileVersion\", \"$v\"" crates/app/app.rc || { echo "::error::crates/app/app.rc FileVersion is not $v"; exit 1; }
@@ -182,7 +181,7 @@ jobs:
 
   release:
     name: draft release
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+    if: inputs.release
     needs: [build, linux]
     runs-on: ubuntu-24.04
     steps:
@@ -224,7 +223,8 @@ jobs:
 
       # Never replace the files of a version that is already published: installed copies of that
       # version would never be offered the new build (the updater compares version numbers only).
-      - name: Refuse to overwrite a published release
+      - name: Is this version already published?
+        id: published
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -232,11 +232,14 @@ jobs:
           v=${{ steps.ver.outputs.version }}
           draft=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           if [ "$draft" = "false" ]; then
-            echo "::error::Release v$v is already published. Raise the version in Cargo.toml (and paket/SynqX.iss, crates/app/app.rc) and add a CHANGELOG section first."
-            exit 1
+            msg="No draft created: v$v is already published. Raise the version in Cargo.toml (and paket/SynqX.iss, crates/app/app.rc), add a CHANGELOG section and run again. / Kein Entwurf angelegt: v$v ist schon veröffentlicht. Erst die Version erhöhen, dann erneut starten."
+            echo "::warning title=No draft release / Kein Release-Entwurf::$msg"
+            echo "⚠️ $msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Draft release
+        if: steps.published.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
