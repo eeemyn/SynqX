@@ -42,9 +42,44 @@ impl Spring {
     }
 }
 
+/// Handygröße beim Drehen: passt das Gerät in der neuen Lage nicht auf den Bildschirm, wird es kleiner.
+/// Zurückgedreht bekommt es wieder die gewünschte Größe, solange sie inzwischen niemand geändert hat.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrehGroesse {
+    /// (gewünschte Breite, zuletzt daraus gesetzte Breite)
+    merk: Option<(f32, f32)>,
+}
+
+impl DrehGroesse {
+    /// Neue Handybreite: `jetzt` = aktuelle Breite, `max` = größte Breite, die in der neuen Lage passt
+    pub fn drehen(&mut self, jetzt: f32, max: f32) -> f32 {
+        // kleine Abweichung = nur auf ganze Pixel gerundete Fenstergröße
+        let wunsch = match self.merk {
+            Some((w, gesetzt)) if (gesetzt - jetzt).abs() < 1.5 => w,
+            _ => jetzt,
+        };
+        let neu = wunsch.min(max);
+        self.merk = Some((wunsch, neu));
+        neu
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drehen_begrenzt_und_stellt_zurueck() {
+        let mut g = DrehGroesse::default();
+        // quer angepasst (944), hochkant passen nur 682
+        assert_eq!(g.drehen(944.0, 682.0), 682.0);
+        assert_eq!(g.drehen(682.6, 944.0), 944.0);
+        // unterwegs von Hand verkleinert: die neue Größe bleibt
+        assert_eq!(g.drehen(944.0, 682.0), 682.0);
+        assert_eq!(g.drehen(500.0, 944.0), 500.0);
+        // passt in beiden Lagen: unverändert
+        assert_eq!(g.drehen(300.0, 682.0), 300.0);
+    }
 
     #[test]
     fn kommt_an() {

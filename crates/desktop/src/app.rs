@@ -44,9 +44,15 @@ struct Anim {
 impl Anim {
     fn value(&self) -> (f32, bool) {
         let t = (self.start.elapsed().as_secs_f32() / self.dur).min(1.0);
+        (self.mix(self.from, self.to), t >= 1.0)
+    }
+
+    /// Zwischenwert zweier Größen im gleichen Verlauf wie die Drehung
+    fn mix(&self, from: f32, to: f32) -> f32 {
+        let t = (self.start.elapsed().as_secs_f32() / self.dur).min(1.0);
         // easeInOutCubic
         let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
-        (self.from + (self.to - self.from) * e, t >= 1.0)
+        from + (to - from) * e
     }
 }
 
@@ -324,6 +330,10 @@ pub struct App {
     stat_gap: f32,
     stat_last: Option<Instant>,
     rot_anim: Option<Anim>,
+    /// Handygröße beim Drehen (begrenzt auf den Bildschirm, danach wieder wie gewünscht)
+    rot_size: anim::DrehGroesse,
+    /// Größe vor der Drehung ÷ Größe danach: gleitet während der Dreh-Animation auf 1
+    rot_zoom: f32,
     paused: bool,
     fullscreen: bool,
     saved_pw: f32,
@@ -484,6 +494,8 @@ impl App {
             stat_gap: 0.0,
             stat_last: None,
             rot_anim: None,
+            rot_size: Default::default(),
+            rot_zoom: 1.0,
             paused: false,
             fullscreen: false,
             saved_pw: 0.0,
@@ -594,7 +606,8 @@ impl App {
     }
 
     fn layout(&self) -> Layout {
-        let mut l = Layout::new(self.win.x, self.win.y, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
+        let zoom = self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
+        let mut l = Layout::new(self.win.x, self.win.y, self.phone_w * zoom, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
         l.update = self.video.is_none() && self.update_text().is_some();
         l.pair = self.pair_qr.is_some();
@@ -739,12 +752,22 @@ impl App {
         }
         self.landscape = !self.landscape;
         let to = if self.landscape { self.settings.turn } else { 0.0 };
+        // aktuelle (evtl. noch gleitende) Größe, damit nichts springt
+        let shown = self.phone_w * self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
+        self.rot_zoom = 1.0;
         self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
         if !self.fullscreen && !self.present {
-            // Während der Drehung: Fenster groß genug für beide Lagen
-            let p = self.window_size_for(false);
-            let l = self.window_size_for(true);
-            self.resize_centered(p.max(l));
+            // Passt das Gerät in der neuen Lage nicht auf den Bildschirm (z. B. iPad quer angepasst,
+            // dann ein Hochformat-Foto), wird es kleiner und beim Zurückdrehen wieder so groß wie vorher.
+            let work = self.work_area();
+            let max = Layout::fit_phone_w(work.width(), work.height(), self.shape.ratio(), self.landscape);
+            self.phone_w = self.rot_size.drehen(self.phone_w, max);
+            self.rot_zoom = shown / self.phone_w;
+            // Während der Drehung: Fenster groß genug für beide Lagen und beide Größen
+            let big = shown.max(self.phone_w);
+            let p = Layout::window_size(big, self.shape.ratio(), false);
+            let l = Layout::window_size(big, self.shape.ratio(), true);
+            self.resize_centered(vec2(p.0.max(l.0).round(), p.1.max(l.1).round()));
         }
     }
 
@@ -765,6 +788,8 @@ impl App {
             if self.saved_pw > 0.0 {
                 self.phone_w = self.saved_pw;
             }
+            // im Vollbild gedreht: nicht größer als der Bildschirm zurückkommen
+            self.clamp_to_screen();
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
             if self.settings.topmost {
                 self.apply_window_level();
