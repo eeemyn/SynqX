@@ -17,6 +17,8 @@
   of width. iPhones and Android phones keep their previous resolution.
 - Rotating never makes the device larger than the screen: fitted to the screen in landscape, a portrait photo used to grow
   past the top and bottom edge. It now shrinks to fit and returns to its previous size afterwards (iPhone and Android too).
+- **iPhone Duo (closed):** the camera hole no longer covers the mirrored picture. It only shows on the waiting screen, like
+  the Dynamic Island.
 - After an iPad, an unknown phone model no longer starts with the iPad's screen shape.
 - Texts in the app mention the iPad or speak of the device.
 - **The picture keeps running while you move the window.** Before, it froze until you let go of the phone.
@@ -74,6 +76,8 @@
 - Beim Drehen wird das Gerät nie mehr größer als der Bildschirm: Quer an den Bildschirm angepasst ragte es bei einem
   Hochformat-Foto oben und unten hinaus. Jetzt wird es passend kleiner und danach wieder so groß wie vorher (gilt auch
   für iPhone und Android).
+- **iPhone Duo (zugeklappt):** Das Kameraloch verdeckt das gespiegelte Bild nicht mehr. Es ist nur noch im Warte-Bildschirm
+  zu sehen, wie die Dynamic Island.
 - Nach einem iPad startet ein unbekanntes Handy-Modell nicht mehr mit der Bildschirmform des iPads.
 - Die Texte der App nennen auch das iPad oder sprechen vom Gerät.
 - **Das Bild läuft weiter, während du das Fenster verschiebst.** Bisher stand es still, bis du das Handy losgelassen hast.

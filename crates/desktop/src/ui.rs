@@ -972,7 +972,8 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         }
         match (kamera, style) {
             (Kamera::Keine | Kamera::Rahmen { .. }, _) => {}
-            (Kamera::Loch { x, y, d }, _) => {
+            (Kamera::Loch { x, y, d }, _) if st.video.is_none() => {
+                // wie die Dynamic Island nur im Warte-Bildschirm, sonst verdeckt es das Bild
                 let r = d * mm / 2.0;
                 let c = pos2(l.cx - sw / 2.0 + x * sw, top + y * sh);
                 fill_convex(&mut m, &circle_points(c, r), feather, &|_| Color32::BLACK, None);

@@ -1193,8 +1193,8 @@ pub unsafe fn draw(
         }
         match (kamera, style) {
             (Kamera::Keine | Kamera::Rahmen { .. }, _) => {}
-            (Kamera::Loch { x, y, d }, _) => {
-                // Kameraloch ist am echten Gerät immer sichtbar, also auch über dem laufenden Bild
+            (Kamera::Loch { x, y, d }, _) if st.video.is_none() => {
+                // wie die Dynamic Island nur im Warte-Bildschirm, sonst verdeckt es das Bild
                 let r = d * mm / 2.0;
                 let p = pt(l.cx - sw / 2.0 + x * sw, top + y * sh);
                 dc.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: r, radiusY: r }, &brush);

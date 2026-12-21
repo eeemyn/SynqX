@@ -242,6 +242,19 @@ fn vorschau() {
         sichern("ipad", &layout(1.0, 560.0, pad, false, None), &zustand(None, false), DUNKEL);
         let m = menue(ui::PAGE_WINDOW, 0);
         sichern("ipad-quer-menue", &layout(1.0, 560.0, pad, true, Some(&m)), &zustand(Some(&m), true), DUNKEL);
+        // iPhone Duo zugeklappt: Kameraloch nur im Warte-Bildschirm, nicht über dem Bild (graue Fläche als Ersatz)
+        let duo = layout(1.5, 370.0, form("iPhone19,4"), false, None);
+        sichern("duo", &duo, &zustand(None, false), DUNKEL);
+        let (bw, bh) = (1398u32, 2034u32);
+        let grau = vec![0xffb0b0b0u32; (bw * bh) as usize];
+        let format = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let bild = f.dc.CreateBitmap(D2D_SIZE_U { width: bw, height: bh }, Some(grau.as_ptr() as *const _), bw * 4, &format).unwrap();
+        sichern("duo-bild", &duo, &DrawState { video: Some((&bild, bw, bh)), ..zustand(None, false) }, DUNKEL);
         let klein = layout(1.0, 170.0, handy, false, None);
         sichern("klein", &klein, &zustand(None, false), DUNKEL);
         sichern("warten-quer", &layout(1.5, 370.0, handy, true, None), &zustand(None, true), DUNKEL);
