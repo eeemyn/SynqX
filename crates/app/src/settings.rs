@@ -2,7 +2,7 @@
 //!
 //! `einstellungen.txt` (wird beim ersten Start angelegt):
 //!   name=SynqX                Name, der am iPhone in der Liste erscheint
-//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, max = 2880x2880, damit das iPhone
+//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, beim iPad 2752x2160, damit das Gerät
 //!                             hochkant und quer in hoher Auflösung sendet)
 //!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
 //!   pin=an                    beim ersten Verbinden PIN abfragen (an/aus)

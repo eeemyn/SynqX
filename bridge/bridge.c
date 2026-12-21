@@ -311,9 +311,25 @@ static void cb_video_reset(void *cls, reset_type_t type) {
     send_msg(MSG_RESET, NULL, 0);
 }
 
+/* Angeforderte Bildgröße (--size) */
+static unsigned short size_w = 1920, size_h = 1080;
+
+/* Gemeldete Bildschirmbreite je Gerät. Bei „Auto“ (2160x2160) würde ein iPad quer verkleinert
+ * (z. B. 2360 -> 2160 Pixel), darum bekommt es 2752 (größtes iPad). Nicht 2880: Das wäre 4:3 wie
+ * manche iPads, und Fotos ließen sich nicht mehr vom ganzen Bildschirm unterscheiden.
+ * iPhones behalten die bisherige Größe. */
+static unsigned short display_width(const char *model) {
+    bool ipad = model && !strncmp(model, "iPad", 4);
+    return ipad && size_w == 2160 && size_h == 2160 ? 2752 : size_w;
+}
+
 static void cb_report_client(void *cls, char *deviceid, char *model, char *name, bool *admit) {
     logf_("Verbindungsanfrage: %s (%s) id=%s", name ? name : "?", model ? model : "?", deviceid ? deviceid : "?");
     *admit = true;
+    /* Das Gerät fragt die Bildschirmgröße (GET /info) erst nach dieser Anfrage ab */
+    unsigned short w = display_width(model);
+    raop_set_plist(raop, "width", w);
+    logf_("gemeldete Bildschirmgröße: %ux%u", w, size_h);
     pthread_mutex_lock(&link_lock);
     snprintf(client_remote, sizeof(client_remote), "%s", last_remote);
     pthread_mutex_unlock(&link_lock);
@@ -593,6 +609,8 @@ int main(int argc, char *argv[]) {
     snprintf(keyfile, sizeof(keyfile), "%s/server.pem", data_dir);
     if (raop_init2(raop, 1, mac, keyfile)) { logf_("raop_init2 fehlgeschlagen"); return 1; }
 
+    size_w = width;
+    size_h = height;
     raop_set_plist(raop, "width", width);
     raop_set_plist(raop, "height", height);
     raop_set_plist(raop, "refreshRate", fps);

@@ -393,7 +393,7 @@ pub const FORM_TOL_ENG: f32 = 0.02;
 pub fn ipad_form(modell: Option<&Modell>, jetzt: f32, bild: f32) -> Option<f32> {
     let passt = match modell {
         Some(m) => (bild - m.aussen.aspect()).abs() < FORM_TOL_ENG,
-        None => (1.25..=1.6).contains(&bild),
+        None => (1.3..=1.6).contains(&bild),
     };
     (passt && (bild - jetzt).abs() > 0.002).then_some(bild)
 }
@@ -549,6 +549,9 @@ mod tests {
             // 16:9-Video und quadratisches Foto-Bild ändern den Rahmen nicht
             assert_eq!(ipad_form(Some(m), a, 16.0 / 9.0), None);
             assert_eq!(ipad_form(Some(m), a, 1.0), None);
+            // Foto-Leinwand in der gemeldeten Größe (2752 × 2160, siehe bridge.c)
+            assert_eq!(ipad_form(Some(m), a, 2752.0 / 2160.0), None);
+            assert!((a - 2752.0 / 2160.0).abs() > FORM_TOL_ENG, "{}", m.name);
         }
         // iPad mini: ein 3:2-Foto ist kein ganzer Bildschirm
         let mini = finden("iPad14,1").unwrap();
@@ -556,6 +559,7 @@ mod tests {
         // unbekanntes iPad lernt die Form, ein iPhone danach erbt sie nicht
         assert_eq!(ipad_form(None, 1.4317, 1.5), Some(1.5));
         assert_eq!(ipad_form(None, 1.4317, 16.0 / 9.0), None);
+        assert_eq!(ipad_form(None, 1.4317, 2752.0 / 2160.0), None);
         assert!(start_form(Style::DynamicIsland, 1.33) > 2.0);
         assert_eq!(start_form(Style::Android, 2.2), 2.2);
     }
