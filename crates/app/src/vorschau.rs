@@ -211,7 +211,7 @@ fn vorschau() {
             "Eigenschaften".into(),
             "„Privates Netzwerk“ wählen".into(),
         ]);
-        let kabel = Wait::new(WaitIcon::Cable, "iPhone per USB erkannt", "Das Bild kommt übers Kabel").with_steps(zustand(None, false).wait.steps);
+        let kabel = Wait::new(WaitIcon::Usb, "iPhone per USB erkannt", "Das Bild kommt übers Kabel").with_steps(zustand(None, false).wait.steps);
         let ton = Wait::new(WaitIcon::Audio, "Ton von Emins iPhone", "Es wird nur Ton übertragen");
         let android = Wait::new(WaitIcon::Android, "Android-Handy", "Bitte am Handy „USB-Debugging zulassen“ bestätigen");
         for (name, w) in [("warten-netz", warnung), ("warten-usb", kabel), ("warten-ton", ton), ("warten-android", android)] {

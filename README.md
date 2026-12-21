@@ -95,12 +95,16 @@ The transparent window around the phone needs a compositing desktop (GNOME, KDE 
 compositing …). Settings and logs are in `~/.config/SynqX`.
 
 <details>
-<summary><b>iPhone via USB cable</b></summary>
+<summary><b>iPhone or iPad via USB cable</b></summary>
+
+The cable needs **Personal Hotspot**. iPads without cellular do not have it; use Wi-Fi with them.
 
 **Windows:**
 1. Install **Apple Devices** (Microsoft Store) or iTunes for the USB driver.
-2. iPhone: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
-3. Set the new "iPhone" network to **Private** in Windows and connect via Screen Mirroring as usual.
+2. Device: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
+   SynqX shows on the waiting screen what is still missing.
+3. Once SynqX shows "USB cable ready", connect via Screen Mirroring as usual. The setup opens the Windows Firewall for
+   the device on the cable, so the network no longer has to be set to Private.
 4. Since iOS 27 the iPhone sends only H.265 over the cable. Windows needs the **HEVC Video Extensions**
    (Microsoft Store) for that; SynqX then switches to H.265 by itself.
 
@@ -267,12 +271,16 @@ Das durchsichtige Fenster um das Handy braucht einen Desktop mit Compositing (GN
 Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.
 
 <details>
-<summary><b>iPhone per USB-Kabel</b></summary>
+<summary><b>iPhone oder iPad per USB-Kabel</b></summary>
+
+Übers Kabel geht es nur mit **Persönlichem Hotspot**. iPads ohne Mobilfunk haben ihn nicht, dort bitte WLAN nutzen.
 
 **Windows:**
 1. Am PC **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (USB-Treiber).
-2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
-3. Das neue Netzwerk „iPhone“ in Windows auf **Privat** stellen und wie gewohnt verbinden.
+2. Gerät: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
+   SynqX sagt auf dem Warte-Bildschirm, was noch fehlt.
+3. Sobald SynqX „USB-Kabel bereit“ zeigt, wie gewohnt verbinden. Das Setup gibt die Windows-Firewall für das Gerät am
+   Kabel frei, das Netzwerk muss nicht mehr auf Privat stehen.
 4. Seit iOS 27 schickt das iPhone übers Kabel nur H.265. Dafür braucht Windows die **HEVC-Videoerweiterung**
    (Microsoft Store); SynqX stellt dann selbst auf H.265 um.
 

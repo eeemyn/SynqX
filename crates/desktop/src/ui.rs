@@ -467,7 +467,7 @@ const BAR_GLASS: f32 = 0.78;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitIcon {
     Mirror,
-    Cable,
+    Usb,
     Android,
     Audio,
     Warning,
@@ -1292,7 +1292,7 @@ fn wait_icon(p: &Painter, icon: WaitIcon, c: Pos2, k: f32, col: Color32) {
             }
             p.add(EShape::line(pts, s));
         }
-        WaitIcon::Cable => {
+        WaitIcon::Usb => {
             frame(-0.32, -0.95, 0.32, -0.4, 0.1);
             p.rect_filled(Rect::from_min_max(at(-0.52, -0.4), at(0.52, 0.42)), 0.2 * k, col);
             p.line_segment([at(0.0, 0.42), at(0.0, 0.95)], s);

@@ -32,6 +32,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use airplay::cable::{Cable, Device};
 use airplay::lang::{english, tr};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -961,9 +962,11 @@ pub struct App {
     lost: Option<(String, Instant)>,
     /// kurzer Hinweis unten im Bild: (Text, bis wann; None = bis auf Weiteres)
     banner: Option<(String, Option<Instant>)>,
-    /// iPhone-Hotspot per USB-Kabel gefunden (wird vom Netz-Thread gesetzt)
-    usb: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    usb_logged: bool,
+    /// iPhone/iPad am USB-Kabel (wird vom Netz-Thread gesetzt)
+    usb: std::sync::Arc<airplay::cable::Shared>,
+    usb_logged: airplay::cable::Cable,
+    /// Weg der laufenden bzw. letzten AirPlay-Verbindung
+    link: Option<airplay::Link>,
     /// Einrichtungshilfe: Prüfergebnisse aus dem Hintergrund (Netz privat, Name, Firewall)
     setup_check: SetupCheck,
     /// zuletzt gesehener Netzwerk-Status (Einrichtungshilfe prüft bei einer Änderung neu)
@@ -1145,7 +1148,8 @@ impl App {
             lost: None,
             banner: None,
             usb: Default::default(),
-            usb_logged: false,
+            usb_logged: Default::default(),
+            link: None,
             setup_check: Default::default(),
             setup_net_seen: None,
         })
@@ -1480,12 +1484,12 @@ impl App {
             self.lost = None;
             self.dirty = true;
         }
-        let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
+        let usb = self.usb.get();
         if usb != self.usb_logged {
             self.usb_logged = usb;
-            self.settings.log(if usb { "iPhone-Hotspot per USB-Kabel erkannt" } else { "USB-Hotspot nicht mehr da" });
+            self.settings.log(usb.log_text());
             self.h265_check = true;
-            if !usb {
+            if usb != Cable::Ready {
                 self.need_hevc = false;
             }
             self.dirty = true;
@@ -2266,7 +2270,7 @@ impl App {
         }
         let public = self.public_net.lock().ok().and_then(|n| n.clone());
         extra.push(format!("Netzwerk öffentlich: {}", public.as_deref().unwrap_or("nein")));
-        extra.push(format!("iPhone per USB-Hotspot: {}", if self.usb.load(std::sync::atomic::Ordering::Relaxed) { "ja" } else { "nein" }));
+        extra.push(format!("USB-Kabel: {}", self.usb.get().log_text()));
         extra.push(format!("Android-Werkzeuge: {}", if self.android.is_some() { "ja" } else { "nein" }));
         extra.push(format!("Verbunden: {} ({})", if self.connected { "ja" } else { "nein" }, self.client_name.as_deref().unwrap_or("-")));
         extra.push(format!("H.265 verfügbar: {}", if decoder::hevc_available() { "ja" } else { "nein" }));
@@ -2678,6 +2682,10 @@ impl App {
         v.buffer_ms = self.smooth_ns() as f32 / 1e6;
         v.hevc = self.decoder.as_ref().map(|d| d.is_hevc());
         v.hardware = self.decoder.as_ref().map(|d| d.hardware());
+        v.link = self.link.filter(|_| !self.android_on).map(|l| match l {
+            airplay::Link::Network => tr("WLAN/LAN", "Wi-Fi/LAN"),
+            airplay::Link::Usb | airplay::Link::Unplugged => "USB",
+        });
         v.en = english();
         v.size = self.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0));
         // Werte auf die angezeigte Genauigkeit runden: kleine Schwankungen erzeugen keinen neuen Text
@@ -2687,7 +2695,7 @@ impl App {
             && shown(v.fps) == shown(old.fps)
             && shown(v.gap_ms) == shown(old.gap_ms)
             && v.buffer_ms.round() == old.buffer_ms.round()
-            && (v.hevc, v.hardware, v.size, v.en) == (old.hevc, old.hardware, old.size, old.en);
+            && (v.hevc, v.hardware, v.link, v.size, v.en) == (old.hevc, old.hardware, old.link, old.size, old.en);
         if !same {
             self.perf_values = v;
             self.perf_text = Some(leistung::text(&v));
@@ -2991,11 +2999,17 @@ impl App {
         }
         if self.connected {
             let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+            let cable = matches!(self.link, Some(airplay::Link::Usb | airplay::Link::Unplugged));
             return if self.stalled {
                 Wait::new(
                     Warning,
                     tr("Verbindung unterbrochen", "Connection interrupted"),
-                    if en { format!("Waiting for {who} …\nIs the Wi-Fi back?") } else { format!("Warte auf {who} …\nIst das WLAN wieder da?") },
+                    match (en, cable) {
+                        (true, true) => format!("Waiting for {who} …\nIs the cable plugged in?"),
+                        (true, false) => format!("Waiting for {who} …\nIs the Wi-Fi back?"),
+                        (false, true) => format!("Warte auf {who} …\nSteckt das Kabel noch?"),
+                        (false, false) => format!("Warte auf {who} …\nIst das WLAN wieder da?"),
+                    },
                 )
             } else if audio_now {
                 Wait::new(Audio, if en { format!("Audio from {who}") } else { format!("Ton von {who}") }, tr("Es wird nur Ton übertragen", "Only audio is being streamed"))
@@ -3014,7 +3028,8 @@ impl App {
         }
         if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
             // Verbindung ging unterwegs verloren (WLAN weg): SynqX ist sofort wieder bereit
-            return Wait::new(Warning, tr("Verbindung verloren", "Connection lost"), if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
+            let title = if self.link == Some(airplay::Link::Unplugged) { tr("Kabel abgezogen", "Cable unplugged") } else { tr("Verbindung verloren", "Connection lost") };
+            return Wait::new(Warning, title, if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
                 .with_steps(steps);
         }
         if let Some(n) = &self.notice {
@@ -3046,10 +3061,16 @@ impl App {
                 ),
             );
         }
-        if self.usb.load(std::sync::atomic::Ordering::Relaxed) {
-            return Wait::new(Cable, tr("iPhone per USB erkannt", "iPhone connected via USB"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")).with_steps(steps);
+        match self.usb.get() {
+            Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
+            Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
+            // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
+            plugged @ Cable::Plugged { device, .. } => {
+                let who = if device == Device::IPad { "iPad" } else { "iPhone" };
+                Wait::new(Usb, if en { format!("Waiting for {who} …") } else { format!("Warte auf {who} …") }, plugged.hint(true).unwrap_or_default())
+            }
         }
-        Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), "").with_steps(steps)
+        .with_steps(steps)
     }
 
     /// Wellen um das Symbol des Warte-Bildschirms: nur wenn jemand hinschaut (Maus über dem Fenster) oder gerade
@@ -3194,7 +3215,7 @@ impl App {
     /// verbunden ist (iOS 27 schickt dort nur H.265) oder wenn das iPhone es schon einmal verlangt hat –
     /// aber nur, wenn dieser PC H.265 abspielen kann.
     fn offer_h265(&self) -> bool {
-        let wanted = self.settings.h265 || self.want_h265 || self.usb.load(std::sync::atomic::Ordering::Relaxed);
+        let wanted = self.settings.h265 || self.want_h265 || self.usb.get() == Cable::Ready;
         wanted && !self.hevc_broken && decoder::hevc_available()
     }
 
@@ -3609,6 +3630,14 @@ impl App {
                     self.on_disconnected();
                     self.restart_at = Some(Instant::now() + Duration::from_millis(300));
                 }
+                airplay::Event::Link(l) => {
+                    self.settings.log(match l {
+                        airplay::Link::Usb => "Verbindung über USB-Kabel (Persönlicher Hotspot)",
+                        airplay::Link::Network => "Verbindung über WLAN/LAN",
+                        airplay::Link::Unplugged => "USB-Kabel abgezogen oder Hotspot aus",
+                    });
+                    self.link = Some(l);
+                }
                 airplay::Event::Connected => self.connected = true,
                 airplay::Event::Stall(on) => {
                     if on && self.connected && !self.stalled {
@@ -3627,7 +3656,7 @@ impl App {
                     let lost = self.stalled.then(|| self.client_name.clone().unwrap_or_else(|| "iPhone".into()));
                     self.on_disconnected();
                     if let Some(who) = lost {
-                        self.settings.log("Verbindung verloren (WLAN?), warte auf neue Verbindung");
+                        self.settings.log("Verbindung verloren, warte auf neue Verbindung");
                         self.lost = Some((who, Instant::now()));
                     }
                 }
@@ -3641,9 +3670,6 @@ impl App {
                 airplay::Event::Client { model, name, .. } => {
                     self.settings.log(&format!("Gerät: {name} ({model})"));
                     self.lost = None;
-                    if !from_android && self.usb.load(std::sync::atomic::Ordering::Relaxed) {
-                        self.settings.log("Verbindung über USB-Kabel (Persönlicher Hotspot)");
-                    }
                     // iPhone verbindet sich: offenes Android-Koppeln nicht im Vordergrund stehen lassen
                     if !from_android && self.pair_qr.is_some() {
                         self.cancel_pairing();

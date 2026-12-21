@@ -23,6 +23,16 @@
 - A button only reacts if the mouse was pressed and released on it.
 - Error reports no longer contain the PIN. Log entries show date and time. Settings can no longer be lost if the app
   is closed while saving.
+- **USB cable (Personal Hotspot) is more reliable:**
+  - The waiting screen now tells you when an iPhone or iPad is on the cable and what is still missing.
+  - Plugging in and out is noticed within about a second (before: up to 3 seconds), and the PC announces itself several
+    times. After a quick unplug and replug the PC is found again.
+  - When the cable is pulled while mirroring, SynqX notices after about 5 seconds instead of 15 and is ready again.
+  - The firewall is opened for the device on the cable only, so the hotspot network no longer has to be set to Private.
+  - Other devices on the Wi-Fi can still find the PC while an iPhone is on the cable.
+  - The AirPlay service also starts when the PC has no network at all yet.
+  - USB priority now also works on Linux.
+- The performance overlay (Ctrl + I) shows whether the picture comes over USB or Wi-Fi/LAN.
 
 **Deutsch**
 - **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
@@ -50,6 +60,16 @@
 - Ein Knopf reagiert nur noch, wenn die Maustaste auf ihm gedrückt und losgelassen wurde.
 - Fehlerberichte enthalten die PIN nicht mehr. Protokolle zeigen Datum und Uhrzeit. Einstellungen können nicht mehr
   verloren gehen, wenn die App beim Speichern beendet wird.
+- **USB-Kabel (Persönlicher Hotspot) ist zuverlässiger:**
+  - Der Warte-Bildschirm sagt jetzt, dass ein iPhone oder iPad am Kabel hängt und was noch fehlt.
+  - Ein- und Ausstecken wird nach etwa einer Sekunde bemerkt (bisher bis zu 3), und der PC meldet sich mehrmals an.
+    Nach schnellem Aus- und Einstecken wird der PC wieder gefunden.
+  - Wird das Kabel beim Spiegeln abgezogen, merkt SynqX das nach etwa 5 statt 15 Sekunden und ist wieder bereit.
+  - Die Firewall ist nur für das Gerät am Kabel freigegeben, das Hotspot-Netz muss nicht mehr auf Privat stehen.
+  - Andere Geräte im WLAN finden den PC auch dann, wenn ein iPhone am Kabel hängt.
+  - Der AirPlay-Dienst startet auch, wenn der PC noch gar kein Netzwerk hat.
+  - Der USB-Vorrang gilt jetzt auch unter Linux.
+- Die Leistungsanzeige (Strg + I) zeigt, ob das Bild über USB oder WLAN/LAN kommt.
 
 ## 1.7.1
 **English**

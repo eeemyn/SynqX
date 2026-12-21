@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod cable;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub bridge: PathBuf,
@@ -48,6 +50,18 @@ pub enum Event {
     Stall(bool),
     /// Das iPhone will H.265 schicken, der Dienst bietet es aber nicht an (z. B. per USB-Kabel ab iOS 27)
     NeedH265,
+    /// Weg der Verbindung (kommt vor `Client`)
+    Link(Link),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// WLAN oder LAN
+    Network,
+    /// USB-Kabel (Persönlicher Hotspot)
+    Usb,
+    /// USB-Kabel während der Verbindung abgezogen (oder Hotspot aus), sie wird gleich beendet
+    Unplugged,
 }
 
 pub struct Bridge {
@@ -257,6 +271,11 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>),
             13 => {
                 let _ = beats.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| Some(b.wrapping_add(1).max(1)));
             }
+            14 if len >= 1 => on_event(Event::Link(match buf[0] {
+                0 => Link::Network,
+                1 => Link::Usb,
+                _ => Link::Unplugged,
+            })),
             _ => {}
         }
     }

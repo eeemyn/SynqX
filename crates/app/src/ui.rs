@@ -590,7 +590,7 @@ unsafe fn push_fade(dc: &ID2D1DeviceContext, opacity: f32) {
 pub enum WaitIcon {
     /// Bildschirmsynchronisierung (Warten, Verbinden)
     Mirror,
-    Cable,
+    Usb,
     Android,
     Audio,
     Warning,
@@ -2079,7 +2079,7 @@ impl MenuGeo {
 pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     let v: [(&'static str, &str); KEYS_N] = [
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space")),
-        (tr("Lautstärke", "Volume"), tr("↑ ↓ · Mausrad", "↑ ↓ · Wheel")),
+        (tr("Lautstärke", "Volume"), "↑ ↓"),
         (tr("Ton an / aus", "Mute / unmute"), "M"),
         (tr("Größer / kleiner", "Bigger / smaller"), tr("Strg + Mausrad", "Ctrl + Wheel")),
         (tr("An Bildschirm anpassen", "Fit to screen"), tr("Strg + F", "Ctrl + F")),
@@ -3141,7 +3141,7 @@ unsafe fn wait_icon(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, icon:
             arc(dc, brush, l + e, b - e, e, 90.0, 180.0, w);
             line(dc, brush, l + e, b, cx - k * 0.64, b, w);
         }
-        WaitIcon::Cable => {
+        WaitIcon::Usb => {
             // USB-Stecker mit Kabel
             dc.DrawRoundedRectangle(&rrect(cx - k * 0.32, cy - k * 0.95, cx + k * 0.32, cy - k * 0.4, k * 0.1), brush, w, None);
             dc.FillRoundedRectangle(&rrect(cx - k * 0.52, cy - k * 0.4, cx + k * 0.52, cy + k * 0.42, k * 0.2), brush);

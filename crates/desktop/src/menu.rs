@@ -128,7 +128,7 @@ pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     let ctrl = tr("Strg", "Ctrl");
     vec![
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space").into()),
-        (tr("Lautstärke", "Volume"), tr("↑ ↓ · Mausrad", "↑ ↓ · Wheel").into()),
+        (tr("Lautstärke", "Volume"), "↑ ↓".into()),
         (tr("Ton an / aus", "Mute / unmute"), "M".into()),
         (tr("Größer / kleiner", "Bigger / smaller"), format!("{ctrl} + {}", tr("Mausrad", "Wheel"))),
         (tr("An Bildschirm anpassen", "Fit to screen"), format!("{ctrl} + F")),
