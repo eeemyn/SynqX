@@ -291,17 +291,27 @@ struct Active {
 }
 
 /// Netzwerk zu einem angesteckten Gerät herstellen
-fn connect(id: &str, again: bool) -> std::result::Result<Active, String> {
-    geraet::switch(id, again)?;
+fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
+    geraet::switch(id, tries)?;
     let mut card = None;
-    wait_for(40, || {
-        let guids = geraet::net_guid(id, true);
+    geraet::wait_card(id, |guids| {
         card = netz::cards().into_iter().find(|c| c.up && guids.contains(&c.guid));
         card.is_some()
     });
-    let card = card.ok_or("Die USB-Netzwerkkarte des Geräts bekommt keine Verbindung")?;
+    let Some(card) = card else {
+        if !stopped() {
+            log(&geraet::describe(id));
+        }
+        return Err("Die USB-Netzwerkkarte des Geräts bekommt keine Verbindung".into());
+    };
     netz::set_address(&card)?;
-    let server = dhcp::Server::start(netz::PC, netz::DEVICE, card.mac.clone(), log).map_err(|e| format!("DHCP-Dienst: {e}"))?;
+    // Windows prüft eine neue Adresse kurz auf Doppelte, so lange lässt sie sich noch nicht benutzen (10049)
+    let mut server = Err("nicht gestartet".to_string());
+    wait_for(12, || {
+        server = dhcp::Server::start(netz::PC, netz::DEVICE, card.mac.clone(), log).map_err(|e| format!("DHCP-Dienst: {e}"));
+        server.is_ok()
+    });
+    let server = server?;
     Ok(Active { id: id.to_string(), card: card.guid, _dhcp: server })
 }
 
@@ -363,7 +373,7 @@ fn run() {
                     // frisch angesteckt: Windows erst fertig einrichten lassen
                     geraet::pause(Duration::from_secs(2));
                 }
-                match connect(id, tries > 0) {
+                match connect(id, tries) {
                     Ok(a) => {
                         log("Netzwerk übers Kabel steht");
                         failed.retain(|(f, _)| f != id);
@@ -380,6 +390,8 @@ fn run() {
                             None => failed.push((id.clone(), 1)),
                         }
                         geraet::pause(Duration::from_secs(3));
+                        // meldet sich nach einem Neustart eventuell erst wieder an, das ist kein Abziehen
+                        wait_for(8, || geraet::present().contains(id));
                     }
                 }
             }

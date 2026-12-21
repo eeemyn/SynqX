@@ -6,13 +6,14 @@
 //!   - USB-Konfiguration (OriginalConfigurationValue / AltConfigurationValue)
 //!   - der Fototeil (MI_00) bekommt WinUSB von Windows, darüber geht die Anfrage zum Umschalten
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{Error, GUID, HSTRING, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::Usb::*;
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::IO::DeviceIoControl;
 
 use crate::dienst::{log, stopped, system_tool, wait_for};
 use crate::reg::{self, Value};
@@ -75,12 +76,34 @@ fn node(id: &str) -> Option<u32> {
     (unsafe { CM_Locate_DevNodeW(&mut n, &HSTRING::from(id), CM_LOCATE_DEVNODE_NORMAL) } == CR_SUCCESS).then_some(n)
 }
 
-/// Läuft das Gerät (gestartet, kein Problem)?
-fn running(id: &str) -> bool {
-    let Some(n) = node(id) else { return false };
+/// Zustand eines Geräts oder Teils: (gestartet, Problemnummer wie im Geräte-Manager, 0 = keins)
+fn status(id: &str) -> Option<(bool, u32)> {
+    let n = node(id)?;
     let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS::default(), CM_PROB::default());
     let r = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, n, 0) };
-    r == CR_SUCCESS && status.0 & DN_STARTED.0 != 0 && status.0 & DN_HAS_PROBLEM.0 == 0
+    (r == CR_SUCCESS).then_some((status.0 & DN_STARTED.0 != 0, if status.0 & DN_HAS_PROBLEM.0 != 0 { problem.0 } else { 0 }))
+}
+
+/// Läuft das Gerät (gestartet, kein Problem)?
+fn running(id: &str) -> bool {
+    status(id) == Some((true, 0))
+}
+
+/// Zustand fürs Protokoll, wenn etwas nicht klappt (ohne Seriennummern)
+pub fn describe(id: &str) -> String {
+    let show = |id: &str| match status(id) {
+        None => "nicht da".to_string(),
+        Some((true, 0)) => "läuft".to_string(),
+        Some((_, code)) => format!("läuft nicht, Code {code}"),
+    };
+    let mode = ask(id, 0x45, 0, 4).map_or_else(|e| e, |m| format!("{m:?}"));
+    let mut out = format!("Gerät {}, USB-Modus {mode}, Konfiguration {:?}", show(id), config(id));
+    for p in parts(id) {
+        let kind = p.split('\\').nth(1).unwrap_or_default().to_string();
+        let driver = reg::text(&enum_key(&p), "Service").unwrap_or_else(|| "ohne Treiber".into());
+        out += &format!("; {kind}: {}, {driver}", show(&p));
+    }
+    out
 }
 
 /// Teile des Geräts (`USB\VID_05AC&PID_12AB&…&MI_00\…`)
@@ -112,20 +135,68 @@ fn pnputil(args: &[&str]) {
     let _ = system_tool("pnputil.exe").args(args).status();
 }
 
+/// USB-Anschluss des Geräts kurz ausschalten. Für Gerät und Windows ist das wie einmal ab- und anstecken.
+fn cycle_port(id: &str) -> Result<(), String> {
+    let n = node(id).ok_or("Gerät nicht da")?;
+    let hub = unsafe {
+        let mut parent = 0u32;
+        let mut buf = [0u16; 260];
+        if CM_Get_Parent(&mut parent, n, 0) != CR_SUCCESS || CM_Get_Device_IDW(parent, &mut buf, 0) != CR_SUCCESS {
+            return Err("USB-Hub nicht gefunden".into());
+        }
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        HSTRING::from_wide(&buf[..end])
+    };
+    // Adresse eines USB-Geräts = Nummer des Anschlusses am Hub
+    let mut port = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let r = unsafe { CM_Get_DevNode_Registry_PropertyW(n, CM_DRP_ADDRESS, None, Some(&mut port as *mut _ as *mut _), &mut size, 0) };
+    if r != CR_SUCCESS || port == 0 {
+        return Err("Nummer des USB-Anschlusses unbekannt".into());
+    }
+    let hub = open_interface(&hub, &GUID_DEVINTERFACE_USB_HUB, FILE_FLAGS_AND_ATTRIBUTES(0)).map_err(|e| format!("USB-Hub: {e}"))?;
+    let mut p = USB_CYCLE_PORT_PARAMS { ConnectionIndex: port, StatusReturned: 0 };
+    let (data, len) = (&mut p as *mut _ as *mut std::ffi::c_void, size_of::<USB_CYCLE_PORT_PARAMS>() as u32);
+    let mut got = 0u32;
+    unsafe { DeviceIoControl(hub.0, IOCTL_USB_HUB_CYCLE_PORT, Some(data), len, Some(data), len, Some(&mut got), None) }.map_err(|e| format!("Anschluss neu starten: {e}"))
+}
+
+/// Gerät wie frisch angesteckt neu anmelden lassen
+fn replug(id: &str) -> bool {
+    match cycle_port(id) {
+        Ok(()) => {
+            log("USB-Anschluss kurz ausgeschaltet, Gerät meldet sich neu an");
+            pause(Duration::from_millis(1500));
+            wait_for(12, || running(id))
+        }
+        Err(e) => {
+            log(&e);
+            false
+        }
+    }
+}
+
 fn restart(id: &str) -> Result<(), String> {
     pnputil(&["/restart-device", id]);
-    if wait_for(20, || running(id)) {
+    if wait_for(10, || running(id)) {
         return Ok(());
     }
     if stopped() {
         return Err("beendet".into());
     }
-    log("Gerät startet nicht von selbst, schalte es einmal aus und an");
+    log(&format!("Gerät startet nicht von selbst: {}", describe(id)));
+    if replug(id) {
+        return Ok(());
+    }
+    if stopped() {
+        return Err("beendet".into());
+    }
+    log("Schalte das Gerät einmal aus und an");
     pnputil(&["/disable-device", id]);
     wait_for(3, || false);
     // auf jeden Fall wieder einschalten, auch wenn der Dienst gerade beendet wird
     pnputil(&["/enable-device", id]);
-    if wait_for(25, || running(id)) { Ok(()) } else { Err("Gerät startet nicht".into()) }
+    if wait_for(15, || running(id)) { Ok(()) } else { Err("Gerät startet nicht".into()) }
 }
 
 // ------------------------------------------------------------------------------------- Sicherung
@@ -327,28 +398,40 @@ fn release_photo_parts(id: &str) -> bool {
 
 // ------------------------------------------------------------------------------------- Umschalten
 
+/// Geöffneter Zugang zu einem Gerät
+struct File(HANDLE);
+impl Drop for File {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Zugang `class` des Geräts `id` öffnen
+fn open_interface(id: &HSTRING, class: &GUID, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<File, String> {
+    unsafe {
+        let mut len = 0u32;
+        let r = CM_Get_Device_Interface_List_SizeW(&mut len, class, id, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+        if r != CR_SUCCESS || len < 2 {
+            return Err("kein Zugang".into());
+        }
+        let mut path = vec![0u16; len as usize + 1];
+        if CM_Get_Device_Interface_ListW(class, id, &mut path, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+            return Err("kein Zugang".into());
+        }
+        let access = GENERIC_READ.0 | GENERIC_WRITE.0;
+        CreateFileW(PCWSTR(path.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, flags, None)
+            .map(File)
+            .map_err(|e| format!("Öffnen: {e}"))
+    }
+}
+
 /// Anfrage an das Gerät schicken, Antwort zurück
 fn ask(id: &str, request: u8, index: u16, len: usize) -> Result<Vec<u8>, String> {
     let part = photo_part(id).ok_or("Fototeil fehlt")?;
-    let part = HSTRING::from(part);
+    let file = open_interface(&HSTRING::from(part), &GUID_WINUSB, FILE_FLAG_OVERLAPPED).map_err(|e| format!("WinUSB: {e}"))?;
     unsafe {
-        let mut len16 = 0u32;
-        let r = CM_Get_Device_Interface_List_SizeW(&mut len16, &GUID_WINUSB, &part, CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
-        if r != CR_SUCCESS || len16 < 2 {
-            return Err("kein WinUSB-Zugang".into());
-        }
-        let mut path = vec![0u16; len16 as usize + 1];
-        if CM_Get_Device_Interface_ListW(&GUID_WINUSB, &part, &mut path, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
-            return Err("kein WinUSB-Zugang".into());
-        }
-        struct File(HANDLE);
-        impl Drop for File {
-            fn drop(&mut self) {
-                unsafe {
-                    let _ = CloseHandle(self.0);
-                }
-            }
-        }
         struct Usb(WINUSB_INTERFACE_HANDLE);
         impl Drop for Usb {
             fn drop(&mut self) {
@@ -357,11 +440,6 @@ fn ask(id: &str, request: u8, index: u16, len: usize) -> Result<Vec<u8>, String>
                 }
             }
         }
-        let access = GENERIC_READ.0 | GENERIC_WRITE.0;
-        let file = File(
-            CreateFileW(PCWSTR(path.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
-                .map_err(|e| format!("Öffnen: {e}"))?,
-        );
         let mut h = WINUSB_INTERFACE_HANDLE::default();
         WinUsb_Initialize(file.0, &mut h).map_err(|e| format!("WinUSB: {e}"))?;
         let usb = Usb(h);
@@ -385,24 +463,58 @@ fn mode(id: &str, secs: u32) -> Result<u8, String> {
     last
 }
 
+fn is_ncm(part: &str) -> bool {
+    part.to_ascii_uppercase().contains("CDC_0D")
+}
+
 /// Netzwerkkarte des Geräts (Kennung wie bei GetAdaptersAddresses), `ncm`: die umgeschaltete,
 /// sonst die des Persönlichen Hotspots
 pub fn net_guid(id: &str, ncm: bool) -> Vec<String> {
     parts(id)
         .iter()
-        .filter(|p| p.to_ascii_uppercase().contains("CDC_0D") == ncm)
+        .filter(|p| is_ncm(p) == ncm)
         .filter_map(|p| reg::text(&driver_key(p)?, "NetCfgInstanceId"))
         .map(|g| g.to_uppercase())
         .collect()
 }
 
-/// Gerät umstellen (beim ersten Mal) und auf die Netzwerkkarte umschalten. `again`: der letzte Versuch
-/// ging schief, darum das Gerät auf jeden Fall neu starten.
-pub fn switch(id: &str, again: bool) -> Result<(), String> {
+/// Warten, bis Windows die Netzwerkkarte des Geräts gestartet hat und `up` sie als verbunden meldet
+pub fn wait_card(id: &str, mut up: impl FnMut(&[String]) -> bool) -> bool {
+    let start = Instant::now();
+    let mut nudged = false;
+    let mut done = false;
+    wait_for(35, || {
+        done = up(&net_guid(id, true));
+        if done {
+            return true;
+        }
+        let t = start.elapsed().as_secs();
+        let cards: Vec<String> = parts(id).into_iter().filter(|p| is_ncm(p)).collect();
+        // Normal sind 1 bis 2 s. Ist bis dahin gar keine Karte erschienen, kommt auch keine mehr.
+        if cards.is_empty() {
+            return t >= 10;
+        }
+        // Karte da, aber ohne Verbindung (oder noch abgeschaltet): einmal neu starten
+        if t >= 8 && !nudged && cards.iter().any(|c| status(c).is_some_and(|(on, code)| on || code == CM_PROB_DISABLED.0)) {
+            nudged = true;
+            log("Netzwerkkarte ist da, aber ohne Verbindung, starte sie neu");
+            for c in &cards {
+                pnputil(&["/enable-device", c]);
+                pnputil(&["/restart-device", c]);
+            }
+        }
+        false
+    });
+    done
+}
+
+/// Gerät umstellen (beim ersten Mal) und auf die Netzwerkkarte umschalten. `tries`: bisherige Fehlversuche.
+/// Beim zweiten Versuch reicht oft ein Neustart, beim dritten beginnt das Gerät wie frisch angesteckt.
+pub fn switch(id: &str, tries: u32) -> Result<(), String> {
     let class = driver_key(id).ok_or("Windows richtet das Gerät noch ein")?;
     backup(id, &class)?;
     let e = |e: Error| format!("Umstellen: {e}");
-    let mut changed = again;
+    let mut changed = false;
 
     let enumerator = Value::binary(&[2, 0, 0]);
     if reg::get(&class, "EnumeratorClass").as_ref() != Some(&enumerator) {
@@ -416,8 +528,14 @@ pub fn switch(id: &str, again: bool) -> Result<(), String> {
         reg::set(&enum_key(id), "LowerFilters", (!rest.is_empty()).then(|| Value::multi(&rest)).as_ref()).map_err(e)?;
         changed = true;
     }
-    let switched = !changed && mode(id, 2).is_ok_and(|m| m == 5);
-    if !switched && (changed || config(id) != Some(CONFIG_PLAIN)) {
+    let known = if changed || tries >= 2 { None } else { mode(id, 2).ok() };
+    if tries > 0 && known.is_none() {
+        set_config(id, CONFIG_PLAIN)?;
+        if !replug(id) {
+            restart(id)?;
+        }
+        wait_for(2, || false);
+    } else if known != Some(5) && tries == 0 && (changed || config(id) != Some(CONFIG_PLAIN)) {
         // das Gerät nimmt die Umschaltung nur in der Ausgangs-Konfiguration an
         set_config(id, CONFIG_PLAIN)?;
         restart(id)?;
@@ -428,7 +546,7 @@ pub fn switch(id: &str, again: bool) -> Result<(), String> {
     set_config(id, CONFIG_NET)?;
     if now == 5 {
         // schon umgeschaltet (bleibt so bis zum Abziehen): nur Windows muss es neu einlesen
-        if net_guid(id, true).is_empty() || again {
+        if net_guid(id, true).is_empty() || tries > 0 {
             restart(id)?;
         }
         return Ok(());
@@ -444,8 +562,8 @@ pub fn switch(id: &str, again: bool) -> Result<(), String> {
 
 /// Kurz warten, dabei auf das Beenden des Dienstes achten
 pub fn pause(d: Duration) {
-    let end = std::time::Instant::now() + d;
-    while !stopped() && std::time::Instant::now() < end {
+    let end = Instant::now() + d;
+    while !stopped() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
