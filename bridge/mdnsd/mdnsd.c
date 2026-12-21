@@ -1119,6 +1119,11 @@ static int mdns_refresh_ifaces_locked(mdnsd_t *mdnsd)
             memset(&mreq, 0, sizeof(mreq));
             inet_pton(AF_INET, MDNS_ADDR4, &mreq.imr_multiaddr);
             mreq.imr_interface.s_addr = now[i].addr;
+            if (!found) {
+                /* Karte neu oder wieder da: Der Socket kann sich noch für ein Mitglied halten, dann würde
+                 * der Beitritt abgelehnt und Fragen kämen nie an. Deshalb zuerst austreten. */
+                setsockopt(mdnsd->sock_fd4, IPPROTO_IP, IP_DROP_MEMBERSHIP, (const char *) &mreq, sizeof(mreq));
+            }
             setsockopt(mdnsd->sock_fd4, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *) &mreq, sizeof(mreq));
         }
     }
