@@ -349,7 +349,7 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
                 });
             }
             _ => {
-                ui.label(RichText::new(tr("Passend zum iPhone, sobald es verbunden ist", "Matches your iPhone once it is connected")).size(12.0).color(Color32::from_gray(170)));
+                ui.label(RichText::new(tr("Passend zum Gerät, sobald es verbunden ist", "Matches your device once connected")).size(12.0).color(Color32::from_gray(170)));
             }
         }
     });
@@ -442,7 +442,7 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
         if info.has_android && row_button(ui, tr("Android kabellos koppeln …", "Pair Android wirelessly …"), None) {
             acts.push(Action::PairAndroid);
         }
-        if row_button(ui, tr("Gekoppelte iPhones vergessen", "Forget paired iPhones"), None) {
+        if row_button(ui, tr("Gekoppelte Geräte vergessen", "Forget paired devices"), None) {
             acts.push(Action::Forget);
         }
     });
@@ -489,8 +489,8 @@ fn setup_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Action
         0 => (
             tr("1  Gleiches Netzwerk", "1  Same network"),
             tr(
-                "iPhone und Computer müssen im selben WLAN sein (oder das iPhone per USB-Kabel mit eingeschaltetem „Persönlicher Hotspot“).\n\nGast-WLANs und manche Firmen-Netze blockieren die Gerätesuche.",
-                "iPhone and computer must be on the same Wi-Fi (or the iPhone on a USB cable with “Personal Hotspot” turned on).\n\nGuest Wi-Fi and some company networks block device discovery.",
+                "iPhone/iPad und Computer müssen im selben WLAN sein (oder das iPhone per USB-Kabel mit eingeschaltetem „Persönlicher Hotspot“).\n\nGast-WLANs und manche Firmen-Netze blockieren die Gerätesuche.",
+                "iPhone/iPad and computer must be on the same Wi-Fi (or the iPhone on a USB cable with “Personal Hotspot” turned on).\n\nGuest Wi-Fi and some company networks block device discovery.",
             )
             .to_string(),
         ),
@@ -503,11 +503,11 @@ fn setup_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Action
             .to_string(),
         ),
         _ => (
-            tr("3  Am iPhone verbinden", "3  Connect on the iPhone"),
+            tr("3  Am iPhone/iPad verbinden", "3  Connect on iPhone/iPad"),
             if english() {
-                format!("Open Control Center → Screen Mirroring → “{}”.\n\nOn first connection the iPhone asks for the PIN shown here.", info.airplay_name)
+                format!("Open Control Center → Screen Mirroring → “{}”.\n\nOn first connection the device asks for the PIN shown here.", info.airplay_name)
             } else {
-                format!("Kontrollzentrum öffnen → Bildschirmsynchronisierung → „{}“.\n\nBeim ersten Verbinden fragt das iPhone nach der PIN, die hier erscheint.", info.airplay_name)
+                format!("Kontrollzentrum öffnen → Bildschirmsynchronisierung → „{}“.\n\nBeim ersten Verbinden fragt das Gerät nach der PIN, die hier erscheint.", info.airplay_name)
             },
         ),
     };
