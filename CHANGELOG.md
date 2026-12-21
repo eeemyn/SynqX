@@ -13,6 +13,8 @@
   2017 on with real dimensions, bezels, Home button or front camera, buttons and case colors. The frame follows portrait
   and landscape, also when the iPad connects in landscape. Older and future iPads get a matching generic frame.
 - Photos and videos on the iPad are recognized separately from the full screen, so the frame keeps its shape.
+- **Sharper iPad picture in landscape:** with resolution “Auto”, SynqX asks an iPad for up to 2752 instead of 2160 pixels
+  of width. iPhones and Android phones keep their previous resolution.
 - Rotating never makes the device larger than the screen: fitted to the screen in landscape, a portrait photo used to grow
   past the top and bottom edge. It now shrinks to fit and returns to its previous size afterwards (iPhone and Android too).
 - After an iPad, an unknown phone model no longer starts with the iPad's screen shape.
@@ -67,6 +69,8 @@
   Hoch- und Querformat, auch wenn das iPad schon quer verbunden wird. Ältere und künftige iPads bekommen einen
   passenden allgemeinen Rahmen.
 - Fotos und Videos am iPad werden vom ganzen Bildschirm unterschieden, der Rahmen behält dabei seine Form.
+- **Schärferes iPad-Bild im Querformat:** Bei Auflösung „Auto“ fordert SynqX vom iPad bis zu 2752 statt 2160 Pixel Breite
+  an. iPhones und Android-Handys behalten ihre bisherige Auflösung.
 - Beim Drehen wird das Gerät nie mehr größer als der Bildschirm: Quer an den Bildschirm angepasst ragte es bei einem
   Hochformat-Foto oben und unten hinaus. Jetzt wird es passend kleiner und danach wieder so groß wie vorher (gilt auch
   für iPhone und Android).

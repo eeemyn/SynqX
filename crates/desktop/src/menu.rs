@@ -190,22 +190,28 @@ fn segments(ui: &mut Ui, opts: &[&str], chosen: u8) -> Option<u8> {
     pick
 }
 
+/// Weiße Beschriftung links in der Zeile; wird kleiner, wenn sie breiter als `max` ist (sonst läge sie unter dem
+/// Schalter oder der Taste rechts – je nach Schriftart des Systems)
+fn fitted_label(ui: &Ui, row: Rect, label: &str, max: f32) {
+    let g = |size: f32| ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(size), Color32::WHITE);
+    let mut galley = g(14.0);
+    if galley.size().x > max {
+        galley = g((14.0 * max / galley.size().x).max(9.0));
+    }
+    ui.painter().galley(pos2(row.left(), row.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+}
+
 /// Schalter (iOS-Stil); gibt true zurück, wenn umgeschaltet wurde
 fn switch(ui: &mut Ui, label: &str, on: bool) -> bool {
-    let mut clicked = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(Color32::WHITE));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
-            let t = ui.ctx().animate_bool(resp.id, on);
-            let bg = Color32::from_rgb(60, 60, 66).lerp_to_gamma(Color32::from_rgb(0x30, 0xd1, 0x58), t);
-            ui.painter().rect_filled(rect, 13.0, bg);
-            let x = rect.left() + 13.0 + t * 18.0;
-            ui.painter().circle_filled(pos2(x, rect.center().y), 11.0, Color32::WHITE);
-            clicked = resp.clicked();
-        });
-    });
-    clicked
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let rect = Rect::from_min_size(pos2(row.right() - 44.0, row.center().y - 13.0), vec2(44.0, 26.0));
+    let resp = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+    fitted_label(ui, row, label, row.width() - 54.0);
+    let t = ui.ctx().animate_bool(resp.id, on);
+    let bg = Color32::from_rgb(60, 60, 66).lerp_to_gamma(Color32::from_rgb(0x30, 0xd1, 0x58), t);
+    ui.painter().rect_filled(rect, 13.0, bg);
+    ui.painter().circle_filled(pos2(rect.left() + 13.0 + t * 18.0, rect.center().y), 11.0, Color32::WHITE);
+    resp.clicked()
 }
 
 fn row_button(ui: &mut Ui, label: &str) -> bool {
@@ -226,15 +232,16 @@ fn value_row(ui: &mut Ui, label: &str, key: Option<(&str, bool)>) -> bool {
     if resp.hovered() {
         ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, Color32::from_white_alpha(14));
     }
-    ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), Color32::WHITE);
     match key {
         Some((t, active)) => {
             let g = ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), if active { Color32::from_rgb(0x64, 0xb5, 0xff) } else { Color32::WHITE });
             let r = Rect::from_min_max(pos2(rect.right() - g.size().x - 16.0, rect.center().y - 12.0), pos2(rect.right(), rect.center().y + 12.0));
             ui.painter().rect_filled(r, 6.0, if active { Color32::from_rgb(28, 58, 94) } else { Color32::from_rgb(70, 70, 78) });
             ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+            fitted_label(ui, rect, label, r.left() - rect.left() - 10.0);
         }
         None => {
+            fitted_label(ui, rect, label, rect.width() - 20.0);
             let c = pos2(rect.right() - 4.0, rect.center().y);
             let s = Stroke::new(1.8, Color32::from_gray(130));
             ui.painter().line_segment([c + vec2(-4.5, -4.5), c], s);
@@ -495,14 +502,12 @@ fn keys_page(ui: &mut Ui, info: &Info) {
             if i > 0 {
                 ui.separator();
             }
-            ui.horizontal(|ui| {
-                ui.label(*what);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    Frame::new().fill(Color32::from_rgb(70, 70, 78)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
-                        ui.label(RichText::new(key).size(12.0));
-                    });
-                });
-            });
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+            let g = ui.painter().layout_no_wrap(key.clone(), FontId::proportional(12.0), Color32::WHITE);
+            let r = Rect::from_min_max(pos2(row.right() - g.size().x - 16.0, row.center().y - 10.5), pos2(row.right(), row.center().y + 10.5));
+            ui.painter().rect_filled(r, 6.0, Color32::from_rgb(70, 70, 78));
+            ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+            fitted_label(ui, row, what, r.left() - row.left() - 10.0);
         }
     });
 }
