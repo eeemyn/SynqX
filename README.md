@@ -61,7 +61,7 @@ floating window that looks exactly like your device. View only – no remote con
   (Ctrl + M, shortcut adjustable).
 - **Presentation mode** – for demos, screen recordings and presentations: the phone with its frame fills the screen,
   centered in front of a calm background (Dark, SynqX violet or Black). The side bar and the mouse pointer stay out of
-  sight until you need them (Ctrl + P or Settings → Window, shortcut adjustable).
+  sight until you need them (Ctrl + P or Settings → Window & modes, shortcut adjustable).
 - **Easy start** – a short setup guide on first start checks the network and firewall for you; one click creates an
   **error report** (ZIP) you can send if something goes wrong.
 - **Automatic updates** with one click, verified with the SHA256 checksum of the release. English and German.
@@ -119,7 +119,7 @@ and `usbmuxd` are included in most distributions). H.265 works out of the box.
 2. Settings → System → Developer options → turn on **USB debugging**.
 3. Plug in the phone and confirm **"Allow USB debugging"**. The screen appears automatically.
 
-**Wireless (Android 11+):** in SynqX open Settings → **Pair Android wirelessly**. On the phone:
+**Wireless (Android 11+):** in SynqX open Settings → Connection → **Pair Android wirelessly**. On the phone:
 Developer options → **Wireless debugging** → "Pair device with QR code" → scan the code in the app window.
 
 Do both and SynqX switches by itself: cable unplugged → Wi-Fi, plugged in → USB.
@@ -238,7 +238,7 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
   (Strg + M, Kürzel änderbar).
 - **Präsentationsmodus:** für Vorführungen, Bildschirmaufnahmen und Präsentationen – das Handy mit Rahmen steht groß
   und mittig vor einem ruhigen Hintergrund (Dunkel, SynqX-Violett oder Schwarz). Seitenleiste und Mauszeiger bleiben
-  unsichtbar, bis man sie braucht (Strg + P oder Einstellungen → Fenster, Kürzel änderbar).
+  unsichtbar, bis man sie braucht (Strg + P oder Einstellungen → Fenster & Modi, Kürzel änderbar).
 - **Einfacher Start:** Eine kurze Einrichtungshilfe prüft beim ersten Start Netzwerk und Firewall; per Klick entsteht
   ein **Fehlerbericht** (ZIP), den man bei Problemen schicken kann.
 - **Automatische Updates** per Klick, geprüft mit der SHA256-Prüfsumme des Releases. Deutsch und Englisch.
@@ -297,7 +297,7 @@ Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.
 2. Einstellungen → System → Entwickleroptionen → **USB-Debugging** einschalten.
 3. Handy anstecken und **„USB-Debugging zulassen“** bestätigen. Das Bild erscheint von selbst.
 
-**Kabellos (ab Android 11):** in SynqX Einstellungen → **Android kabellos koppeln**. Am Handy:
+**Kabellos (ab Android 11):** in SynqX Einstellungen → Verbindung → **Android kabellos koppeln**. Am Handy:
 Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code koppeln“ → Code im App-Fenster scannen.
 
 Mit beidem wechselt SynqX von selbst: Kabel ab → WLAN, Kabel dran → USB.

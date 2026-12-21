@@ -2,6 +2,12 @@
 
 ## 2.0.0
 **English**
+- **New look:** the settings are split into clear pages (picture, window & modes, general, connection, shortcuts, help)
+  in readable size. Before, everything was squeezed into one long list and scaled down to about half size.
+- The waiting screen shows an icon and the steps for connecting one below the other, also for USB, Android, sound only
+  and network problems. The PIN appears in large single digits.
+- The side bar is readable on light desktops too, with clearer icons. Pages change with a smooth transition; if
+  animations are off in Windows, the waves on the waiting screen stay off as well. Linux has the same pages.
 - **New: iPad support.** An iPad now appears in its own frame instead of a small picture inside a phone: 36 models from
   2017 on with real dimensions, bezels, Home button or front camera, buttons and case colors. The frame follows portrait
   and landscape, also when the iPad connects in landscape. Older and future iPads get a matching generic frame.
@@ -44,6 +50,13 @@
 - Android phones stay awake while mirroring and charging; their own setting is restored afterwards.
 
 **Deutsch**
+- **Neues Aussehen:** Die Einstellungen sind auf übersichtliche Seiten verteilt (Bild, Fenster & Modi, Allgemein,
+  Verbindung, Tastenkürzel, Hilfe) und gut lesbar. Bisher steckte alles in einer langen Liste, die etwa auf halbe Größe
+  verkleinert war.
+- Der Warte-Bildschirm zeigt ein Symbol und die Schritte zum Verbinden untereinander, auch bei USB, Android, reinem Ton
+  und Netzwerkproblemen. Die PIN erscheint in großen einzelnen Ziffern.
+- Die Seitenleiste ist auch auf hellem Desktop gut lesbar und hat klarere Symbole. Seiten wechseln mit weichem Übergang;
+  sind Animationen in Windows aus, bleiben auch die Wellen auf dem Warte-Bildschirm aus. Linux hat dieselben Seiten.
 - **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
   36 Modelle ab 2017 mit echten Maßen, Rändern, Home-Taste bzw. Frontkamera, Tasten und Gehäusefarben. Der Rahmen folgt
   Hoch- und Querformat, auch wenn das iPad schon quer verbunden wird. Ältere und künftige iPads bekommen einen
