@@ -3338,8 +3338,9 @@ mod tests {
         let pw = Layout::present_phone_w(w, h, 1.0, ratio, true);
         assert!(pw * ratio <= w * 0.9 + 0.01);
         assert!(pw <= h * 0.88 + 0.01);
-        // eine der Grenzen ist erreicht (Breite, Einblendzone der Leiste oder Höhe)
-        assert!((pw * ratio - (w - 2.0 * NEAR_BAR)).abs() < 0.01 || (pw - h * 0.88).abs() < 0.01);
+        // so groß wie möglich: stößt an die Breite, die Höhe oder die Einblendzone der Leiste
+        let max_w = (w * 0.9).min(w - 2.0 * NEAR_BAR);
+        assert!((pw * ratio - max_w).abs() < 0.01 || (pw - h * 0.88).abs() < 0.01);
         // hohe Skalierung: Handy bleibt aus der Einblendzone der Leiste
         let s = 1.5;
         let pw = Layout::present_phone_w(w, h, s, ratio, true);
