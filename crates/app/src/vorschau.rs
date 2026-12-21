@@ -169,6 +169,7 @@ fn menue(seite: u8, schritt: u8) -> MenuState {
         net_name: "Heimnetz".into(),
         fw_ok: Some(false),
         airplay_name: "SynqX".into(),
+        android_paused: false,
     }
 }
 
@@ -211,10 +212,13 @@ fn vorschau() {
             "Eigenschaften".into(),
             "„Privates Netzwerk“ wählen".into(),
         ]);
-        let kabel = Wait::new(WaitIcon::Usb, "iPhone per USB erkannt", "Das Bild kommt übers Kabel").with_steps(zustand(None, false).wait.steps);
+        let kabel = Wait::new(WaitIcon::Usb, "USB-Kabel bereit", "Das Bild kommt übers Kabel").with_steps(zustand(None, false).wait.steps);
+        // längster Hinweis: iPad am Kabel ohne Hotspot
+        let stecker = Wait::new(WaitIcon::Usb, "Warte auf iPad …", "Übers Kabel nur mit „Persönlicher Hotspot“ (iPad mit Mobilfunk), sonst WLAN").with_steps(zustand(None, false).wait.steps);
+        let weg = Wait::new(WaitIcon::Warning, "Verbindung verloren", "Galaxy S24 einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst.");
         let ton = Wait::new(WaitIcon::Audio, "Ton von Emins iPhone", "Es wird nur Ton übertragen");
         let android = Wait::new(WaitIcon::Android, "Android-Handy", "Bitte am Handy „USB-Debugging zulassen“ bestätigen");
-        for (name, w) in [("warten-netz", warnung), ("warten-usb", kabel), ("warten-ton", ton), ("warten-android", android)] {
+        for (name, w) in [("warten-netz", warnung), ("warten-usb", kabel), ("warten-stecker", stecker), ("warten-verloren", weg), ("warten-ton", ton), ("warten-android", android)] {
             sichern(name, &l, &DrawState { wait: w.clone(), ..zustand(None, false) }, DUNKEL);
             // quer zusammen mit dem Update-Knopf: der engste Fall
             let mut lq = layout(1.5, 370.0, handy, true, None);
@@ -250,6 +254,11 @@ fn vorschau() {
             ("verbindung", menue(ui::PAGE_CONNECT, 0)),
             ("hilfe", menue(ui::PAGE_HELP, 0)),
         ];
+        for (name, m) in &seiten {
+            airplay::lang::set_english(true);
+            sichern(&format!("{name}-en"), &layout(1.5, 370.0, handy, false, Some(m)), &zustand(Some(m), false), DUNKEL);
+            airplay::lang::set_english(false);
+        }
         for (name, m) in seiten {
             sichern(name, &layout(1.5, 370.0, handy, false, Some(&m)), &zustand(Some(&m), false), DUNKEL);
             sichern(&format!("{name}-quer"), &layout(1.5, 370.0, handy, true, Some(&m)), &zustand(Some(&m), true), DUNKEL);

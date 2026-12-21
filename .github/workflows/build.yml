@@ -101,6 +101,19 @@ jobs:
         shell: cmd
         run: cargo test -p app -p airplay -p android -p audio -p decoder
 
+      # Draws every screen with the real drawing code, to compare the design before a release
+      - name: Preview images of the interface
+        shell: cmd
+        env:
+          SYNQX_VORSCHAU: ${{ github.workspace }}\target\vorschau
+        run: cargo test -p app vorschau -- --ignored --exact vorschau::vorschau
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SynqX-preview
+          path: target/vorschau/*.bmp
+          retention-days: 14
+
       - name: SHA256 checksum
         shell: pwsh
         run: |

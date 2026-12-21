@@ -5,7 +5,7 @@
 //! nur Fenster, Grafik und Dekodieren laufen über egui/winit und FFmpeg.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,6 +22,16 @@ use crate::{anim, bericht, leistung, modelle, sys, update};
 
 /// Ereignisse vom Android-Handy tragen diese Kennung statt der AirPlay-Generation
 const ANDROID_GEN: u32 = u32::MAX;
+
+/// Längste Bildseite für Android: wie beim iPhone höchstens 2160 (Auto), 1440p bis 2304 – mehr schafft der
+/// H.264-Decoder von Windows nicht (max. 4096 × 2304); Handys mit schwachem Encoder verkleinert scrcpy selbst
+fn android_size(s: &Settings) -> u32 {
+    match s.size {
+        (1920, 1080) => 1920,
+        (2560, 1440) => 2304,
+        _ => 2160,
+    }
+}
 /// kleinste Handybreite in Punkten
 const MIN_PW: f32 = 90.0;
 /// Präsentationsmodus: so lange steht der Hinweis „Esc zum Beenden“ (inkl. Ausblenden) …
@@ -352,7 +362,12 @@ pub struct App {
     bridge: Option<airplay::Bridge>,
     android: Option<android::Watcher>,
     android_on: bool,
-    android_blocked: bool,
+    /// wie `android_on`, für die Ton-Threads: Es spielt immer nur der Ton des gezeigten Handys
+    android_live: Arc<AtomicBool>,
+    /// ein iPhone hat sich verbunden, während Android gespiegelt wird
+    iphone_waiting: bool,
+    /// `lost` meint ein Android-Handy (verbindet sich von selbst wieder)
+    lost_android: bool,
     notice: Option<String>,
     pair_qr: Option<(usize, Vec<bool>)>,
     pair_note: Option<(String, String, Instant)>,
@@ -518,7 +533,9 @@ impl App {
             bridge: None,
             android: None,
             android_on: false,
-            android_blocked: false,
+            android_live: Arc::new(AtomicBool::new(false)),
+            iphone_waiting: false,
+            lost_android: false,
             notice: None,
             pair_qr: None,
             pair_note: None,
@@ -1392,6 +1409,12 @@ impl App {
                 }
             }
             Action::PairAndroid => match &self.android {
+                Some(a) if a.paused() => {
+                    a.resume();
+                    self.pair_note = None;
+                    self.menu = None;
+                    self.settings.log("Android: wieder verbinden");
+                }
                 Some(a) => {
                     let qr = a.start_pairing();
                     self.pair_qr = android::qr_matrix(&qr);
@@ -1489,7 +1512,7 @@ impl App {
 
     fn apply_settings(&mut self, restart_bridge: bool) {
         self.settings.save();
-        let note = if restart_bridge && self.connected {
+        let note = if restart_bridge && self.connected && !self.android_on {
             tr("Gespeichert. Bitte am Gerät neu verbinden.", "Saved. Please reconnect on your device.")
         } else {
             tr("Gespeichert", "Saved")
@@ -1500,8 +1523,29 @@ impl App {
         }
         if restart_bridge {
             self.bridge = None;
-            self.on_disconnected();
+            // Android hängt nicht am AirPlay-Dienst und läuft weiter
+            if !self.android_on {
+                self.on_disconnected();
+            }
             self.start_bridge();
+        }
+        if let Some(a) = &self.android {
+            a.set_options(self.settings.fps, android_size(&self.settings));
+        }
+    }
+
+    /// Android-Spiegelung beginnt/endet
+    fn set_android(&mut self, on: bool) {
+        self.android_on = on;
+        self.android_live.store(on, Ordering::Relaxed);
+        if on {
+            self.iphone_waiting = false;
+        } else if std::mem::take(&mut self.iphone_waiting) {
+            // Das iPhone glaubt, es wird gezeigt, sein Bildanfang ist aber verpasst: Dienst neu starten,
+            // dann merkt es das und kann sich neu verbinden
+            self.settings.log("iPhone wartete während der Android-Spiegelung, AirPlay-Dienst startet neu");
+            self.bridge = None;
+            self.restart_at = Some(Instant::now() + Duration::from_millis(300));
         }
     }
 
@@ -1557,7 +1601,12 @@ impl App {
                     if let Some(a) = &self.android {
                         a.disconnect();
                     }
-                    self.android_on = false;
+                    self.set_android(false);
+                    self.pair_note = Some((
+                        tr("Android getrennt", "Android disconnected").into(),
+                        tr("Neu einstecken oder Einstellungen →\n„Android wieder verbinden“", "Plug in again or Settings →\n“Reconnect Android”").into(),
+                        Instant::now(),
+                    ));
                     self.on_disconnected();
                 } else {
                     self.bridge = None;
@@ -1595,15 +1644,12 @@ impl App {
         let opts = android::Options {
             tools,
             max_fps: self.settings.fps,
-            max_size: match self.settings.size {
-                (1920, 1080) => 1920,
-                (2560, 1440) => 2304,
-                _ => 2160,
-            },
+            max_size: android_size(&self.settings),
         };
         let tx = Mutex::new(self.event_tx.clone());
         let wake = self.wake();
         let player = self.player.clone();
+        let live = self.android_live.clone();
         let audio_at = self.audio_at.clone();
         let log_dir = self.settings.dir.clone();
         self.android = Some(android::Watcher::start(
@@ -1616,6 +1662,9 @@ impl App {
                 wake();
             },
             move |pcm| {
+                if !live.load(Ordering::Relaxed) {
+                    return; // wartet, solange ein iPhone spiegelt
+                }
                 audio_at.store(sys::now_ns(), Ordering::Relaxed);
                 player.push(pcm)
             },
@@ -1656,6 +1705,7 @@ impl App {
         let wake = self.wake();
         let wake2 = self.wake();
         let player = self.player.clone();
+        let android_live = self.android_live.clone();
         let audio_at = self.audio_at.clone();
         let result = airplay::Bridge::start(
             &opts,
@@ -1667,6 +1717,9 @@ impl App {
                 wake();
             },
             move |pcm| {
+                if android_live.load(Ordering::Relaxed) {
+                    return; // gerade wird ein Android-Handy gezeigt
+                }
                 // Ton ohne Bild (z. B. Musik per AirPlay): Anzeige einmal aufwecken
                 let now = sys::now_ns();
                 let before = audio_at.swap(now, Ordering::Relaxed);
@@ -1890,6 +1943,9 @@ impl App {
                     if self.dec_hevc.is_some() && self.dec_recovery.error(Instant::now()) {
                         self.settings.log("Decoder hängt (seit Sekunden nur Fehler), wird neu angelegt");
                         self.open_decoder(self.stream_h265);
+                        if let Some(a) = self.android.as_ref().filter(|_| self.android_on) {
+                            a.refresh(); // gleich ein Schlüsselbild holen
+                        }
                     }
                 }
                 _ => {}
@@ -1913,20 +1969,17 @@ impl App {
                 match &ev {
                     airplay::Event::Notice(_) => {}
                     airplay::Event::Client { name, .. } if self.connected && !self.android_on => {
+                        // kommt von selbst wieder, sobald das iPhone fertig ist (siehe `hold` in housekeeping)
                         self.settings.log(&format!("Android-Handy {name} wartet: iPhone spiegelt gerade"));
-                        self.android_blocked = true;
                         continue;
                     }
                     airplay::Event::Client { .. } => {
-                        self.android_on = true;
+                        self.set_android(true);
                         self.pair_qr = None;
                     }
-                    airplay::Event::Disconnected if self.android_blocked => {
-                        self.android_blocked = false;
-                        continue;
-                    }
-                    airplay::Event::Disconnected => self.android_on = false,
-                    _ if self.android_blocked => continue,
+                    // Nachzügler eines getrennten oder wartenden Handys
+                    _ if !self.android_on => continue,
+                    airplay::Event::Disconnected => self.set_android(false),
                     _ => {}
                 }
             } else if self.android_on
@@ -1940,8 +1993,14 @@ impl App {
                         | airplay::Event::Reset
                         | airplay::Event::Volume(_)
                         | airplay::Event::NeedH265
+                        | airplay::Event::Stall(_)
                 )
             {
+                match ev {
+                    airplay::Event::Client { .. } | airplay::Event::Video { .. } => self.iphone_waiting = true,
+                    airplay::Event::Disconnected => self.iphone_waiting = false,
+                    _ => {}
+                }
                 continue;
             }
             match ev {
@@ -2006,6 +2065,7 @@ impl App {
                     if let Some(who) = lost {
                         self.settings.log("Verbindung verloren, warte auf neue Verbindung");
                         self.lost = Some((who, Instant::now()));
+                        self.lost_android = from_android;
                     }
                 }
                 airplay::Event::Reset => {
@@ -2016,7 +2076,7 @@ impl App {
                 }
                 airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
                 airplay::Event::Client { model, name, .. } => {
-                    self.settings.log(&format!("Gerät: {name} ({model})"));
+                    self.settings.log(&format!("{}: {name} ({model})", if from_android { "Handy" } else { "Gerät" }));
                     self.lost = None;
                     if !from_android && self.pair_qr.is_some() {
                         self.cancel_pairing();
@@ -2085,10 +2145,14 @@ impl App {
 
     /// Kleinkram je Durchlauf: Hinweise ablaufen lassen, USB-Wechsel, Neustarts
     fn housekeeping(&mut self) {
+        if let Some(a) = &self.android {
+            // Spiegelt ein iPhone, wartet Android; danach kommt es von selbst dran
+            a.hold(self.connected && !self.android_on);
+        }
         if self.banner.as_ref().is_some_and(|(_, until)| until.is_some_and(|t| Instant::now() >= t)) {
             self.banner = None;
         }
-        if self.lost.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(600)) {
+        if self.lost.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(if self.lost_android { 60 } else { 600 })) {
             self.lost = None;
         }
         let usb = self.usb.get();
@@ -2612,6 +2676,13 @@ impl App {
         if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
             return Wait::new(Android, title.clone(), t.clone());
         }
+        if let Some((who, _)) = self.lost.as_ref().filter(|_| self.lost_android) {
+            return Wait::new(
+                Warning,
+                tr("Verbindung verloren", "Connection lost"),
+                if en { format!("Plug in {who} or check the Wi-Fi.\nSynqX then reconnects by itself.") } else { format!("{who} einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst.") },
+            );
+        }
         if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
             let title = if self.link == Some(airplay::Link::Unplugged) { tr("Kabel abgezogen", "Cable unplugged") } else { tr("Verbindung verloren", "Connection lost") };
             return Wait::new(Warning, title, if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
@@ -2703,6 +2774,7 @@ impl App {
                 present_on: self.present,
                 airplay_name: self.settings.name.clone(),
                 has_android: self.android.is_some(),
+                android_paused: self.android.as_ref().is_some_and(|a| a.paused()),
             };
             let area = layout.menu_area();
             let ctx = ui.ctx().clone();

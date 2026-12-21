@@ -1833,6 +1833,15 @@ pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); MENU_N]
     }
 }
 
+/// Beschriftung der Android-Zeile im Menü
+fn pair_label(paused: bool) -> &'static str {
+    if paused {
+        tr("Android wieder verbinden", "Reconnect Android")
+    } else {
+        tr("Android kabellos koppeln …", "Pair Android wirelessly …")
+    }
+}
+
 #[derive(Clone)]
 pub struct MenuState {
     pub name: String,
@@ -1862,6 +1871,8 @@ pub struct MenuState {
     pub fw_ok: Option<bool>,
     /// Name, unter dem der PC am iPhone erscheint
     pub airplay_name: String,
+    /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
+    pub android_paused: bool,
 }
 
 /// Schritte der Einrichtungshilfe
@@ -2582,13 +2593,13 @@ unsafe fn page_icon(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2D1S
 }
 
 /// Beschriftung und Farbe einer Aktions-Zeile
-fn action_text(hit: MenuHit, present: bool) -> (&'static str, u32) {
+fn action_text(hit: MenuHit, present: bool, android_paused: bool) -> (&'static str, u32) {
     match hit {
         MenuHit::FitScreen => (tr("An Bildschirm anpassen", "Fit to screen"), BLUE),
         MenuHit::ResetSize => (tr("Fenstergröße zurücksetzen", "Reset window size"), BLUE),
         MenuHit::PresentStart if present => (tr("Präsentation beenden", "Exit presentation"), BLUE),
         MenuHit::PresentStart => (tr("Präsentation starten", "Start presentation"), BLUE),
-        MenuHit::PairAndroid => (tr("Android kabellos koppeln …", "Pair Android wirelessly …"), BLUE),
+        MenuHit::PairAndroid => (pair_label(android_paused), BLUE),
         MenuHit::Forget => (tr("Gekoppelte Geräte vergessen", "Forget paired devices"), RED),
         MenuHit::Setup => (tr("Einrichtungshilfe anzeigen", "Show setup guide"), BLUE),
         MenuHit::Report => (tr("Fehlerbericht erstellen …", "Create error report …"), BLUE),
@@ -2828,7 +2839,7 @@ unsafe fn draw_menu_inner(
                 text(dc, &c, t, r, brush);
             }
             _ => {
-                let (t, c) = action_text(hit, l.present);
+                let (t, c) = action_text(hit, l.present, m.android_paused);
                 brush.SetColor(&hex(c, 1.0));
                 text(dc, &body, t, rect(tl, r.top, tr_x, r.bottom), brush);
             }
@@ -3388,7 +3399,7 @@ mod tests {
         use MenuHit::*;
         for a in [FitScreen, ResetSize, PresentStart, PairAndroid, Forget, Setup, Report, OpenFile] {
             assert_eq!(all.iter().filter(|b| **b == Block::Action(a)).count(), 1, "{a:?}");
-            assert!(!action_text(a, false).0.is_empty(), "{a:?}");
+            assert!(!action_text(a, false, false).0.is_empty(), "{a:?}");
         }
         for k in [MiniKey, PresentKey] {
             assert_eq!(all.iter().filter(|b| **b == Block::KeyRow(k)).count(), 1, "{k:?}");

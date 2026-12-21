@@ -58,6 +58,8 @@ pub struct Info<'a> {
     pub present_on: bool,
     pub airplay_name: String,
     pub has_android: bool,
+    /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
+    pub android_paused: bool,
 }
 
 pub const PAGE_KEYS: u8 = 1;
@@ -458,7 +460,8 @@ fn connect_page(ui: &mut Ui, info: &Info, acts: &mut Vec<Action>) {
     if info.has_android {
         header(ui, "Android");
         card(ui, |ui| {
-            if row_button(ui, tr("Android kabellos koppeln …", "Pair Android wirelessly …")) {
+            let pair = if info.android_paused { tr("Android wieder verbinden", "Reconnect Android") } else { tr("Android kabellos koppeln …", "Pair Android wirelessly …") };
+            if row_button(ui, pair) {
                 acts.push(Action::PairAndroid);
             }
         });
