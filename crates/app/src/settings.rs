@@ -230,7 +230,7 @@ impl Settings {
                     }
                 }
                 "updates" => s.updates = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
-                "modell" if v.starts_with("iPhone") => s.last_model = Some(v.to_string()),
+                "modell" if v.starts_with("iPhone") || v.starts_with("iPad") => s.last_model = Some(v.to_string()),
                 k if k.starts_with("farbe_") && !v.is_empty() => s.colors.push((k["farbe_".len()..].to_string(), v.to_string())),
                 "fotos_drehen" => s.media_rotate = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "0"),
                 "einrichtung" => setup_seen = v.eq_ignore_ascii_case("fertig"),

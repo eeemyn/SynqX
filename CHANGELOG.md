@@ -1,5 +1,23 @@
 # Changelog / Änderungen
 
+## 2.0.0
+**English**
+- **New: iPad support.** An iPad now appears in its own frame instead of a small picture inside a phone: 36 models from
+  2017 on with real dimensions, bezels, Home button or front camera, buttons and case colors. The frame follows portrait
+  and landscape, also when the iPad connects in landscape. Older and future iPads get a matching generic frame.
+- Photos and videos on the iPad are recognized separately from the full screen, so the frame keeps its shape.
+- After an iPad, an unknown phone model no longer starts with the iPad's screen shape.
+- Texts in the app mention the iPad or speak of the device.
+
+**Deutsch**
+- **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
+  36 Modelle ab 2017 mit echten Maßen, Rändern, Home-Taste bzw. Frontkamera, Tasten und Gehäusefarben. Der Rahmen folgt
+  Hoch- und Querformat, auch wenn das iPad schon quer verbunden wird. Ältere und künftige iPads bekommen einen
+  passenden allgemeinen Rahmen.
+- Fotos und Videos am iPad werden vom ganzen Bildschirm unterschieden, der Rahmen behält dabei seine Form.
+- Nach einem iPad startet ein unbekanntes Handy-Modell nicht mehr mit der Bildschirmform des iPads.
+- Die Texte der App nennen auch das iPad oder sprechen vom Gerät.
+
 ## 1.7.1
 **English**
 - **Fit to screen (Ctrl + F) now centers the phone** on the current monitor's work area (without the taskbar).
