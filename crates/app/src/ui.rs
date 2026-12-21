@@ -21,7 +21,7 @@ const SLOT: f32 = 40.0; // Höhe eines Knopfs
 const BAR_PAD: f32 = 12.0;
 const TL_SLOT: f32 = 22.0; // Höhe eines Ampel-Knopfs (Schließen, Minimieren, Vollbild)
 
-/// Bauform des iPhones (aus der Modellkennung, z. B. "iPhone18,1").
+/// Bauform des Geräts (aus der Modellkennung, z. B. "iPhone18,1").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     /// Noch kein iPhone verbunden: schlichter Umriss
@@ -31,12 +31,23 @@ pub enum Style {
     HomeButton,
     /// Android-Handy: schmaler Rand, Kamera-Loch, Tasten rechts
     Android,
+    /// iPad ohne Home-Taste: breiterer Rand rundum
+    IPad,
+    /// iPad mit Home-Taste
+    IPadHome,
 }
 
 impl Style {
+    pub fn is_ipad(self) -> bool {
+        matches!(self, Style::IPad | Style::IPadHome)
+    }
+
     pub fn from_model(model: &str) -> Self {
         if model.starts_with("Android") {
             return Style::Android;
+        }
+        if let Some(s) = crate::modelle::ipad_style(model) {
+            return s;
         }
         let Some(rest) = model.strip_prefix("iPhone") else { return Style::Generic };
         let mut it = rest.split(',');
@@ -58,12 +69,14 @@ impl Style {
         match self {
             Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.008),
             Style::Android => Geo::even(0.028, 0.0, 0.12, (0.12 - 0.028) / 0.944, 0.012),
+            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0062),
+            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0062),
             _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0144),
         }
     }
 }
 
-/// Gehäuseform passend zum Bildschirm-Seitenverhältnis des iPhones.
+/// Gehäuseform passend zum Bildschirm-Seitenverhältnis des Geräts.
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     pub style: Style,
@@ -874,6 +887,17 @@ pub unsafe fn draw(
             }
         } else if duo_innen {
             // aufgeklappt: Tasten liegen außen am Rand des anderen Teils, hier nicht gezeichnet
+        } else if style.is_ipad() {
+            // Taste oben rechts, Lautstärke rechts oben (iPad mini ohne Home-Taste: oben links)
+            brush.SetColor(&shade(rim_c, 0.82));
+            let kw = 3.2 * s;
+            let oben = |a: f32, b: f32| rrect(x0 + pw * a, y0 - kw, x0 + pw * b, y0 + 1.0, kw / 2.0);
+            let rechts = |a: f32, b: f32| rrect(x1 - 1.0, y0 + pw * a, x1 + kw, y0 + pw * b, kw / 2.0);
+            dc.FillRoundedRectangle(&oben(0.84, 0.92), &brush);
+            let mini = l.shape.model.is_some_and(|m| m.lautstaerke_oben());
+            for (a, b) in [(0.10, 0.17), (0.18, 0.25)] {
+                dc.FillRoundedRectangle(&if mini { oben(a, b) } else { rechts(a, b) }, &brush);
+            }
         } else if style != Style::Generic {
             brush.SetColor(&shade(rim_c, 0.82));
             let kw = 3.2 * s;
@@ -915,6 +939,25 @@ pub unsafe fn draw(
             let my = l.cy;
             dc.FillRectangle(&rect(x0, my - 0.6 * s, x0 + e, my + 0.6 * s), &brush);
             dc.FillRectangle(&rect(x1 - e, my - 0.6 * s, x1, my + 0.6 * s), &brush);
+        }
+        if style == Style::IPadHome {
+            // Home-Taste (ca. 11 mm) unten, Kamera oben in der Mitte
+            let hell = front_c != 0x000000;
+            brush.SetColor(&hex(if hell { 0xc9c9c7 } else { 0x3a3c40 }, 1.0));
+            let mm = pw / l.shape.display().map(|d| d.w).unwrap_or(170.0);
+            let (r, off) = (mm * 5.5, (side + chin) / 2.0);
+            dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y1 - off), radiusX: r, radiusY: r }, &brush, 1.6 * s, None);
+            dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y0 + off), radiusX: mm * 1.3, radiusY: mm * 1.3 }, &brush);
+        } else if let Some(Kamera::Rahmen { laengs }) = l.shape.display().map(|d| d.kamera) {
+            // Linse im Rand. An der langen Seite liegt sie quer immer oben, egal wie herum gedreht wird.
+            brush.SetColor(&hex(0x23262e, 1.0));
+            let r = (pw / l.shape.display().map(|d| d.w).unwrap_or(170.0)) * 1.3;
+            let p = match (laengs, st.turn > 0.0) {
+                (false, _) => pt(l.cx, y0 + side / 2.0),
+                (true, true) => pt(x0 + side / 2.0, l.cy),
+                (true, false) => pt(x1 - side / 2.0, l.cy),
+            };
+            dc.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: r, radiusY: r }, &brush);
         }
         if style == Style::HomeButton {
             // Home-Button, Lautsprecher, Kamera
@@ -999,7 +1042,7 @@ pub unsafe fn draw(
         let w2 = cw * 0.42;
         if let Some(pin) = &st.pin {
             brush.SetColor(&color(1.0, 1.0, 1.0, 0.8));
-            let t = tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone");
+            let t = if style.is_ipad() { tr("Diese PIN am iPad eingeben", "Enter this PIN on the iPad") } else { tr("Diese PIN am iPhone eingeben", "Enter this PIN on the iPhone") };
             fit_text(dc, dw, &body, t, rect(l.cx - w2, l.cy - ch * 0.14, l.cx + w2, l.cy - ch * 0.06), &brush)?;
             let (big, _) = fonts(dw, base * 2.6)?;
             brush.SetColor(&color(1.0, 1.0, 1.0, 1.0));
@@ -1139,7 +1182,7 @@ pub unsafe fn draw(
             brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
         }
         match (kamera, style) {
-            (Kamera::Keine, _) => {}
+            (Kamera::Keine | Kamera::Rahmen { .. }, _) => {}
             (Kamera::Loch { x, y, d }, _) => {
                 // Kameraloch ist am echten Gerät immer sichtbar, also auch über dem laufenden Bild
                 let r = d * mm / 2.0;
@@ -1846,7 +1889,7 @@ impl Block {
 
 #[allow(non_snake_case)]
 fn NO_MODEL_TEXT() -> &'static str {
-    tr("Passend zum iPhone, sobald es verbunden ist", "Matches your iPhone once it is connected")
+    tr("Passend zum Gerät, sobald es verbunden ist", "Matches your device once connected")
 }
 
 fn header_text(t: &'static str) -> &'static str {
@@ -2556,7 +2599,7 @@ unsafe fn draw_menu_inner(
                     brush.SetColor(&color(1.0, 1.0, 1.0, 0.05));
                     dc.FillRectangle(&rect(r.left, r.top + 0.5, r.right, r.bottom - 0.5), brush);
                 }
-                let (t, c) = if hit == MenuHit::Forget { (tr("Gekoppelte iPhones vergessen", "Forget paired iPhones"), RED) } else { (pair_label(m), BLUE) };
+                let (t, c) = if hit == MenuHit::Forget { (tr("Gekoppelte Geräte vergessen", "Forget paired devices"), RED) } else { (pair_label(m), BLUE) };
                 brush.SetColor(&hex(c, 1.0));
                 text(dc, &body, t, rect(r.left + ROW_IN * u, r.top, r.right - ROW_IN * u, r.bottom), brush);
             }
@@ -2684,8 +2727,8 @@ unsafe fn draw_setup_texts(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: 
         0 => (
             tr("1  Netzwerk auf „Privat“", "1  Network set to “Private”").into(),
             tr(
-                "Damit das iPhone den PC findet, muss das Netzwerk in Windows auf „Privat“ stehen. Windows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk.",
-                "So the iPhone can find this PC, the network must be set to “Private” in Windows. Windows Settings → Network & internet → Properties → Private network.",
+                "Damit iPhone und iPad den PC finden, muss das Netzwerk in Windows auf „Privat“ stehen. Windows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk.",
+                "So your iPhone or iPad can find this PC, the network must be set to “Private” in Windows. Windows Settings → Network & internet → Properties → Private network.",
             )
             .into(),
             match m.net_ok {
@@ -2711,7 +2754,7 @@ unsafe fn draw_setup_texts(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: 
             m.fw_ok,
         ),
         _ => (
-            tr("3  Am iPhone verbinden", "3  Connect on the iPhone").into(),
+            tr("3  Am iPhone/iPad verbinden", "3  Connect on iPhone/iPad").into(),
             if en {
                 format!("Open Control Center (swipe down from the top right) → “Screen Mirroring” → “{}”. The first time, enter the PIN shown here.", m.airplay_name)
             } else {

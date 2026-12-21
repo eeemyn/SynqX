@@ -1,15 +1,15 @@
 ﻿SynqX 1.6.0
 ===========
 
-Zeigt dein iPhone (per AirPlay über WLAN) oder Android-Handy auf dem PC an.
+Zeigt dein iPhone oder iPad (per AirPlay über WLAN) oder Android-Handy auf dem PC an.
 Früher hieß die App „iPhoneSpiegel“.
 
 Verbinden
-1. iPhone und PC müssen im selben Heimnetz sein.
-2. iPhone: Kontrollzentrum öffnen → Bildschirmsynchronisierung → „SynqX“.
+1. iPhone/iPad und PC müssen im selben Heimnetz sein.
+2. iPhone/iPad: Kontrollzentrum öffnen → Bildschirmsynchronisierung → „SynqX“.
 3. Beim ersten Mal die PIN eingeben, die im App-Fenster steht.
 
-Wenn das iPhone „SynqX“ nicht findet
+Wenn das iPhone/iPad „SynqX“ nicht findet
 - Windows-Einstellungen → Netzwerk und Internet → dein Netzwerk → Netzwerkprofil „Privat“.
   (In „öffentlichen“ Netzen ist der Empfang aus Sicherheitsgründen gesperrt.)
 
@@ -22,7 +22,7 @@ Entwickleroptionen → „Kabelloses Debugging“ → „Gerät über QR-Code ko
 
 Bedienung
 - Handy ziehen = Fenster verschieben, an Kante/Ecke ziehen oder Strg + Mausrad = Größe ändern
-- Einstellungen → Gehäusefarbe: Farbe deines iPhones wählen
+- Einstellungen → Gehäusefarbe: Farbe deines Geräts wählen
 - Doppelklick oder F11 = Vollbild, Esc = zurück, Leertaste = Pause
 - Schieberegler-Symbol = Einstellungen, Tray-Symbol unten rechts = Anzeigen/Beenden
 

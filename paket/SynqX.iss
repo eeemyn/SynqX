@@ -99,8 +99,8 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\android\adb.exe"""; Flags: runhidden; RunOnceId: "DelFirewallAdb"
 
 [Messages]
-en.FinishedLabel=SynqX is installed.%n%nHow to connect your iPhone:%n1. iPhone and PC on the same Wi-Fi/home network.%n2. On the iPhone: Control Center → Screen Mirroring → SynqX.%n3. Enter the PIN shown in the app window.%n%nImportant: the PC's network must be set to "Private" in Windows.
-de.FinishedLabel=SynqX ist installiert.%n%nSo verbindest du dein iPhone:%n1. iPhone und PC im selben WLAN/Heimnetz.%n2. Am iPhone: Kontrollzentrum → Bildschirmsynchronisierung → SynqX.%n3. Die PIN aus dem App-Fenster eingeben.%n%nWichtig: Das Netzwerk am PC muss in Windows als „Privat“ eingestellt sein.
+en.FinishedLabel=SynqX is installed.%n%nHow to connect your iPhone or iPad:%n1. iPhone/iPad and PC on the same Wi-Fi/home network.%n2. On the iPhone/iPad: Control Center → Screen Mirroring → SynqX.%n3. Enter the PIN shown in the app window.%n%nImportant: the PC's network must be set to "Private" in Windows.
+de.FinishedLabel=SynqX ist installiert.%n%nSo verbindest du dein iPhone oder iPad:%n1. iPhone/iPad und PC im selben WLAN/Heimnetz.%n2. Am iPhone/iPad: Kontrollzentrum → Bildschirmsynchronisierung → SynqX.%n3. Die PIN aus dem App-Fenster eingeben.%n%nWichtig: Das Netzwerk am PC muss in Windows als „Privat“ eingestellt sein.
 
 [Code]
 // Sprache des Setups für die App merken (die App liest {app}\sprache.txt, solange im Menü „Automatisch“ gewählt ist)

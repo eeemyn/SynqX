@@ -2,7 +2,15 @@
 
 ## 2.0.0
 **English**
-- **Android is now as reliable as the iPhone.** If the connection drops, the last picture stays and SynqX finds the
+- **New: iPad support.** An iPad now appears in its own frame instead of a small picture inside a phone: 36 models from
+  2017 on with real dimensions, bezels, Home button or front camera, buttons and case colors. The frame follows portrait
+  and landscape, also when the iPad connects in landscape. Older and future iPads get a matching generic frame.
+- Photos and videos on the iPad are recognized separately from the full screen, so the frame keeps its shape.
+- Rotating never makes the device larger than the screen: fitted to the screen in landscape, a portrait photo used to grow
+  past the top and bottom edge. It now shrinks to fit and returns to its previous size afterwards (iPhone and Android too).
+- After an iPad, an unknown phone model no longer starts with the iPad's screen shape.
+- Texts in the app mention the iPad or speak of the device.
+- **Android connection rebuilt.** If the connection drops, the last picture stays and SynqX finds the
   phone again by itself. Pull the cable and it continues over Wi-Fi (once paired); plug it back in and it returns to USB.
 - **Android: sharper picture and cleaner sound.** The data rate is more than doubled over USB and adapts to slow Wi-Fi;
   sound is converted with a proper filter instead of simple interpolation.
@@ -13,7 +21,17 @@
 - Android phones stay awake while mirroring and charging; their own setting is restored afterwards.
 
 **Deutsch**
-- **Android ist jetzt so zuverlässig wie das iPhone.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
+- **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
+  36 Modelle ab 2017 mit echten Maßen, Rändern, Home-Taste bzw. Frontkamera, Tasten und Gehäusefarben. Der Rahmen folgt
+  Hoch- und Querformat, auch wenn das iPad schon quer verbunden wird. Ältere und künftige iPads bekommen einen
+  passenden allgemeinen Rahmen.
+- Fotos und Videos am iPad werden vom ganzen Bildschirm unterschieden, der Rahmen behält dabei seine Form.
+- Beim Drehen wird das Gerät nie mehr größer als der Bildschirm: Quer an den Bildschirm angepasst ragte es bei einem
+  Hochformat-Foto oben und unten hinaus. Jetzt wird es passend kleiner und danach wieder so groß wie vorher (gilt auch
+  für iPhone und Android).
+- Nach einem iPad startet ein unbekanntes Handy-Modell nicht mehr mit der Bildschirmform des iPads.
+- Die Texte der App nennen auch das iPad oder sprechen vom Gerät.
+- **Android-Verbindung neu gebaut.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
   findet das Handy von selbst wieder. Kabel gezogen: weiter über WLAN (wenn einmal gekoppelt); wieder eingesteckt:
   zurück auf USB.
 - **Android: schärferes Bild und saubererer Ton.** Die Datenrate ist per USB mehr als doppelt so hoch und passt sich
