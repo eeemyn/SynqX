@@ -19,7 +19,6 @@ mod ton;
 mod wlan;
 
 use std::collections::HashMap;
-use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -108,7 +107,6 @@ struct Active {
     id: String,
     /// laufende Nummer der Übertragung (ein alter Wächter darf keine neue beenden)
     run: u64,
-    socks: Vec<TcpStream>,
     end: Option<End>,
 }
 
@@ -183,9 +181,6 @@ impl Ctx {
             // Trennen durch den Nutzer nicht mehr überschreiben
             if !a.end.is_some_and(End::stops) {
                 a.end = Some(end);
-            }
-            for s in &a.socks {
-                let _ = s.shutdown(Shutdown::Both);
             }
         }
     }

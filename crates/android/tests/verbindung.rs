@@ -73,6 +73,11 @@ fn client(f: Arc<Fake>, mut s: TcpStream) {
             std::thread::sleep(Duration::from_secs(8)); // keine Antwort
             return;
         }
+        if service.contains("scrcpy.Server") {
+            // vor der Bestätigung merken: Danach verbindet sich die App sofort
+            f.links.lock().unwrap().push((serial.to_string(), s.try_clone().unwrap()));
+            f.starts.lock().unwrap().push(service.clone());
+        }
         let _ = s.write_all(b"OKAY");
         if service == "sync:" {
             let mut data = vec![];
@@ -96,8 +101,6 @@ fn client(f: Arc<Fake>, mut s: TcpStream) {
         } else if service.contains("echo") {
             let _ = s.write_all(b"ok\r\n");
         } else if service.contains("scrcpy.Server") {
-            f.links.lock().unwrap().push((serial.to_string(), s.try_clone().unwrap()));
-            f.starts.lock().unwrap().push(service);
             // läuft, bis die App die Leitung schließt
             let _ = s.read(&mut [0u8; 1]);
         }
@@ -298,6 +301,7 @@ fn ablaeufe() {
     assert!(!v.contains(&"Disconnected".to_string()), "{v:?}");
 
     step("WLAN zu langsam: weniger Datenrate, ohne Hinweis");
+    seen.until("Bild", 5); // das erste Bild der neuen Übertragung abwarten
     seen.drain();
     f.slow.store(true, Ordering::SeqCst);
     let v = seen.until("Schlüsselbild", 10);

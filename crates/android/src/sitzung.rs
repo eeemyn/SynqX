@@ -74,7 +74,7 @@ impl Stall<'_> {
 /// Handy spiegeln, bis es getrennt wird oder nicht mehr zu erreichen ist.
 /// Err = kam gar nicht erst zustande. `fails`: bisherige Fehlversuche mit diesem Handy.
 pub(crate) fn mirror(ctx: &Ctx, first: Phone, fails: u32) -> io::Result<()> {
-    *lock(&ctx.active) = Some(Active { id: first.info.id.clone(), run: 0, socks: vec![], end: None });
+    *lock(&ctx.active) = Some(Active { id: first.info.id.clone(), run: 0, end: None });
     let stall = Stall { ctx, on: Mutex::new(false) };
     let mut shown = false;
     let res = keep_going(ctx, first, fails, &stall, &mut shown);
@@ -213,7 +213,7 @@ impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         self.done.store(true, Ordering::SeqCst);
         // Der Server auf dem Handy beendet sich, sobald seine Leitung zu ist (und stellt „Wach bleiben“ zurück)
-        let _ = self.server.shutdown(Shutdown::Both);
+        let _ = self.server.shutdown(Shutdown::Write);
         adb::remove_forward(self.serial, self.port);
     }
 }
@@ -225,7 +225,6 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
         let mut a = lock(&ctx.active);
         let Some(a) = a.as_mut().filter(|a| a.end.is_none()) else { return Ok(false) };
         a.run += 1;
-        a.socks.clear();
         a.run
     };
     let step = |what: &str, e: io::Error| io::Error::new(e.kind(), format!("{what}: {e}"));
@@ -239,12 +238,14 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
         p.audio, p.fps, p.size, p.rate, p.stay_awake
     );
     let server = adb::device(serial, &cmd, Duration::from_secs(10)).map_err(|e| step("scrcpy-Server startet nicht", e))?;
-    server.set_read_timeout(None)?;
     // Ausgabe des Servers protokollieren; ihr Ende heißt: Server beendet
     let exited = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
     {
-        let (out, exited, log) = (server.try_clone()?, exited.clone(), ctx.log.clone());
+        let (out, exited, log, done) = (server.try_clone()?, exited.clone(), ctx.log.clone(), done.clone());
         std::thread::Builder::new().name("android-log".into()).spawn(move || {
+            let over = || done.load(Ordering::SeqCst);
+            let Ok(out) = Line::new(out, &over, None) else { return };
             for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
                 let line = String::from_utf8_lossy(&line);
                 if !line.trim().is_empty() {
@@ -254,11 +255,11 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
             exited.store(true, Ordering::SeqCst);
         })?;
     }
-    let done = Arc::new(AtomicBool::new(false));
     let port = match adb::forward(serial, &format!("localabstract:scrcpy_{scid:08x}"), Duration::from_secs(5)) {
         Ok(p) => p,
         Err(e) => {
-            let _ = server.shutdown(Shutdown::Both);
+            done.store(true, Ordering::SeqCst);
+            let _ = server.shutdown(Shutdown::Write);
             return Err(step("Weiterleitung", e));
         }
     };
@@ -269,7 +270,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     // Der Server braucht kurz zum Starten: bis zu 10 s lang versuchen
     let begin = Instant::now();
-    let mut video = loop {
+    let video = loop {
         if gone() {
             return Ok(false);
         }
@@ -295,16 +296,10 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
     };
     let audio = if p.audio { Some(TcpStream::connect_timeout(&addr, Duration::from_secs(2))?) } else { None };
     let _ = video.set_nodelay(true);
-    {
-        let mut a = lock(&ctx.active);
-        let Some(a) = a.as_mut().filter(|a| a.end.is_none()) else { return Ok(false) };
-        a.socks.push(video.try_clone()?);
-        if let Some(s) = &audio {
-            a.socks.push(s.try_clone()?);
-        }
-    }
+    let over = || done.load(Ordering::SeqCst) || ctx.stopped() || lock(&ctx.active).as_ref().is_none_or(|a| a.run != run || a.end.is_some());
+    let mut video = Line::new(video, &over, Some(Duration::from_secs(10)))?;
+    let audio = audio.map(|a| Line::new(a, &over, None)).transpose()?;
     let mut meta = [0u8; 64];
-    video.set_read_timeout(Some(Duration::from_secs(10)))?;
     video.read_exact(&mut meta).map_err(|e| step("keine Antwort vom scrcpy-Server", e))?;
     let codec = read_u32(&mut video).map_err(|e| step("kein Bild vom Handy", e))?;
     if codec != CODEC_H264 {
@@ -322,11 +317,6 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
         let res = video_loop(ctx, &mut video, phone, &name, run, p.rate, bytes, stall, shown);
         // Wächter und Ton-Thread beenden, bevor es weitergeht
         done.store(true, Ordering::SeqCst);
-        if let Some(a) = lock(&ctx.active).as_ref() {
-            for s in &a.socks {
-                let _ = s.shutdown(Shutdown::Both);
-            }
-        }
         res
     })
 }
@@ -337,9 +327,49 @@ fn read_u32(s: &mut impl Read) -> io::Result<u32> {
     Ok(u32::from_be_bytes(b))
 }
 
+/// Leitung zum Handy, die mit der Übertragung endet: Wer liest, schaut selbst regelmäßig nach, ob sie vorbei ist.
+/// Niemals eine Leitung zum Lesen abschalten (`Shutdown::Read`/`Both`), auf der ein anderer Thread gerade liest:
+/// Unter Windows kehrt dessen Lesen manchmal nie zurück, auch nicht mit Zeitgrenze. Dann hing die ganze Verbindung.
+struct Line<'a> {
+    s: TcpStream,
+    /// Übertragung beendet?
+    over: &'a (dyn Fn() -> bool + Sync),
+    /// so lange darf gar nichts kommen (None = unbegrenzt, z. B. bei stehendem Bild)
+    limit: Option<Duration>,
+}
+
+impl<'a> Line<'a> {
+    fn new(s: TcpStream, over: &'a (dyn Fn() -> bool + Sync), limit: Option<Duration>) -> io::Result<Self> {
+        s.set_read_timeout(Some(Duration::from_millis(100)))?;
+        Ok(Self { s, over, limit })
+    }
+}
+
+impl Read for Line<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let begin = Instant::now();
+        loop {
+            if (self.over)() {
+                return Ok(0);
+            }
+            // nur nachsehen: Läuft dabei die Zeit ab, geht nichts verloren
+            match self.s.peek(&mut [0u8; 1]) {
+                Ok(_) => return self.s.read(buf),
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    if self.limit.is_some_and(|l| begin.elapsed() > l) {
+                        return Err(e);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
 /// Bild lesen, bis die Leitung zu ist
 #[allow(clippy::too_many_arguments)]
-fn video_loop(ctx: &Ctx, video: &mut TcpStream, phone: &Phone, name: &str, run: u64, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut bool) -> io::Result<bool> {
+fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut bool) -> io::Result<bool> {
     let mut frames = false;
     let mut size = (0u32, 0u32);
     let mut config: Option<Vec<u8>> = None;
@@ -376,7 +406,7 @@ fn video_loop(ctx: &Ctx, video: &mut TcpStream, phone: &Phone, name: &str, run: 
         if !frames {
             frames = true;
             // ab jetzt überwacht der Wächter die Leitung (ein stehendes Bild schickt lange nichts)
-            video.set_read_timeout(None)?;
+            video.limit = None;
             if !*shown {
                 *shown = true;
                 (ctx.emit)(Event::Client { model: "Android".into(), name: name.to_string(), device_id: phone.serial.clone() });
@@ -396,7 +426,7 @@ fn video_loop(ctx: &Ctx, video: &mut TcpStream, phone: &Phone, name: &str, run: 
 }
 
 /// Wie `read_exact`, zählt aber jedes Stück mit: Ein großes Bild über schwaches WLAN ist kein Stillstand
-fn read_counted(s: &mut TcpStream, buf: &mut [u8], bytes: &AtomicU64) -> bool {
+fn read_counted(s: &mut Line, buf: &mut [u8], bytes: &AtomicU64) -> bool {
     let mut at = 0;
     while at < buf.len() {
         match s.read(&mut buf[at..]) {
@@ -508,8 +538,7 @@ fn guard(ctx: &Ctx, phone: &Phone, run: u64, bytes: &AtomicU64, done: &AtomicBoo
 }
 
 /// Ton: PCM 48 kHz Stereo → 44,1 kHz (Format der Wiedergabe)
-fn audio_loop(ctx: &Ctx, mut s: TcpStream, bytes: &AtomicU64) {
-    let _ = s.set_nodelay(true);
+fn audio_loop(ctx: &Ctx, mut s: Line, bytes: &AtomicU64) {
     match read_u32(&mut s) {
         Ok(CODEC_RAW) => {}
         Ok(_) => return (ctx.log)("Android: Das Handy liefert keinen Ton (geht ab Android 11)"),
@@ -540,6 +569,7 @@ fn audio_loop(ctx: &Ctx, mut s: TcpStream, bytes: &AtomicU64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn nach_fehlversuchen_einfacher() {
@@ -554,6 +584,34 @@ mod tests {
         assert_eq!(params(cfg, true, None, 0).rate, RATE_WIFI);
         // schon gesenkte Datenrate wird nicht wieder erhöht
         assert_eq!(params(cfg, true, Some(RATE_MIN), 2).rate, RATE_MIN);
+    }
+
+    /// Gegenstelle hält die Leitung offen und schickt nichts mehr: Lesen endet trotzdem, wenn die Übertragung vorbei ist
+    #[test]
+    fn lesen_endet_ohne_gegenstelle() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut phone, _) = l.accept().unwrap();
+        let done = AtomicBool::new(false);
+        let over = || done.load(Ordering::SeqCst);
+        let mut line = Line::new(s, &over, None).unwrap();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                // ein Stück vor und eins nach einer Pause: nichts darf verloren gehen
+                phone.write_all(b"ab").unwrap();
+                std::thread::sleep(Duration::from_millis(500));
+                phone.write_all(b"cd").unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                done.store(true, Ordering::SeqCst);
+            });
+            let mut b = [0u8; 4];
+            line.read_exact(&mut b).unwrap();
+            assert_eq!(&b, b"abcd");
+            assert_eq!(line.read(&mut b).unwrap(), 0);
+        });
+        line.limit = Some(Duration::from_millis(300));
+        done.store(false, Ordering::SeqCst);
+        assert!(line.read(&mut [0u8; 1]).is_err());
     }
 
     /// Verzögerungen (ms) mit 50 Bildern/s einspielen; Sekunde, in der „zu langsam“ gemeldet wird
