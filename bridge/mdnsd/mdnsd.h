@@ -49,4 +49,10 @@ void mdnsd_set_services(mdnsd_t *mdnsd, const mdnsd_service_t *airplay,
 void mdnsd_announce(mdnsd_t *mdnsd, uint32_t ttl);
 void mdnsd_goodbye(mdnsd_t *mdnsd, const mdnsd_service_t *service);
 
+/* SynqX: Hängt die Gegenstelle (IPv4 als Text) am USB-Kabel?
+ * 1 = USB, 0 = WLAN/LAN, -1 = keine passende Netzwerkkarte (mehr) da. */
+int mdnsd_peer_usb(const char *ip);
+/* SynqX: Es wird gespiegelt (1) → beim Einstecken eines Kabels im WLAN erst danach abmelden. */
+void mdnsd_hold(int on);
+
 #endif

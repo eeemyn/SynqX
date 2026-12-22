@@ -10,11 +10,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use airplay::cable::{Cable, Device};
 use airplay::lang::{english, tr};
 use egui::{pos2, vec2, CursorIcon, Event, Key, Pos2, Rect, ResizeDirection, TextureHandle, TextureOptions, Vec2, ViewportCommand};
 
 use crate::menu::{self, Action, MenuState};
-use crate::settings::{self, Settings};
+use crate::settings::{self, log_line, Settings};
 use crate::ui::{self, Button, Hit, Layout, Shape, Style};
 use crate::video::{self, Cmd, Note};
 use crate::{anim, bericht, leistung, modelle, sys, update};
@@ -121,15 +122,6 @@ pub fn apply_language(settings: &Settings) {
         _ => !sys::system_german(),
     };
     airplay::lang::set_english(en);
-}
-
-/// Zeile ins app.log schreiben (für Hintergrund-Threads)
-pub fn log_line(dir: &std::path::Path, msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app.log")) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = writeln!(f, "[{t}] {msg}");
-    }
 }
 
 /// Rahmen für eine Modellkennung: exakte Maße und gespeicherte Farbe, sonst Bauform aus der Kennung.
@@ -261,9 +253,9 @@ fn mods_bits(m: egui::Modifiers) -> u8 {
 fn shortcut_taken(mods: u8, vk: u16, other: (u8, u16)) -> bool {
     let plain = mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0;
     let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
-    // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste, Esc; Strg + 0, F, Komma, Q, W, H
+    // belegt: Leertaste, F11, M, Enter, Tab, Rücktaste, Esc, Pfeil hoch/runter; Strg + 0, F, Komma, Q, W, H
     // sowie Strg + I (Leistungsanzeige) und Strg + T (immer im Vordergrund)
-    (mods, vk) == other || (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08 | 0x1B)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48 | 0x49 | 0x54))
+    (mods, vk) == other || (plain && matches!(vk, 0x20 | 0x7A | 0x4D | 0x0D | 0x09 | 0x08 | 0x1B | 0x26 | 0x28)) || (ctrl && matches!(vk, 0x30 | 0x46 | 0xBC | 0x51 | 0x57 | 0x48 | 0x49 | 0x54))
 }
 
 /// Verschiebung/Skalierung des Inhalts bei der Minimier-Animation (`v` = 1 normal, 0 ganz minimiert):
@@ -378,7 +370,7 @@ pub struct App {
     lost_android: bool,
     notice: Option<String>,
     pair_qr: Option<(usize, Vec<bool>)>,
-    pair_note: Option<(String, String, Instant)>,
+    pair_note: Option<(ui::WaitIcon, String, String, Instant)>,
     restart_at: Option<Instant>,
     /// Neustarts des AirPlay-Dienstes nach Abstürzen (wachsende Wartezeit)
     restarts: airplay::Restarts,
@@ -405,7 +397,7 @@ pub struct App {
     client_name: Option<String>,
     connected: bool,
     problem: Option<String>,
-    update: update::Shared,
+    update: update::Updater,
     stream_h265: bool,
     hevc_broken: bool,
     hevc_ok: bool,
@@ -454,8 +446,11 @@ pub struct App {
     perf_values: leistung::Werte,
     /// kurze Rückmeldung beim Umschalten (Text, bis wann), unten im Bild wie der Verbindungs-Hinweis
     toast: Option<(String, Instant)>,
-    usb: Arc<AtomicBool>,
-    usb_logged: bool,
+    /// iPhone/iPad am USB-Kabel (wird vom Netz-Thread gesetzt)
+    usb: Arc<airplay::cable::Shared>,
+    usb_logged: airplay::cable::Cable,
+    /// Weg der laufenden bzw. letzten AirPlay-Verbindung
+    link: Option<airplay::Link>,
     // ---- Fenster ----
     /// aktuelle Fenstergröße (Punkte)
     win: Vec2,
@@ -481,6 +476,11 @@ impl App {
         let start_shape = settings.last_model.clone().map(|id| model_shape(&id, &settings, Shape::DEFAULT.aspect)).unwrap_or(Shape::DEFAULT);
         let wake_ctx = ctx.clone();
         let worker = video::Worker::start(move || wake_ctx.request_repaint());
+        let updater = {
+            let dir = settings.dir.clone();
+            let ctx = ctx.clone();
+            update::Updater::start(settings.updates, move |m| log_line(&dir, m), move || ctx.request_repaint())
+        };
         let hevc_ok = decoder::hevc_available();
         settings.log(&format!("Start ({}, H.265: {})", sys::os_version(), if hevc_ok { "ja" } else { "nein" }));
         Self {
@@ -557,7 +557,7 @@ impl App {
             client_name: None,
             connected: false,
             problem: None,
-            update: Arc::new(Mutex::new(update::State::None)),
+            update: updater,
             stream_h265: false,
             hevc_broken: false,
             hevc_ok,
@@ -588,7 +588,8 @@ impl App {
             perf_values: leistung::Werte::default(),
             toast: None,
             usb: Default::default(),
-            usb_logged: false,
+            usb_logged: Default::default(),
+            link: None,
             win: Vec2::ZERO,
             outer: None,
             monitor: vec2(1440.0, 900.0),
@@ -609,8 +610,14 @@ impl App {
         self.start_android();
         let ctx = self.ctx.clone();
         sys::watch_usb(self.usb.clone(), move || ctx.request_repaint());
-        if self.settings.updates {
-            self.check_for_update();
+        if crate::absturz::restarted() {
+            self.pair_note = Some((
+                ui::WaitIcon::Warning,
+                tr("SynqX wurde neu gestartet", "SynqX was restarted").into(),
+                tr("Es gab einen Fehler. Bitte am Gerät neu verbinden.", "There was a problem. Please reconnect on your device.").into(),
+                Instant::now(),
+            ));
+            self.settings.log("Neustart nach Absturz");
         }
         if !self.settings.setup_done {
             self.open_setup();
@@ -626,7 +633,7 @@ impl App {
         let zoom = self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
         let mut l = Layout::new(self.win.x, self.win.y, self.phone_w * zoom, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
-        l.update = self.video.is_none() && self.update_text().is_some();
+        l.update = self.video.is_none() && self.update.text().is_some();
         l.pair = self.pair_qr.is_some();
         if self.mini {
             l.set_mini();
@@ -1132,6 +1139,10 @@ impl App {
         v.buffer_ms = self.smooth_ns() as f32 / 1e6;
         v.hevc = self.dec_ready.map(|(h, _)| h);
         v.hardware = self.dec_ready.map(|(_, hw)| hw);
+        v.link = self.link.filter(|_| !self.android_on).map(|l| match l {
+            airplay::Link::Network => tr("WLAN/LAN", "Wi-Fi/LAN"),
+            airplay::Link::Usb | airplay::Link::Unplugged => "USB",
+        });
         v.en = english();
         v.size = self.video.unwrap_or((0, 0));
         // Werte auf die angezeigte Genauigkeit runden: kleine Schwankungen erzeugen keinen neuen Text
@@ -1141,7 +1152,7 @@ impl App {
             && shown(v.fps) == shown(old.fps)
             && shown(v.gap_ms) == shown(old.gap_ms)
             && v.buffer_ms.round() == old.buffer_ms.round()
-            && (v.hevc, v.hardware, v.size, v.en) == (old.hevc, old.hardware, old.size, old.en);
+            && (v.hevc, v.hardware, v.link, v.size, v.en) == (old.hevc, old.hardware, old.link, old.size, old.en);
         if !same {
             self.perf_values = v;
             self.perf_text = Some(leistung::text(&v));
@@ -1362,9 +1373,7 @@ impl App {
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
-                        if self.settings.updates {
-                            self.check_for_update();
-                        }
+                        self.update.set_enabled(self.settings.updates);
                     }
                     (7, o) => self.settings.h265 = o == 1,
                     (8, o) => {
@@ -1421,6 +1430,7 @@ impl App {
             Action::Page(p) => {
                 if let Some(m) = self.menu.as_mut() {
                     m.page = p;
+                    m.note = String::new();
                 }
             }
             Action::Forget => {
@@ -1545,7 +1555,7 @@ impl App {
         let mut extra = vec![];
         extra.push(format!("System: {}", sys::os_version()));
         extra.push(format!("Bildschirm: {:.0}x{:.0} Punkte, Skalierung {:.0} %", self.monitor.x, self.monitor.y, self.ctx.pixels_per_point() * 100.0));
-        extra.push(format!("iPhone per USB-Hotspot: {}", if self.usb.load(Ordering::Relaxed) { "ja" } else { "nein" }));
+        extra.push(format!("USB-Kabel: {}", self.usb.get().log_text()));
         extra.push(format!("Android-Werkzeuge: {}", if self.android.is_some() { "ja" } else { "nein" }));
         extra.push(format!("Verbunden: {} ({})", if self.connected { "ja" } else { "nein" }, self.client_name.as_deref().unwrap_or("-")));
         extra.push(format!("H.265 verfügbar: {}", if self.hevc_ok { "ja" } else { "nein" }));
@@ -1594,8 +1604,9 @@ impl App {
                     }
                     self.set_android(false);
                     self.pair_note = Some((
+                        ui::WaitIcon::Android,
                         tr("Android getrennt", "Android disconnected").into(),
-                        tr("Neu einstecken oder Einstellungen →\n„Android wieder verbinden“", "Plug in again or Settings →\n“Reconnect Android”").into(),
+                        tr("Neu einstecken oder Einstellungen → Verbindung →\n„Android wieder verbinden“", "Plug in again or Settings → Connection →\n“Reconnect Android”").into(),
                         Instant::now(),
                     ));
                     self.on_disconnected();
@@ -1621,78 +1632,6 @@ impl App {
             self.save_window();
             self.ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-    }
-
-    // -----------------------------------------------------------------------
-    // Updates
-    // -----------------------------------------------------------------------
-
-    fn update_text(&self) -> Option<String> {
-        match &*self.update.lock().ok()? {
-            update::State::Available(v, _) if english() => Some(format!("Install update {v}")),
-            update::State::Available(v, _) => Some(format!("Update auf {v} installieren")),
-            update::State::Downloading(v) if english() => Some(format!("Downloading update {v} …")),
-            update::State::Downloading(v) => Some(format!("Update {v} wird geladen …")),
-            update::State::Installing => Some(tr("Update wird installiert …", "Installing update …").into()),
-            update::State::Failed(_) => Some(tr("Update fehlgeschlagen – nochmal versuchen", "Update failed – try again").into()),
-            update::State::None => None,
-        }
-    }
-
-    fn check_for_update(&self) {
-        let shared = self.update.clone();
-        let wake = self.wake();
-        let log_dir = self.settings.dir.clone();
-        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            let msg = match update::check() {
-                Ok(Some((v, url))) => {
-                    if let Ok(mut s) = shared.lock() {
-                        *s = update::State::Available(v.clone(), url);
-                    }
-                    format!("Update verfügbar: {v} (installiert: {})", update::VERSION)
-                }
-                Ok(None) => format!("Version {} ist aktuell", update::VERSION),
-                Err(e) => format!("Update-Prüfung: {e}"),
-            };
-            log_line(&log_dir, &msg);
-            wake();
-        });
-    }
-
-    fn start_update(&mut self) {
-        let (url, version, failed) = match &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
-            update::State::Available(v, u) => (Some(u.clone()), v.clone(), false),
-            update::State::Failed(_) => (None, String::new(), true),
-            _ => (None, String::new(), false),
-        };
-        let Some(url) = url else {
-            if failed {
-                if let Ok(mut s) = self.update.lock() {
-                    *s = update::State::None;
-                }
-                self.check_for_update();
-            }
-            return;
-        };
-        if let Ok(mut s) = self.update.lock() {
-            *s = update::State::Downloading(version.clone());
-        }
-        self.settings.log(&format!("Update {version} wird geladen"));
-        let shared = self.update.clone();
-        let wake = self.wake();
-        let log_dir = self.settings.dir.clone();
-        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-            let (state, msg) = match update::download_and_run(&url) {
-                Ok(()) => (update::State::Installing, "Update wird installiert, SynqX startet neu".to_string()),
-                Err(e) => (update::State::Failed(e.clone()), format!("Update fehlgeschlagen: {e}")),
-            };
-            log_line(&log_dir, &msg);
-            if let Ok(mut s) = shared.lock() {
-                *s = state;
-            }
-            wake();
-        });
     }
 
     // -----------------------------------------------------------------------
@@ -1737,7 +1676,7 @@ impl App {
 
     /// Soll der AirPlay-Dienst H.265 anbieten? (eingestellt, per USB-Kabel oder vom iPhone verlangt)
     fn offer_h265(&self) -> bool {
-        let wanted = self.settings.h265 || self.want_h265 || self.usb.load(Ordering::Relaxed);
+        let wanted = self.settings.h265 || self.want_h265 || self.usb.get() == Cable::Ready;
         wanted && !self.hevc_broken && self.hevc_ok
     }
 
@@ -1988,6 +1927,7 @@ impl App {
                         self.bridge = None;
                         self.on_disconnected();
                         self.pair_note = Some((
+                            ui::WaitIcon::Warning,
                             tr("H.265 geht hier nicht", "H.265 does not work here").into(),
                             tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
                             Instant::now(),
@@ -2073,7 +2013,7 @@ impl App {
                         match a.pairing() {
                             android::Pairing::Done(t) | android::Pairing::Failed(t) => {
                                 self.settings.log(&format!("Android: {t}"));
-                                self.pair_note = Some((tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
+                                self.pair_note = Some((ui::WaitIcon::Android, tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
                                 self.pair_qr = None;
                                 a.cancel_pairing();
                             }
@@ -2089,6 +2029,7 @@ impl App {
                         self.settings.log("iPhone verlangt H.265, AirPlay-Dienst startet mit H.265 neu");
                         self.want_h265 = true;
                         self.pair_note = Some((
+                            ui::WaitIcon::Warning,
                             tr("Umstellung auf H.265", "Switching to H.265").into(),
                             tr("Das iPhone schickt H.265. Bitte am iPhone neu verbinden.", "The iPhone sends H.265. Please reconnect on the iPhone.").into(),
                             Instant::now(),
@@ -2100,6 +2041,14 @@ impl App {
                     self.bridge = None;
                     self.on_disconnected();
                     self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+                }
+                airplay::Event::Link(l) => {
+                    self.settings.log(match l {
+                        airplay::Link::Usb => "Verbindung über USB-Kabel (Persönlicher Hotspot)",
+                        airplay::Link::Network => "Verbindung über WLAN/LAN",
+                        airplay::Link::Unplugged => "USB-Kabel abgezogen oder Hotspot aus",
+                    });
+                    self.link = Some(l);
                 }
                 airplay::Event::Connected => self.connected = true,
                 airplay::Event::Stall(on) => {
@@ -2118,7 +2067,7 @@ impl App {
                     let lost = self.stalled.then(|| self.client_name.clone().unwrap_or_else(|| "iPhone".into()));
                     self.on_disconnected();
                     if let Some(who) = lost {
-                        self.settings.log("Verbindung verloren (WLAN?), warte auf neue Verbindung");
+                        self.settings.log("Verbindung verloren, warte auf neue Verbindung");
                         self.lost = Some((who, Instant::now()));
                         self.lost_android = from_android;
                     }
@@ -2131,11 +2080,8 @@ impl App {
                 }
                 airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
                 airplay::Event::Client { model, name, .. } => {
-                    self.settings.log(&format!("Gerät: {name} ({model})"));
+                    self.settings.log(&format!("{}: {name} ({model})", if from_android { "Handy" } else { "Gerät" }));
                     self.lost = None;
-                    if !from_android && self.usb.load(Ordering::Relaxed) {
-                        self.settings.log("Verbindung über USB-Kabel (Persönlicher Hotspot)");
-                    }
                     if !from_android && self.pair_qr.is_some() {
                         self.cancel_pairing();
                     }
@@ -2191,7 +2137,7 @@ impl App {
                 airplay::Event::Exited(why) => self.on_bridge_exited(&why),
             }
         }
-        if self.pair_note.as_ref().is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(10)) {
+        if self.pair_note.as_ref().is_some_and(|(_, _, _, t)| t.elapsed() > Duration::from_secs(10)) {
             self.pair_note = None;
         }
         if matches!(&self.pin, Some((_, t)) if t.elapsed() > Duration::from_secs(120)) {
@@ -2213,12 +2159,12 @@ impl App {
         if self.lost.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(if self.lost_android { 60 } else { 600 })) {
             self.lost = None;
         }
-        let usb = self.usb.load(Ordering::Relaxed);
+        let usb = self.usb.get();
         if usb != self.usb_logged {
             self.usb_logged = usb;
-            self.settings.log(if usb { "iPhone-Hotspot per USB-Kabel erkannt" } else { "USB-Hotspot nicht mehr da" });
+            self.settings.log(usb.log_text());
             self.h265_check = true;
-            if !usb {
+            if usb != Cable::Ready {
                 self.need_hevc = false;
             }
         }
@@ -2242,7 +2188,7 @@ impl App {
                 self.start_bridge();
             }
         }
-        if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Installing) {
+        if self.update.installing() {
             self.quit();
         }
     }
@@ -2360,7 +2306,7 @@ impl App {
         if l.mini_exit_hit(p) {
             self.exit_mini();
         } else if l.update_rect().is_some_and(|r| r.contains(p)) {
-            self.start_update();
+            self.update.install();
         } else if let Some(b) = l.button_at(p) {
             self.press(b);
         } else if self.pair_qr.is_some() && self.menu.is_none() {
@@ -2381,9 +2327,10 @@ impl App {
             return self.capture_key(vk, mods);
         }
         let esc = vk == 0x1B;
-        if esc && self.menu.as_ref().is_some_and(|m| m.page == 1) {
+        if esc && self.menu.as_ref().is_some_and(|m| m.page != 0 && m.page != menu::PAGE_SETUP) {
             if let Some(m) = self.menu.as_mut() {
                 m.page = 0;
+                m.note = String::new();
             }
             return;
         }
@@ -2419,6 +2366,11 @@ impl App {
             }
             return;
         }
+        // Pfeil hoch / runter: lauter / leiser
+        if mods == 0 && matches!(vk, 0x26 | 0x28) {
+            self.change_volume(if vk == 0x26 { 0.05 } else { -0.05 });
+            return self.show_toast(format!("{} {:.0} %", tr("Lautstärke", "Volume"), self.volume * 100.0));
+        }
         if mods & (settings::MOD_CTRL | settings::MOD_ALT) == 0 {
             match vk {
                 0x4D => {
@@ -2452,10 +2404,15 @@ impl App {
             self.resize_centered(s);
             self.save_window();
         } else if !resize && self.layout().button_at(self.mouse) == Some(Button::Volume) {
-            self.volume = (self.volume + notches * 0.05).clamp(0.0, 1.0);
-            self.muted = false;
-            self.apply_volume();
+            self.change_volume(notches * 0.05);
         }
+    }
+
+    /// Lauter (+) oder leiser (−), hebt „stumm“ auf
+    fn change_volume(&mut self, by: f32) {
+        self.volume = (self.volume + by).clamp(0.0, 1.0);
+        self.muted = false;
+        self.apply_volume();
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -2573,7 +2530,8 @@ impl App {
         // Tastatur und Mausrad
         for ev in events {
             match ev {
-                Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
+                // gehaltene Taste: nur die Lautstärke läuft weiter, Umschalter reagieren einmal
+                Event::Key { key, pressed: true, repeat, modifiers, .. } if !repeat || matches!(key, Key::ArrowUp | Key::ArrowDown) => {
                     let capturing = self.menu.as_ref().is_some_and(|m| m.capture);
                     if typing && !capturing {
                         continue;
@@ -2678,77 +2636,85 @@ impl App {
         busy
     }
 
-    fn message(&self) -> (String, String) {
+    /// Was der Warte-Bildschirm gerade zeigt
+    fn wait_screen(&self) -> ui::Wait {
+        use ui::{Wait, WaitIcon::*};
         let last_audio = self.audio_at.load(Ordering::Relaxed);
         let audio_now = self.connected && sys::now_ns().saturating_sub(last_audio) < 2_000_000_000;
         let name = &self.settings.name;
         let en = english();
+        let steps = vec![
+            tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
+            tr("Bildschirmsynchronisierung", "Screen Mirroring").to_string(),
+            if en { format!("Choose “{name}”") } else { format!("„{name}“ auswählen") },
+        ];
         if let Some(p) = &self.problem {
-            return (tr("Problem", "Problem").to_string(), p.clone());
+            return Wait::new(Warning, tr("Problem", "Problem"), p.clone());
         }
         if self.connected {
             let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+            let cable = matches!(self.link, Some(airplay::Link::Usb | airplay::Link::Unplugged));
             return if self.stalled {
-                if en {
-                    ("Connection interrupted".into(), format!("Waiting for {who} …\nIs the Wi-Fi back?"))
-                } else {
-                    ("Verbindung unterbrochen".into(), format!("Warte auf {who} …\nIst das WLAN wieder da?"))
-                }
+                Wait::new(
+                    Warning,
+                    tr("Verbindung unterbrochen", "Connection interrupted"),
+                    match (en, cable) {
+                        (true, true) => format!("Waiting for {who} …\nIs the cable plugged in?"),
+                        (true, false) => format!("Waiting for {who} …\nIs the Wi-Fi back?"),
+                        (false, true) => format!("Warte auf {who} …\nSteckt das Kabel noch?"),
+                        (false, false) => format!("Warte auf {who} …\nIst das WLAN wieder da?"),
+                    },
+                )
             } else if audio_now {
-                if en {
-                    (format!("Audio from {who}"), "Only audio is being streamed".into())
-                } else {
-                    (format!("Ton von {who}"), "Es wird nur Ton übertragen".into())
-                }
+                Wait::new(Audio, if en { format!("Audio from {who}") } else { format!("Ton von {who}") }, tr("Es wird nur Ton übertragen", "Only audio is being streamed"))
             } else if self.audio_session {
-                if en {
-                    (format!("Connected to {who}"), "Audio paused. Waiting for picture or sound …".into())
-                } else {
-                    (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".into())
-                }
-            } else if en {
-                (format!("Connecting to {who} …"), "Almost there".into())
+                Wait::new(
+                    Audio,
+                    if en { format!("Connected to {who}") } else { format!("Verbunden mit {who}") },
+                    tr("Ton pausiert. Warte auf Bild oder Ton …", "Audio paused. Waiting for picture or sound …"),
+                )
             } else {
-                (format!("Verbinde mit {who} …"), "Gleich geht's los".into())
+                Wait::new(Mirror, if en { format!("Connecting to {who} …") } else { format!("Verbinde mit {who} …") }, tr("Gleich geht's los", "Almost there"))
             };
         }
-        if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
-            return (title.clone(), t.clone());
+        if let Some((icon, title, t, _)) = self.pair_note.as_ref().filter(|(_, _, _, at)| at.elapsed() < Duration::from_secs(10)) {
+            return Wait::new(*icon, title.clone(), t.clone());
         }
         if let Some((who, _)) = self.lost.as_ref().filter(|_| self.lost_android) {
-            return if en {
-                ("Connection lost".into(), format!("Plug in {who} or check the Wi-Fi.\nSynqX then reconnects by itself"))
-            } else {
-                ("Verbindung verloren".into(), format!("{who} einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst"))
-            };
+            return Wait::new(
+                Warning,
+                tr("Verbindung verloren", "Connection lost"),
+                if en { format!("Plug in {who} or check the Wi-Fi.\nSynqX then reconnects by itself.") } else { format!("{who} einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst.") },
+            );
         }
         if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
-            return if en {
-                ("Connection lost".into(), format!("SynqX is ready again.\nOn {who}: Screen Mirroring → {name}"))
-            } else {
-                ("Verbindung verloren".into(), format!("SynqX ist wieder bereit.\nAm {who}: Bildschirmsynchronisierung → {name}"))
-            };
+            let title = if self.link == Some(airplay::Link::Unplugged) { tr("Kabel abgezogen", "Cable unplugged") } else { tr("Verbindung verloren", "Connection lost") };
+            return Wait::new(Warning, title, if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
+                .with_steps(steps);
         }
         if let Some(n) = &self.notice {
-            return (tr("Android-Handy", "Android phone").to_string(), n.clone());
+            return Wait::new(Android, tr("Android-Handy", "Android phone"), n.clone());
         }
-        if self.bridge.is_some() && self.need_hevc {
-            return if en {
-                ("iPhone sends H.265".into(), "This computer cannot play H.265.\nConnect without cable over Wi-Fi".into())
-            } else {
-                ("iPhone schickt H.265".into(), "Dieser Computer kann H.265 nicht abspielen.\nOhne Kabel per WLAN verbinden".into())
-            };
+        if self.bridge.is_none() {
+            return Wait::new(Mirror, tr("Starte …", "Starting …"), "");
         }
-        if self.bridge.is_some() {
-            let usb = self.usb.load(Ordering::Relaxed);
-            return match (en, usb) {
-                (true, false) => ("Waiting for device …".into(), format!("Control Center → Screen Mirroring → {name}")),
-                (false, false) => ("Warte auf Gerät …".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
-                (true, true) => ("iPhone connected via USB".into(), format!("Control Center → Screen Mirroring → {name}\nThe picture comes over the cable")),
-                (false, true) => ("iPhone per USB-Kabel erkannt".into(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}\nDas Bild kommt übers Kabel")),
-            };
+        if self.need_hevc {
+            return Wait::new(
+                Warning,
+                tr("iPhone schickt H.265", "iPhone sends H.265"),
+                tr("Dieser Computer kann H.265 nicht abspielen.\nOhne Kabel per WLAN verbinden", "This computer cannot play H.265.\nConnect without cable over Wi-Fi"),
+            );
         }
-        (tr("Starte …", "Starting …").to_string(), String::new())
+        match self.usb.get() {
+            Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
+            Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
+            // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
+            plugged @ (Cable::Plugged { device, .. } | Cable::Helper { device, .. }) => {
+                let who = if device == Device::IPad { "iPad" } else { "iPhone" };
+                Wait::new(Usb, if en { format!("Waiting for {who} …") } else { format!("Warte auf {who} …") }, plugged.hint(false).unwrap_or_default())
+            }
+        }
+        .with_steps(steps)
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
@@ -2775,9 +2741,9 @@ impl App {
             fullscreen_on: self.fullscreen,
             video: self.video.and_then(|(w, h)| self.texture.as_ref().map(|t| (t.id(), w, h))),
             crop: self.crop,
-            message: self.message(),
+            wait: self.wait_screen(),
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
-            update: if self.video.is_none() { self.update_text() } else { None },
+            update: if self.video.is_none() { self.update.text() } else { None },
             update_hover: layout.update_rect().is_some_and(|r| r.contains(self.mouse)),
             pair_hover: self.pair_qr.is_some() && self.menu.is_none() && layout.pair_close_hit(self.mouse),
             // kurze Rückmeldung (Strg + I / Strg + T) vor dem Verbindungs-Hinweis
@@ -2801,12 +2767,12 @@ impl App {
         let menu_a = fx.menu.clamp(0.0, 1.0);
         let open = self.menu.is_some();
         if open || (self.menu_ghost.is_some() && menu_a > 0.01) {
-            let colors: Vec<(&str, u32)> = self.shape.model.map(|m| m.farben.iter().map(|f| (f.name, f.rand)).collect()).unwrap_or_default();
+            let colors: Vec<(&str, u32)> = self.shape.model.map(|m| m.farben.iter().map(|f| (f.anzeige(), f.rand)).collect()).unwrap_or_default();
             let info = menu::Info {
                 chosen: self.menu_chosen(),
                 model: self.shape.model.map(|m| m.name),
                 colors,
-                color: self.shape.color.map(|f| f.name),
+                color: self.shape.color.map(|f| f.anzeige()),
                 mini_key: key_name(self.settings.mini_key),
                 present_key: key_name(self.settings.present_key),
                 present_on: self.present,
@@ -2857,7 +2823,7 @@ impl App {
         if let Some(d) = self.perf_wait() {
             wait = wait.min(d);
         }
-        if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || self.pair_qr.is_some() || (self.connected && self.video.is_none()) || self.update_text().is_some() {
+        if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || self.pair_qr.is_some() || (self.connected && self.video.is_none()) || self.update.text().is_some() {
             wait = wait.min(Duration::from_secs(1));
         }
         self.ctx.request_repaint_after(wait);

@@ -2,7 +2,7 @@
 //!
 //! `einstellungen.txt` (wird beim ersten Start angelegt):
 //!   name=SynqX                Name, der am iPhone in der Liste erscheint
-//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, max = 2880x2880, damit das iPhone
+//!   aufloesung=auto           gemeldete Bildschirmgröße (auto = 2160x2160, beim iPad 2752x2160, damit das Gerät
 //!                             hochkant und quer in hoher Auflösung sendet)
 //!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
 //!   pin=an                    beim ersten Verbinden PIN abfragen (an/aus)
@@ -72,6 +72,9 @@ pub struct Settings {
     /// Einrichtungshilfe schon gezeigt (bzw. bestehende Installation)
     pub setup_done: bool,
 }
+
+/// Größere Protokolle werden zu `.alt.log`
+const MAX_LOG: u64 = 5 << 20;
 
 /// Umschalttasten für Tastenkürzel
 pub const MOD_CTRL: u8 = 1;
@@ -162,7 +165,7 @@ impl Settings {
         // Protokolle klein halten: über 5 MB → in .alt.log verschieben
         for name in ["airplay.log", "app.log"] {
             let f = dir.join(name);
-            if fs::metadata(&f).map(|m| m.len() > 5 << 20).unwrap_or(false) {
+            if fs::metadata(&f).map(|m| m.len() > MAX_LOG).unwrap_or(false) {
                 let _ = fs::rename(&f, dir.join(name.replace(".log", ".alt.log")));
             }
         }
@@ -203,7 +206,10 @@ impl Settings {
                 "aufloesung" => {
                     if let Some((w, h)) = v.split_once(['x', 'X']) {
                         if let (Ok(w), Ok(h)) = (w.trim().parse(), h.trim().parse()) {
-                            s.size = (w, h);
+                            // unsinnige Werte (Tippfehler in der Datei) würden den AirPlay-Dienst durcheinanderbringen
+                            if (320..=4096).contains(&w) && (320..=4096).contains(&h) {
+                                s.size = (w, h);
+                            }
                         }
                     }
                 }
@@ -283,7 +289,7 @@ impl Settings {
 
     /// Alle Werte in `einstellungen.txt` schreiben (vom Einstellungsmenü aus)
     pub fn save(&self) {
-        let _ = fs::write(self.dir.join("einstellungen.txt"), self.to_text());
+        write_atomic(&self.dir.join("einstellungen.txt"), &self.to_text());
     }
 
     /// Inhalt für `einstellungen.txt`
@@ -374,14 +380,50 @@ impl Settings {
     }
 
     pub fn log(&self, msg: &str) {
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("app.log")) {
-            let t = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let _ = writeln!(f, "[{t}] {msg}");
-        }
+        log_line(&self.dir, msg);
     }
+}
+
+/// Zeile mit Datum und Uhrzeit (Ortszeit) ins app.log schreiben, auch aus Hintergrund-Threads
+pub fn log_line(dir: &std::path::Path, msg: &str) {
+    let file = dir.join("app.log");
+    // läuft die App wochenlang, darf das Protokoll nicht endlos wachsen
+    if fs::metadata(&file).is_ok_and(|m| m.len() > MAX_LOG) {
+        let _ = fs::rename(&file, dir.join("app.alt.log"));
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(f, "[{}] {msg}", local_time());
+    }
+}
+
+/// Ortszeit als „2026-12-21 21:45:46“
+#[cfg(windows)]
+fn local_time() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+#[cfg(not(windows))]
+fn local_time() -> String {
+    let tm = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+/// Erst daneben schreiben, dann austauschen: Wird die App mitten im Speichern beendet (z. B. vom
+/// Update-Setup), bleibt die alte Datei ganz, statt leer oder halb geschrieben zu sein.
+fn write_atomic(file: &std::path::Path, text: &str) {
+    let tmp = file.with_extension("neu");
+    if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, file).is_ok() {
+        return;
+    }
+    // Austauschen geht nicht (z. B. Datei gerade gesperrt): wie früher direkt schreiben
+    let _ = fs::remove_file(&tmp);
+    let _ = fs::write(file, text);
 }
 
 #[cfg(test)]
@@ -390,6 +432,36 @@ mod tests {
 
     fn parse(text: &str) -> Settings {
         Settings::parse(PathBuf::from("."), text, false)
+    }
+
+    #[test]
+    fn speichern_ersetzt_ganz() {
+        let dir = std::env::temp_dir().join(format!("synqx-settings-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("einstellungen.txt"), "x".repeat(5000)).unwrap();
+        let mut s = Settings::parse(dir.clone(), DEFAULT, false);
+        s.name = "Büro".into();
+        s.save();
+        let t = fs::read_to_string(dir.join("einstellungen.txt")).unwrap();
+        assert_eq!(t, s.to_text());
+        assert_eq!(parse(&t).name, "Büro");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "keine Zwischendatei übrig");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unsinnige_aufloesung_wird_ignoriert() {
+        assert_eq!(parse("aufloesung=0x0\n").size, AUTO_SIZE);
+        assert_eq!(parse("aufloesung=99999x1080\n").size, AUTO_SIZE);
+        assert_eq!(parse("aufloesung=2560x1440\n").size, (2560, 1440));
+    }
+
+    #[test]
+    fn protokoll_mit_ortszeit() {
+        // „2026-12-21 21:45:46“
+        let t = local_time();
+        assert_eq!(t.len(), 19, "{t}");
+        assert!(t.starts_with("20") && t.as_bytes()[10] == b' ' && t.as_bytes()[13] == b':');
     }
 
     #[test]

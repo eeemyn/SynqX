@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/bilder/demo.gif" width="300" alt="SynqX demo: waiting screen, settings, mini mode">
+  <img src="docs/bilder/demo.gif" width="300" alt="SynqX demo: waiting screen, settings pages, PIN">
 </p>
 
 <p align="center">
@@ -52,8 +52,8 @@ floating window that looks exactly like your device. View only – no remote con
 - **Rotates automatically** with your phone; photos and videos fill the window.
 - **Android via USB or Wi-Fi** – plug in the phone or pair once with a QR code. Picture and, from
   Android 11, sound.
-- **iPhone via USB cable** – with Personal Hotspot, AirPlay runs over the cable instead of Wi-Fi. (Wi-Fi-only iPads have
-  no Personal Hotspot and connect over Wi-Fi.)
+- **iPhone and iPad via USB cable** – AirPlay runs over the cable instead of Wi-Fi, with Personal Hotspot or, on
+  Windows 11, without it. That way Wi-Fi-only iPads can use the cable too.
 - **Secure by default** – PIN on first connection, paired devices are remembered, only works in private networks.
 - **Polished, minimal UI** in an Apple-like style with smooth spring animations, full screen, pause,
   tray icon and keyboard shortcuts.
@@ -61,10 +61,10 @@ floating window that looks exactly like your device. View only – no remote con
   (Ctrl + M, shortcut adjustable).
 - **Presentation mode** – for demos, screen recordings and presentations: the phone with its frame fills the screen,
   centered in front of a calm background (Dark, SynqX violet or Black). The side bar and the mouse pointer stay out of
-  sight until you need them (Ctrl + P or Settings → Window, shortcut adjustable).
+  sight until you need them (Ctrl + P or Settings → Window & modes, shortcut adjustable).
 - **Easy start** – a short setup guide on first start checks the network and firewall for you; one click creates an
   **error report** (ZIP) you can send if something goes wrong.
-- **Automatic updates** with one click. English and German.
+- **Automatic updates** with one click, verified with the SHA256 checksum of the release. English and German.
 - **Windows and Linux** – one release, two downloads, the same features.
 
 ### Installation (Windows)
@@ -95,12 +95,26 @@ The transparent window around the phone needs a compositing desktop (GNOME, KDE 
 compositing …). Settings and logs are in `~/.config/SynqX`.
 
 <details>
-<summary><b>iPhone via USB cable</b></summary>
+<summary><b>iPhone or iPad via USB cable</b></summary>
 
-**Windows:**
+There are two ways. With **Personal Hotspot** it works on Windows and Linux. **Without hotspot** it needs Windows 11 and
+also works with iPads without cellular.
+
+**Windows 11, without hotspot:**
+1. In SynqX: Settings → **Connection** → **Turn on cable without hotspot**. Windows asks for administrator rights once.
+2. Unlock the device and plug in the cable. The first time takes up to a minute.
+3. Once SynqX shows "USB cable ready", connect via Screen Mirroring as usual.
+
+SynqX sets up a small Windows service for this (`SynqXKabel`). It uses only drivers that come with Windows; no third-party
+driver is installed. While it is on, Windows cannot import photos from the device over the cable. Turning it off in the
+same place (unplug the device first) or uninstalling SynqX restores everything. So far tested with an iPad (10th generation).
+
+**Windows, with Personal Hotspot:**
 1. Install **Apple Devices** (Microsoft Store) or iTunes for the USB driver.
-2. iPhone: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
-3. Set the new "iPhone" network to **Private** in Windows and connect via Screen Mirroring as usual.
+2. Device: Settings → **Personal Hotspot** → turn on "Allow Others to Join", then plug in the cable.
+   SynqX shows on the waiting screen what is still missing.
+3. Once SynqX shows "USB cable ready", connect via Screen Mirroring as usual. The setup opens the Windows Firewall for
+   the device on the cable, so the network no longer has to be set to Private.
 4. Since iOS 27 the iPhone sends only H.265 over the cable. Windows needs the **HEVC Video Extensions**
    (Microsoft Store) for that; SynqX then switches to H.265 by itself.
 
@@ -115,7 +129,7 @@ and `usbmuxd` are included in most distributions). H.265 works out of the box.
 2. Settings → System → Developer options → turn on **USB debugging**.
 3. Plug in the phone and confirm **"Allow USB debugging"**. The screen appears automatically.
 
-**Wireless (Android 11+):** in SynqX open Settings → **Pair Android wirelessly**. On the phone:
+**Wireless (Android 11+):** in SynqX open Settings → Connection → **Pair Android wirelessly**. On the phone:
 Developer options → **Wireless debugging** → "Pair device with QR code" → scan the code in the app window.
 
 Do both and SynqX switches by itself: cable unplugged → Wi-Fi, plugged in → USB.
@@ -137,7 +151,7 @@ Do both and SynqX switches by itself: cable unplugged → Wi-Fi, plugged in → 
 | Space | Pause |
 | M | Mute / unmute |
 | F11 or double-click | Full screen (Esc to exit) |
-| Mouse wheel over the speaker icon | Volume |
+| Arrow up / down, or mouse wheel over the speaker icon | Volume |
 
 On Linux, **Ctrl + Q** quits.
 
@@ -176,6 +190,7 @@ FFmpeg packages of the system (e.g. `libavcodec-dev libswscale-dev`) and `airpla
 | `crates/airplay` | Starts the AirPlay service and reads its messages |
 | `crates/android` | Android mirroring via adb and scrcpy-server |
 | `crates/decoder` | Video decoding: Windows Media Foundation (GPU); Linux FFmpeg |
+| `crates/kabel` | Windows service for the USB cable without Personal Hotspot (`synqx-kabel.exe`, off by default) |
 | `crates/audio` | Audio output: WASAPI (Windows), [cpal](https://github.com/RustAudio/cpal) (Linux: ALSA/PulseAudio/PipeWire) |
 | `paket/` | Windows installer (Inno Setup), `unix-bauen.sh` for the Linux AppImage |
 | `.github/workflows/build.yml` | Builds both downloads on GitHub Actions and attaches them with their SHA256 checksums to one draft release |
@@ -192,6 +207,8 @@ SynqX stands on the shoulders of these projects:
   [cpal](https://github.com/RustAudio/cpal) (MIT/Apache-2.0) – window, drawing and sound on Linux;
   [libplist](https://github.com/libimobiledevice/libplist) (LGPL-2.1), [AppImage](https://appimage.org) tools
 - mDNS part of UxPlay (kgbook, LGPL-2.1) – adapted copy in `bridge/mdnsd`
+- [**iphone-usb-reverse-tethering-windows**](https://github.com/0xaander/iphone-usb-reverse-tethering-windows) by Baksa (MIT) and the
+  research by Synacktiv – the groundwork for the cable without hotspot (`crates/kabel`)
 - [**OpenSSL**](https://www.openssl.org), [llhttp](https://github.com/nodejs/llhttp), [windows-rs](https://github.com/microsoft/windows-rs),
   [MSYS2](https://www.msys2.org) and [Inno Setup](https://jrsoftware.org/isinfo.php)
 
@@ -226,18 +243,18 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
   quer. Ältere und künftige iPads bekommen einen passenden allgemeinen Rahmen.
 - **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt.
 - **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
-- **iPhone per USB-Kabel:** mit persönlichem Hotspot läuft AirPlay über das Kabel statt übers WLAN. (Reine
-  WLAN-iPads haben keinen Hotspot und verbinden sich übers WLAN.)
+- **iPhone und iPad per USB-Kabel:** AirPlay läuft über das Kabel statt übers WLAN, mit persönlichem Hotspot oder unter
+  Windows 11 auch ohne. So können auch iPads ohne Mobilfunk das Kabel nutzen.
 - **Sicher:** PIN beim ersten Verbinden, gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
 - **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
 - **Mini-Modus:** kleines randloses Fenster in einer Ecke, das nur das Bild zeigt, z. B. für ein Video nebenbei
   (Strg + M, Kürzel änderbar).
 - **Präsentationsmodus:** für Vorführungen, Bildschirmaufnahmen und Präsentationen – das Handy mit Rahmen steht groß
   und mittig vor einem ruhigen Hintergrund (Dunkel, SynqX-Violett oder Schwarz). Seitenleiste und Mauszeiger bleiben
-  unsichtbar, bis man sie braucht (Strg + P oder Einstellungen → Fenster, Kürzel änderbar).
+  unsichtbar, bis man sie braucht (Strg + P oder Einstellungen → Fenster & Modi, Kürzel änderbar).
 - **Einfacher Start:** Eine kurze Einrichtungshilfe prüft beim ersten Start Netzwerk und Firewall; per Klick entsteht
   ein **Fehlerbericht** (ZIP), den man bei Problemen schicken kann.
-- **Automatische Updates** per Klick. Deutsch und Englisch.
+- **Automatische Updates** per Klick, geprüft mit der SHA256-Prüfsumme des Releases. Deutsch und Englisch.
 - **Windows und Linux:** ein Release, zwei Downloads, dieselben Funktionen.
 
 ### Installieren (Windows)
@@ -269,12 +286,27 @@ Das durchsichtige Fenster um das Handy braucht einen Desktop mit Compositing (GN
 Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.
 
 <details>
-<summary><b>iPhone per USB-Kabel</b></summary>
+<summary><b>iPhone oder iPad per USB-Kabel</b></summary>
 
-**Windows:**
+Es gibt zwei Wege. Mit **Persönlichem Hotspot** geht es unter Windows und Linux. **Ohne Hotspot** braucht es Windows 11
+und klappt auch mit iPads ohne Mobilfunk.
+
+**Windows 11, ohne Hotspot:**
+1. In SynqX: Einstellungen → **Verbindung** → **Kabel ohne Hotspot einschalten**. Windows fragt einmal nach Adminrechten.
+2. Gerät entsperren und Kabel anstecken. Beim ersten Mal dauert es bis zu einer Minute.
+3. Sobald SynqX „USB-Kabel bereit“ zeigt, wie gewohnt über die Bildschirmsynchronisierung verbinden.
+
+SynqX richtet dafür einen kleinen Windows-Dienst ein (`SynqXKabel`). Er nutzt nur Treiber, die Windows schon mitbringt,
+ein fremder Treiber wird nicht installiert. Solange er an ist, kann Windows über das Kabel keine Fotos vom Gerät
+importieren. Ausschalten an derselben Stelle (Gerät vorher abziehen) oder das Deinstallieren von SynqX setzt alles
+zurück. Bisher getestet mit einem iPad (10. Generation).
+
+**Windows, mit Persönlichem Hotspot:**
 1. Am PC **„Apple-Geräte“** (Microsoft Store) oder iTunes installieren (USB-Treiber).
-2. iPhone: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
-3. Das neue Netzwerk „iPhone“ in Windows auf **Privat** stellen und wie gewohnt verbinden.
+2. Gerät: Einstellungen → **Persönlicher Hotspot** → „Zugriff für andere erlauben“ an, Kabel anstecken.
+   SynqX sagt auf dem Warte-Bildschirm, was noch fehlt.
+3. Sobald SynqX „USB-Kabel bereit“ zeigt, wie gewohnt verbinden. Das Setup gibt die Windows-Firewall für das Gerät am
+   Kabel frei, das Netzwerk muss nicht mehr auf Privat stehen.
 4. Seit iOS 27 schickt das iPhone übers Kabel nur H.265. Dafür braucht Windows die **HEVC-Videoerweiterung**
    (Microsoft Store); SynqX stellt dann selbst auf H.265 um.
 
@@ -289,7 +321,7 @@ Compositing …). Einstellungen und Protokolle liegen in `~/.config/SynqX`.
 2. Einstellungen → System → Entwickleroptionen → **USB-Debugging** einschalten.
 3. Handy anstecken und **„USB-Debugging zulassen“** bestätigen. Das Bild erscheint von selbst.
 
-**Kabellos (ab Android 11):** in SynqX Einstellungen → **Android kabellos koppeln**. Am Handy:
+**Kabellos (ab Android 11):** in SynqX Einstellungen → Verbindung → **Android kabellos koppeln**. Am Handy:
 Entwickleroptionen → **Kabelloses Debugging** → „Gerät über QR-Code koppeln“ → Code im App-Fenster scannen.
 
 Mit beidem wechselt SynqX von selbst: Kabel ab → WLAN, Kabel dran → USB.
@@ -311,7 +343,7 @@ Mit beidem wechselt SynqX von selbst: Kabel ab → WLAN, Kabel dran → USB.
 | Leertaste | Pause |
 | M | Ton an / aus |
 | F11 oder Doppelklick | Vollbild (Esc beendet) |
-| Mausrad über dem Lautsprecher-Symbol | Lautstärke |
+| Pfeil hoch / runter oder Mausrad über dem Lautsprecher-Symbol | Lautstärke |
 
 Unter Linux beendet **Strg + Q** die App.
 

@@ -1,6 +1,6 @@
 @echo off
 REM Baut die fertige Installationsdatei für Freunde:
-REM   paket\Ausgabe\SynqX-Setup-1.6.0.exe
+REM   paket\Ausgabe\SynqX-Setup-<Version>.exe
 REM Voraussetzungen wie beim Entwickeln: MSYS2 + UxPlay (Phase 1), Rust.
 REM Inno Setup wird bei Bedarf automatisch per winget installiert.
 setlocal
@@ -29,6 +29,7 @@ echo [3/5] Dateien zusammenstellen ...
 if exist paket\dist rmdir /s /q paket\dist
 mkdir paket\dist
 copy /y target\paket\release\SynqX.exe paket\dist\ >nul || goto fehler
+copy /y target\paket\release\synqx-kabel.exe paket\dist\ >nul || goto fehler
 copy /y bridge\build\airplay-bridge.exe paket\dist\ >nul || goto fehler
 REM alle DLLs, die der AirPlay-Dienst aus MSYS2 braucht (rekursiv, per objdump)
 "%BASH%" -lc "bash paket/dlls-sammeln.sh bridge/build/airplay-bridge.exe paket/dist"
@@ -66,7 +67,7 @@ if not defined ISCC goto kein_iscc
 if errorlevel 1 goto fehler
 
 echo.
-echo FERTIG: paket\Ausgabe\SynqX-Setup-1.6.0.exe
+echo FERTIG: paket\Ausgabe\SynqX-Setup-^<Version^>.exe
 echo Diese eine Datei an deine Freunde schicken.
 REM Auf GitHub (Actions, CI=true) kein Explorer und kein Warten auf Tastendruck
 if not defined CI explorer paket\Ausgabe

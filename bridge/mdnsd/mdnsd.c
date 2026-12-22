@@ -2,8 +2,10 @@
  *  SynqX: angepasste Kopie von UxPlay lib/mdnsd/mdnsd.c (LGPL-2.1).
  *  Änderung: IPv4 auf ALLEN Netzwerkkarten (WLAN/LAN und iPhone-Hotspot per USB).
  *  Jede Karte bekommt Antworten mit ihrer eigenen Adresse. Ist ein iPhone per USB
- *  (Persönlicher Hotspot, „Apple Mobile Device Ethernet“) verbunden, wird nur dort
- *  geantwortet: USB hat Vorrang vor WLAN.
+ *  (Persönlicher Hotspot, „Apple Mobile Device Ethernet“) verbunden, hat USB Vorrang:
+ *  Im WLAN wird der Dienst abgemeldet, damit dieses iPhone/iPad das Kabel nimmt. Andere
+ *  Geräte im WLAN bekommen trotzdem eine Antwort, sobald klar ist, dass sie nicht das
+ *  Gerät am Kabel sind (das fragt nämlich gleichzeitig auch über das Kabel).
  *
  *  Copyright (C) 2026  kgbook
  *
@@ -26,6 +28,8 @@
 #ifndef WIN32
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 
 #include "../compat.h"
@@ -61,14 +65,30 @@ typedef enum {
 } mdns_family_t;
 
 #define MDNS_MAX_IFACES 16
+#define MDNS_REFRESH_MS 1000    /* so oft werden die Netzwerkkarten neu eingelesen */
+#define MDNS_ASK_WAIT_MS 700    /* so lange warten, ob dieselbe Frage auch über das Kabel kommt */
+#define MDNS_USB_ASKED_MS 5000  /* Frage übers Kabel so lange her: das WLAN-Gerät ist ein anderes */
+#define MDNS_SERVED_MS 60000    /* direkt beantwortete Geräte so lange nicht zusätzlich per Multicast beantworten */
+#define MDNS_TTL_PAUSED 120     /* Antwort im pausierten WLAN nur kurz merken lassen */
+#define MDNS_MAX_SERVED 8
 
 typedef struct {
     uint32_t addr;   /* Netzwerk-Byte-Reihenfolge */
     uint32_t mask;   /* Netzwerk-Byte-Reihenfolge */
     int usb;         /* iPhone per USB (Persönlicher Hotspot) */
-    int joined;
+    unsigned int index; /* Nummer der Karte: nach Aus- und Einstecken evtl. neu, auch bei gleicher Adresse */
+    int bye;         /* im WLAN noch abzumelden (USB hat übernommen) */
     char desc[64];
 } mdns_iface_t;
+
+/* Frage aus dem pausierten WLAN, die noch auf ihre Antwort wartet */
+typedef struct {
+    int used;
+    uint64_t due;
+    struct sockaddr_in from;
+    int airplay, raop, host;
+    int direct;      /* direkte Antwort (Unicast) erwünscht */
+} mdns_ask_t;
 
 struct mdnsd_s {
     char host_name[MDNSD_MAX_NAME];
@@ -78,6 +98,13 @@ struct mdnsd_s {
     uint32_t ipv4_addr;
     mdns_iface_t ifaces[MDNS_MAX_IFACES];
     int n_ifaces;
+    uint64_t next_refresh;
+    uint64_t next_announce;   /* Ankündigung wiederholen (0 = nicht nötig) */
+    int announces_left;
+    uint64_t usb_asked;       /* letzte AirPlay-Frage über das USB-Kabel (0 = noch keine) */
+    int hold;                 /* es wird gerade gespiegelt: im WLAN noch nicht abmelden */
+    mdns_ask_t asks[MDNS_MAX_SERVED];
+    struct { uint32_t addr; uint64_t at; } served[MDNS_MAX_SERVED];
     unsigned char ipv6_addr[16];
     unsigned int ipv6_scope_id;
     int sock_fd4;
@@ -86,6 +113,32 @@ struct mdnsd_s {
     thread_handle_t thread;
     mutex_handle_t mutex;
 };
+
+/* der eine Dienst dieses Programms, für mdnsd_peer_usb() und mdnsd_hold() */
+static mdnsd_t *the_mdnsd = NULL;
+
+static uint64_t mdns_now_ms(void)
+{
+#ifdef _WIN32
+    return GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
+#endif
+}
+
+/* 172.20.10.0/28: dieses Netz vergibt der Persönliche Hotspot von iPhone und iPad immer */
+static int mdns_is_hotspot(uint32_t addr)
+{
+    return (ntohl(addr) & 0xfffffff0u) == 0xac140a00u;
+}
+
+/* 192.168.237.1: Adresse des PCs am Kabel ohne Hotspot, vergeben von synqx-kabel (crates/kabel) */
+static int mdns_is_kabel(uint32_t addr)
+{
+    return ntohl(addr) == 0xc0a8ed01u;
+}
 
 static int mdns_put_u8(mdns_packet_t *packet, unsigned int value)
 {
@@ -436,6 +489,37 @@ static uint32_t mdns_get_default_ipv4(void)
     return addr;
 }
 
+#ifndef _WIN32
+/* iPhone/iPad per USB? Am Treiber „ipheth“ erkannt, sonst am Hotspot-Netz auf einer echten
+ * Karte, die weder WLAN noch Bluetooth ist (gleiche Regel wie crates/desktop/src/sys.rs). */
+static int mdns_linux_usb(const char *name, uint32_t addr)
+{
+    char path[128];
+    char target[256];
+    ssize_t len;
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/device/driver", name);
+    len = readlink(path, target, sizeof(target) - 1);
+    if (len > 0) {
+        const char *driver;
+        target[len] = '\0';
+        driver = strrchr(target, '/');
+        if (!strcmp(driver ? driver + 1 : target, "ipheth")) {
+            return 1;
+        }
+    }
+    if (!mdns_is_hotspot(addr) || !strncmp(name, "bnep", 4)) {
+        return 0;
+    }
+    snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", name);
+    if (access(path, F_OK) == 0) {
+        return 0;
+    }
+    snprintf(path, sizeof(path), "/sys/class/net/%s/device", name);
+    return access(path, F_OK) == 0;
+}
+#endif
+
 /* Alle aktiven IPv4-Netzwerkkarten (ohne virtuelle Adapter) */
 static int mdns_scan_ipv4(mdns_iface_t *out, int max)
 {
@@ -455,26 +539,33 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
     }
     if (ret == NO_ERROR) {
         for (PIP_ADAPTER_ADDRESSES a = list; a && n < max; a = a->Next) {
-            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
-                wcsstr(a->Description, L"Hyper-V") || wcsstr(a->Description, L"Virtual") ||
-                wcsstr(a->Description, L"WSL") || wcsstr(a->Description, L"vEthernet")) {
+            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
                 continue;
             }
-            int usb = wcsstr(a->Description, L"Apple Mobile Device") != NULL;
-            if (!usb && a->FirstGatewayAddress == NULL) {
-                continue;
-            }
+            int apple = wcsstr(a->Description, L"Apple Mobile Device") != NULL;
+            int cable = a->IfType == IF_TYPE_ETHERNET_CSMACD && !wcsstr(a->Description, L"Bluetooth");
+            int virt = wcsstr(a->Description, L"Hyper-V") || wcsstr(a->Description, L"Virtual") ||
+                       wcsstr(a->Description, L"WSL") || wcsstr(a->Description, L"vEthernet");
+            int skip = virt || a->FirstGatewayAddress == NULL;
             for (PIP_ADAPTER_UNICAST_ADDRESS u = a->FirstUnicastAddress; u && n < max; u = u->Next) {
                 struct sockaddr_in *sin = (struct sockaddr_in *) u->Address.lpSockaddr;
                 uint32_t host = ntohl(sin->sin_addr.s_addr);
                 if (sin->sin_family != AF_INET || (host >> 16) == 0xa9fe) { /* 169.254.x.x */
                     continue;
                 }
+                /* USB: Apples Treiber, sonst (anderer Treiber, z. B. NCM) am Hotspot-Netz erkannt */
+                int usb = apple || (cable && !skip && mdns_is_hotspot(sin->sin_addr.s_addr)) ||
+                          /* ohne Hotspot: hat absichtlich kein Gateway */
+                          (cable && !virt && mdns_is_kabel(sin->sin_addr.s_addr));
+                if (skip && !usb) {
+                    continue;
+                }
                 unsigned int len = u->OnLinkPrefixLength;
                 out[n].addr = sin->sin_addr.s_addr;
                 out[n].mask = htonl(len == 0 || len > 32 ? 0xffffff00u : (uint32_t) (0xffffffffull << (32 - len)));
                 out[n].usb = usb;
-                out[n].joined = 0;
+                out[n].index = a->IfIndex;
+                out[n].bye = 0;
                 snprintf(out[n].desc, sizeof(out[n].desc), "%ls", a->Description);
                 n++;
             }
@@ -493,8 +584,9 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
         }
         out[n].addr = ((struct sockaddr_in *) ifa->ifa_addr)->sin_addr.s_addr;
         out[n].mask = ifa->ifa_netmask ? ((struct sockaddr_in *) ifa->ifa_netmask)->sin_addr.s_addr : htonl(0xffffff00u);
-        out[n].usb = 0; /* Linux dient nur zum Testen */
-        out[n].joined = 0;
+        out[n].usb = mdns_linux_usb(ifa->ifa_name, out[n].addr);
+        out[n].index = if_nametoindex(ifa->ifa_name);
+        out[n].bye = 0;
         snprintf(out[n].desc, sizeof(out[n].desc), "%s", ifa->ifa_name);
         n++;
     }
@@ -513,10 +605,21 @@ static int mdns_has_usb(const mdnsd_t *mdnsd)
     return 0;
 }
 
-/* Auf dieser Karte antworten? (USB vorhanden → nur USB) */
+/* Auf dieser Karte von selbst ankündigen und sofort antworten? (USB vorhanden → nur USB) */
 static int mdns_iface_active(const mdnsd_t *mdnsd, int i)
 {
     return !mdns_has_usb(mdnsd) || mdnsd->ifaces[i].usb;
+}
+
+/* IPv6 (nur Linux) läuft auf einer festen Karte: pausieren, wenn USB Vorrang hat und sie nicht das Kabel ist */
+static int mdns_ipv6_active(const mdnsd_t *mdnsd)
+{
+    for (int i = 0; i < mdnsd->n_ifaces; i++) {
+        if (mdnsd->ifaces[i].usb && mdnsd->ifaces[i].index == mdnsd->ipv6_scope_id) {
+            return 1;
+        }
+    }
+    return !mdns_has_usb(mdnsd);
 }
 
 static int mdns_get_default_ipv6(unsigned char addr[16], unsigned int *scope_id)
@@ -615,9 +718,15 @@ static int mdns_open_socket4(uint32_t iface_addr)
         return -error;
     }
 
+    if (!iface_addr) {
+        /* Der Gruppe tritt mdns_refresh_ifaces_locked() auf jeder Karte einzeln bei. Hier beizutreten schlägt
+         * ohne Netzwerk fehl, und der Dienst würde nicht starten, solange nur noch das USB-Kabel fehlt. */
+        return fd;
+    }
+
     memset(&mreq, 0, sizeof(mreq));
     inet_pton(AF_INET, MDNS_ADDR4, &mreq.imr_multiaddr);
-    mreq.imr_interface.s_addr = iface_addr ? iface_addr : htonl(INADDR_ANY);
+    mreq.imr_interface.s_addr = iface_addr;
     if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP,
                    (const char *) &mreq, sizeof(mreq)) == -1) {
         int error = SOCKET_GET_ERROR();
@@ -936,6 +1045,9 @@ static void mdns_send_service_locked(mdnsd_t *mdnsd, const mdnsd_service_t *serv
                                      int include_host, uint32_t ttl,
                                      mdns_family_t family, const void *to)
 {
+    if (family == MDNS_FAMILY_IPV6 && ttl && !mdns_ipv6_active(mdnsd)) {
+        return;
+    }
     if (family != MDNS_FAMILY_IPV4 || mdnsd->n_ifaces == 0) {
         mdns_send_service_one(mdnsd, service, include_host, ttl, family, to);
         return;
@@ -961,6 +1073,9 @@ static void mdns_send_response_locked(mdnsd_t *mdnsd, int include_airplay,
                                       uint32_t ttl, mdns_family_t family,
                                       const void *to)
 {
+    if (family == MDNS_FAMILY_IPV6 && ttl && !mdns_ipv6_active(mdnsd)) {
+        return;
+    }
     if (family != MDNS_FAMILY_IPV4 || mdnsd->n_ifaces == 0) {
         mdns_send_response_one(mdnsd, include_airplay, include_raop, include_host, ttl, family, to);
         return;
@@ -985,39 +1100,176 @@ static void mdns_send_response_locked(mdnsd_t *mdnsd, int include_airplay,
 static int mdns_refresh_ifaces_locked(mdnsd_t *mdnsd)
 {
     mdns_iface_t now[MDNS_MAX_IFACES];
-    int n = mdns_scan_ipv4(now, MDNS_MAX_IFACES);
-    int changed = n != mdnsd->n_ifaces;
+    int had_usb = mdns_has_usb(mdnsd);
+    int first = mdnsd->n_ifaces == 0;
+    int n;
+    int changed;
+
+    memset(now, 0, sizeof(now));
+    n = mdns_scan_ipv4(now, MDNS_MAX_IFACES);
+    changed = n != mdnsd->n_ifaces;
     for (int i = 0; i < n; i++) {
         int found = 0;
         for (int j = 0; j < mdnsd->n_ifaces; j++) {
-            if (mdnsd->ifaces[j].addr == now[i].addr) {
-                now[i].joined = mdnsd->ifaces[j].joined;
+            if (mdnsd->ifaces[j].addr == now[i].addr && mdnsd->ifaces[j].index == now[i].index &&
+                mdnsd->ifaces[j].usb == now[i].usb) {
+                now[i].bye = mdnsd->ifaces[j].bye;
                 found = 1;
             }
         }
         if (!found) {
             changed = 1;
         }
-        if (!now[i].joined && mdnsd->sock_fd4 != -1) {
+        if (mdnsd->sock_fd4 != -1) {
+            /* Jedes Mal beitreten: Wird das Kabel kurz ab- und wieder angesteckt, kommt dieselbe Adresse
+             * zurück, die Mitgliedschaft ist aber weg. Schon Mitglied → Fehler ist egal. */
             struct ip_mreq mreq;
             memset(&mreq, 0, sizeof(mreq));
             inet_pton(AF_INET, MDNS_ADDR4, &mreq.imr_multiaddr);
             mreq.imr_interface.s_addr = now[i].addr;
+            if (!found) {
+                /* Karte neu oder wieder da: Der Socket kann sich noch für ein Mitglied halten, dann würde
+                 * der Beitritt abgelehnt und Fragen kämen nie an. Deshalb zuerst austreten. */
+                setsockopt(mdnsd->sock_fd4, IPPROTO_IP, IP_DROP_MEMBERSHIP, (const char *) &mreq, sizeof(mreq));
+            }
             setsockopt(mdnsd->sock_fd4, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *) &mreq, sizeof(mreq));
-            now[i].joined = 1; /* schon Mitglied → Fehler ist egal */
         }
     }
     memcpy(mdnsd->ifaces, now, sizeof(now));
     mdnsd->n_ifaces = n;
     if (changed) {
+        int has_usb = mdns_has_usb(mdnsd);
         for (int i = 0; i < n; i++) {
             uint32_t a = ntohl(now[i].addr);
             fprintf(stderr, "[mdns] Netzwerk %u.%u.%u.%u (%s)%s%s\n", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255,
-                    now[i].desc, now[i].usb ? " [USB]" : "", mdns_iface_active(mdnsd, i) ? "" : " – pausiert, USB hat Vorrang");
+                    now[i].desc, now[i].usb ? " [USB]" : "", mdns_iface_active(mdnsd, i) ? "" : " – USB hat Vorrang");
+            /* Kabel neu da: Das iPhone kennt den PC evtl. noch aus dem WLAN und nähme sonst weiter das WLAN.
+             * Beim Start (first) auch abmelden: der vorige Dienst kann sich dort noch angekündigt haben. */
+            if (!has_usb) {
+                mdnsd->ifaces[i].bye = 0;
+            } else if (!now[i].usb && (first || !had_usb)) {
+                mdnsd->ifaces[i].bye = 1;
+            }
+        }
+        if (!has_usb) {
+            mdnsd->usb_asked = 0;
         }
         fflush(stderr);
     }
     return changed;
+}
+
+/* Ankündigung noch zweimal wiederholen (nach 1 s und 3 s): Direkt nach dem Einstecken
+ * leitet das iPhone die erste oft noch nicht weiter. */
+static void mdns_schedule_announce(mdnsd_t *mdnsd)
+{
+    mdnsd->announces_left = 2;
+    mdnsd->next_announce = mdns_now_ms() + 1000;
+}
+
+/* Im WLAN abmelden, sobald USB übernommen hat und gerade nicht gespiegelt wird */
+static void mdns_send_byes_locked(mdnsd_t *mdnsd)
+{
+    if (mdnsd->hold || (!mdnsd->airplay.registered && !mdnsd->raop.registered)) {
+        return;
+    }
+    for (int i = 0; i < mdnsd->n_ifaces; i++) {
+        if (mdnsd->ifaces[i].bye) {
+            mdnsd->ifaces[i].bye = 0;
+            mdns_use_iface(mdnsd, i);
+            mdns_send_response_one(mdnsd, 1, 1, 1, 0, MDNS_FAMILY_IPV4, NULL);
+        }
+    }
+}
+
+/* Karte, über die eine Frage kam, falls sie wegen USB pausiert ist (sonst -1) */
+static int mdns_paused_iface(const mdnsd_t *mdnsd, const struct sockaddr_in *from)
+{
+    int i = mdns_iface_for(mdnsd, from);
+    return i >= 0 && !mdns_iface_active(mdnsd, i) ? i : -1;
+}
+
+static int mdns_usb_asked_recently(const mdnsd_t *mdnsd, uint64_t now)
+{
+    return mdnsd->usb_asked && now - mdnsd->usb_asked < MDNS_USB_ASKED_MS;
+}
+
+/* Frage aus dem pausierten WLAN vormerken: Das iPhone am Kabel fragt zugleich über das Kabel, dann entfällt die Antwort */
+static void mdns_ask_later(mdnsd_t *mdnsd, const struct sockaddr_in *from, int airplay, int raop, int host, int direct)
+{
+    uint64_t now = mdns_now_ms();
+    int slot = -1;
+
+    if (mdns_usb_asked_recently(mdnsd, now)) {
+        return;
+    }
+    for (int i = 0; i < MDNS_MAX_SERVED; i++) {
+        if (mdnsd->asks[i].used && mdnsd->asks[i].from.sin_addr.s_addr == from->sin_addr.s_addr &&
+            mdnsd->asks[i].from.sin_port == from->sin_port) {
+            mdnsd->asks[i].airplay |= airplay;
+            mdnsd->asks[i].raop |= raop;
+            mdnsd->asks[i].host |= host;
+            mdnsd->asks[i].direct |= direct;
+            return;
+        }
+        if (!mdnsd->asks[i].used && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        return; /* sehr viele Fragende auf einmal: sie fragen von selbst noch einmal */
+    }
+    mdnsd->asks[slot].used = 1;
+    mdnsd->asks[slot].due = now + MDNS_ASK_WAIT_MS;
+    mdnsd->asks[slot].from = *from;
+    mdnsd->asks[slot].airplay = airplay;
+    mdnsd->asks[slot].raop = raop;
+    mdnsd->asks[slot].host = host;
+    mdnsd->asks[slot].direct = direct;
+}
+
+static void mdns_answer_asks_locked(mdnsd_t *mdnsd)
+{
+    uint64_t now = mdns_now_ms();
+
+    for (int k = 0; k < MDNS_MAX_SERVED; k++) {
+        mdns_ask_t *ask = &mdnsd->asks[k];
+        int i;
+        int served = 0;
+        int oldest = 0;
+
+        if (!ask->used || now < ask->due) {
+            continue;
+        }
+        ask->used = 0;
+        i = mdns_iface_for(mdnsd, &ask->from);
+        if (i < 0 || mdns_usb_asked_recently(mdnsd, now)) {
+            continue; /* das Gerät hängt am Kabel und hat dort schon seine Antwort */
+        }
+        for (int j = 0; j < MDNS_MAX_SERVED; j++) {
+            if (mdnsd->served[j].addr == ask->from.sin_addr.s_addr && now - mdnsd->served[j].at < MDNS_SERVED_MS) {
+                served = 1;
+            }
+            if (mdnsd->served[j].at < mdnsd->served[oldest].at) {
+                oldest = j;
+            }
+        }
+        mdns_use_iface(mdnsd, i);
+        if (ask->direct) {
+            /* nur an den Fragenden: das iPhone am Kabel soll die WLAN-Adresse nicht mitbekommen */
+            mdns_send_response_one(mdnsd, ask->airplay, ask->raop, ask->host, MDNSD_TTL_SERVICE, MDNS_FAMILY_IPV4, &ask->from);
+            if (!served) {
+                mdnsd->served[oldest].addr = ask->from.sin_addr.s_addr;
+            }
+            for (int j = 0; j < MDNS_MAX_SERVED; j++) {
+                if (mdnsd->served[j].addr == ask->from.sin_addr.s_addr) {
+                    mdnsd->served[j].at = now;
+                }
+            }
+        } else if (!served) {
+            mdns_send_response_one(mdnsd, ask->airplay, ask->raop, ask->host, MDNS_TTL_PAUSED, MDNS_FAMILY_IPV4, NULL);
+        }
+    }
 }
 
 static void mdns_announce_locked(mdnsd_t *mdnsd, uint32_t ttl)
@@ -1117,6 +1369,22 @@ static void mdns_handle_query(mdnsd_t *mdnsd, const unsigned char *bytes,
                                       &include_raop, &include_host);
     }
 
+    if ((include_airplay || include_raop || include_host) && family == MDNS_FAMILY_IPV4 && from &&
+        mdns_has_usb(mdnsd)) {
+        const struct sockaddr_in *peer = (const struct sockaddr_in *) from;
+        if (mdns_paused_iface(mdnsd, peer) >= 0) {
+            mdns_ask_later(mdnsd, peer, include_airplay, include_raop, include_host,
+                           unicast_reply || from_port != htons(MDNS_PORT));
+            MUTEX_UNLOCK(mdnsd->mutex);
+            return;
+        }
+        /* eigene Rundfragen dieses PCs (Schleife) zählen nicht als Frage vom iPhone */
+        if (mdns_iface_for(mdnsd, peer) >= 0 &&
+            peer->sin_addr.s_addr != mdnsd->ifaces[mdns_iface_for(mdnsd, peer)].addr) {
+            mdnsd->usb_asked = mdns_now_ms();
+        }
+    }
+
     if (include_airplay || include_raop || include_host) {
         mdns_send_response_locked(mdnsd, include_airplay, include_raop,
                                   include_host, MDNSD_TTL_SERVICE, family,
@@ -1134,7 +1402,6 @@ static THREAD_RETVAL mdns_thread(void *arg)
 {
     mdnsd_t *mdnsd = arg;
 
-    int ticks = 0;
     for (;;) {
         fd_set rfds;
         struct timeval tv;
@@ -1145,9 +1412,23 @@ static THREAD_RETVAL mdns_thread(void *arg)
         int ret;
 
         MUTEX_LOCK(mdnsd->mutex);
-        /* alle 3 s: neue Netzwerkkarte (z. B. iPhone per USB eingesteckt)? Dann sofort ankündigen */
-        if (++ticks % 12 == 0 && mdnsd->running && mdns_refresh_ifaces_locked(mdnsd)) {
-            mdns_announce_locked(mdnsd, MDNSD_TTL_SERVICE);
+        if (mdnsd->running) {
+            uint64_t now = mdns_now_ms();
+            /* neue Netzwerkkarte (z. B. iPhone per USB eingesteckt)? Dann sofort ankündigen */
+            if (now >= mdnsd->next_refresh) {
+                mdnsd->next_refresh = now + MDNS_REFRESH_MS;
+                if (mdns_refresh_ifaces_locked(mdnsd)) {
+                    mdns_announce_locked(mdnsd, MDNSD_TTL_SERVICE);
+                    mdns_schedule_announce(mdnsd);
+                }
+            }
+            if (mdnsd->announces_left > 0 && now >= mdnsd->next_announce) {
+                mdnsd->announces_left--;
+                mdnsd->next_announce = now + 2000;
+                mdns_announce_locked(mdnsd, MDNSD_TTL_SERVICE);
+            }
+            mdns_send_byes_locked(mdnsd);
+            mdns_answer_asks_locked(mdnsd);
         }
         fd4 = mdnsd->sock_fd4;
         fd6 = mdnsd->sock_fd6;
@@ -1228,6 +1509,7 @@ mdnsd_t *mdnsd_init(const char *host_name)
     mdnsd->sock_fd4 = -1;
     mdnsd->sock_fd6 = -1;
     MUTEX_CREATE(mdnsd->mutex);
+    the_mdnsd = mdnsd;
     return mdnsd;
 }
 
@@ -1237,6 +1519,7 @@ void mdnsd_destroy(mdnsd_t *mdnsd)
         return;
     }
 
+    the_mdnsd = NULL;
     mdnsd_stop(mdnsd);
     MUTEX_DESTROY(mdnsd->mutex);
     free(mdnsd);
@@ -1273,7 +1556,6 @@ int mdnsd_start(mdnsd_t *mdnsd)
             mdnsd->ifaces[0].addr = mdnsd->ipv4_addr;
             mdnsd->ifaces[0].mask = htonl(0xffffff00u);
             mdnsd->ifaces[0].usb = 0;
-            mdnsd->ifaces[0].joined = 1;
             snprintf(mdnsd->ifaces[0].desc, sizeof(mdnsd->ifaces[0].desc), "Standard");
             mdnsd->n_ifaces = 1;
         }
@@ -1291,6 +1573,7 @@ int mdnsd_start(mdnsd_t *mdnsd)
     }
 
     mdnsd->running = 1;
+    mdns_schedule_announce(mdnsd);
     THREAD_CREATE(mdnsd->thread, mdns_thread, mdnsd);
     if (!mdnsd->thread) {
         if (mdnsd->sock_fd4 != -1) {
@@ -1385,4 +1668,32 @@ void mdnsd_goodbye(mdnsd_t *mdnsd, const mdnsd_service_t *service)
     mdns_send_service_locked(mdnsd, service, 0, 0, MDNS_FAMILY_IPV4, NULL);
     mdns_send_service_locked(mdnsd, service, 0, 0, MDNS_FAMILY_IPV6, NULL);
     MUTEX_UNLOCK(mdnsd->mutex);
+}
+
+int mdnsd_peer_usb(const char *ip)
+{
+    struct in_addr peer;
+    int usb = -1;
+
+    if (!the_mdnsd || !ip || inet_pton(AF_INET, ip, &peer) != 1) {
+        return -1;
+    }
+    MUTEX_LOCK(the_mdnsd->mutex);
+    for (int i = 0; i < the_mdnsd->n_ifaces; i++) {
+        if (((peer.s_addr ^ the_mdnsd->ifaces[i].addr) & the_mdnsd->ifaces[i].mask) == 0) {
+            usb = usb == 1 || the_mdnsd->ifaces[i].usb;
+        }
+    }
+    MUTEX_UNLOCK(the_mdnsd->mutex);
+    return usb;
+}
+
+void mdnsd_hold(int on)
+{
+    if (!the_mdnsd) {
+        return;
+    }
+    MUTEX_LOCK(the_mdnsd->mutex);
+    the_mdnsd->hold = on;
+    MUTEX_UNLOCK(the_mdnsd->mutex);
 }

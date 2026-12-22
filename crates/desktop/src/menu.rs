@@ -1,7 +1,7 @@
 //! Einstellungsmenü, Tastenkürzel-Seite und Einrichtungshilfe (Linux).
 //!
-//! Inhalt und Reihenfolge wie unter Windows (Gerät, Bild, Verhalten, Fenster, Verbindungen, Hilfe),
-//! dargestellt als dunkle Glas-Karte über dem Handy-Bildschirm.
+//! Seiten und Reihenfolge wie unter Windows (Übersicht, Bild, Fenster & Modi, Allgemein, Verbindung,
+//! Tastenkürzel, Hilfe), dargestellt als dunkle Glas-Karte über dem Handy-Bildschirm.
 
 use egui::{pos2, vec2, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui};
 
@@ -22,9 +22,9 @@ pub enum Action {
     FitScreen,
     Page(u8),
     MiniKey,
-    /// Präsentationsmodus starten / beenden (linker Teil der Zeile)
+    /// Präsentationsmodus starten / beenden
     PresentStart,
-    /// Tastenkürzel für den Präsentationsmodus neu festlegen (rechter Teil der Zeile)
+    /// Tastenkürzel für den Präsentationsmodus neu festlegen
     PresentKey,
     Setup,
     Report,
@@ -34,7 +34,7 @@ pub enum Action {
 
 #[derive(Clone, Debug)]
 pub struct MenuState {
-    /// 0 = Einstellungen, 1 = Tastenkürzel, 2 = Einrichtungshilfe
+    /// 0 = Übersicht, 1 = Tastenkürzel, 2 = Einrichtungshilfe, 3..7 = Unterseiten (`PAGE_*`)
     pub page: u8,
     pub name: String,
     pub note: String,
@@ -60,6 +60,27 @@ pub struct Info<'a> {
     pub has_android: bool,
     /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
     pub android_paused: bool,
+}
+
+pub const PAGE_KEYS: u8 = 1;
+pub const PAGE_SETUP: u8 = 2;
+const PAGE_PICTURE: u8 = 3;
+const PAGE_WINDOW: u8 = 4;
+const PAGE_GENERAL: u8 = 5;
+const PAGE_CONNECT: u8 = 6;
+const PAGE_HELP: u8 = 7;
+
+fn page_title(page: u8) -> &'static str {
+    match page {
+        PAGE_KEYS => tr("Tastenkürzel", "Shortcuts"),
+        PAGE_SETUP => tr("Einrichtung", "Setup"),
+        PAGE_PICTURE => tr("Bild", "Picture"),
+        PAGE_WINDOW => tr("Fenster & Modi", "Window & modes"),
+        PAGE_GENERAL => tr("Allgemein", "General"),
+        PAGE_CONNECT => tr("Verbindung", "Connection"),
+        PAGE_HELP => tr("Hilfe", "Help"),
+        _ => tr("Einstellungen", "Settings"),
+    }
 }
 
 pub const SETUP_STEPS: u8 = 3;
@@ -107,27 +128,22 @@ fn rows() -> &'static [(&'static str, &'static [&'static str]); ROWS_N] {
 /// Tastenkürzel: (was es macht, Taste). `mini`/`present` = gewählte Kürzel für Mini- und Präsentationsmodus.
 pub fn shortcuts(mini: &str, present: &str) -> Vec<(&'static str, String)> {
     let ctrl = tr("Strg", "Ctrl");
-    let mut v: Vec<(&'static str, String)> = vec![
+    vec![
         (tr("Pause / Fortsetzen", "Pause / resume"), tr("Leertaste", "Space").into()),
-        (
-            tr("Vollbild", "Full screen"),
-            tr("F11 · Doppelklick", "F11 · Double-click").into(),
-        ),
-        (tr("Vollbild / Präsentation / Menü verlassen", "Exit full screen / presentation / menu"), "Esc".into()),
+        (tr("Lautstärke", "Volume"), "↑ ↓".into()),
+        (tr("Ton an / aus", "Mute / unmute"), "M".into()),
         (tr("Größer / kleiner", "Bigger / smaller"), format!("{ctrl} + {}", tr("Mausrad", "Wheel"))),
         (tr("An Bildschirm anpassen", "Fit to screen"), format!("{ctrl} + F")),
-        (tr("Fenstergröße zurücksetzen", "Reset window size"), format!("{ctrl} + 0")),
-        (tr("Mini-Modus an / aus", "Mini mode on / off"), mini.to_string()),
+        (tr("Größe zurücksetzen", "Reset size"), format!("{ctrl} + 0")),
+        (tr("Vollbild", "Full screen"), tr("F11 · Doppelklick", "F11 · Double-click").into()),
+        (tr("Mini-Modus", "Mini mode"), mini.to_string()),
         (tr("Mini-Modus verlassen", "Exit mini mode"), tr("Doppelklick", "Double-click").into()),
-        (tr("Präsentationsmodus an / aus", "Presentation mode on / off"), present.to_string()),
+        (tr("Präsentationsmodus", "Presentation mode"), present.to_string()),
+        (tr("Leistungsanzeige", "Performance overlay"), format!("{ctrl} + I")),
+        (tr("Immer im Vordergrund", "Always on top"), format!("{ctrl} + T")),
         (tr("Einstellungen", "Settings"), format!("{ctrl} + ,")),
-        (tr("Lautstärke", "Volume"), tr("Mausrad auf 🔊", "Wheel on 🔊").into()),
-        (tr("Ton an / aus", "Mute / unmute"), "M".into()),
-        (tr("Leistungsanzeige an / aus", "Performance overlay on / off"), format!("{ctrl} + I")),
-        (tr("Immer im Vordergrund an / aus", "Always on top on / off"), format!("{ctrl} + T")),
-    ];
-    v.shrink_to_fit();
-    v
+        (tr("Modus oder Menü verlassen", "Exit mode or menu"), "Esc".into()),
+    ]
 }
 
 const PANEL: Color32 = Color32::from_rgba_premultiplied(26, 26, 30, 240);
@@ -136,7 +152,7 @@ const BLUE: Color32 = Color32::from_rgb(0x0a, 0x84, 0xff);
 
 fn header(ui: &mut Ui, t: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(t.to_uppercase()).size(11.0).color(Color32::from_gray(150)));
+    ui.label(RichText::new(t).size(12.0).color(Color32::from_gray(150)));
     ui.add_space(2.0);
 }
 
@@ -174,75 +190,65 @@ fn segments(ui: &mut Ui, opts: &[&str], chosen: u8) -> Option<u8> {
     pick
 }
 
-/// Schalter (iOS-Stil); gibt true zurück, wenn umgeschaltet wurde
-fn switch(ui: &mut Ui, label: &str, on: bool) -> bool {
-    let mut clicked = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(Color32::WHITE));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
-            let t = ui.ctx().animate_bool(resp.id, on);
-            let bg = Color32::from_rgb(60, 60, 66).lerp_to_gamma(Color32::from_rgb(0x30, 0xd1, 0x58), t);
-            ui.painter().rect_filled(rect, 13.0, bg);
-            let x = rect.left() + 13.0 + t * 18.0;
-            ui.painter().circle_filled(pos2(x, rect.center().y), 11.0, Color32::WHITE);
-            clicked = resp.clicked();
-        });
-    });
-    clicked
+/// Weiße Beschriftung links in der Zeile; wird kleiner, wenn sie breiter als `max` ist (sonst läge sie unter dem
+/// Schalter oder der Taste rechts – je nach Schriftart des Systems)
+fn fitted_label(ui: &Ui, row: Rect, label: &str, max: f32) {
+    let g = |size: f32| ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(size), Color32::WHITE);
+    let mut galley = g(14.0);
+    if galley.size().x > max {
+        galley = g((14.0 * max / galley.size().x).max(9.0));
+    }
+    ui.painter().galley(pos2(row.left(), row.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
 }
 
-fn row_button(ui: &mut Ui, label: &str, right: Option<&str>) -> bool {
+/// Schalter (iOS-Stil); gibt true zurück, wenn umgeschaltet wurde
+fn switch(ui: &mut Ui, label: &str, on: bool) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let rect = Rect::from_min_size(pos2(row.right() - 44.0, row.center().y - 13.0), vec2(44.0, 26.0));
+    let resp = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+    fitted_label(ui, row, label, row.width() - 54.0);
+    let t = ui.ctx().animate_bool(resp.id, on);
+    let bg = Color32::from_rgb(60, 60, 66).lerp_to_gamma(Color32::from_rgb(0x30, 0xd1, 0x58), t);
+    ui.painter().rect_filled(rect, 13.0, bg);
+    ui.painter().circle_filled(pos2(rect.left() + 13.0 + t * 18.0, rect.center().y), 11.0, Color32::WHITE);
+    resp.clicked()
+}
+
+fn row_button(ui: &mut Ui, label: &str) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, Color32::from_white_alpha(14));
     }
     ui.painter().text(pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), BLUE);
-    if let Some(r) = right {
-        ui.painter().text(pos2(rect.right(), rect.center().y), egui::Align2::RIGHT_CENTER, r, FontId::proportional(13.0), Color32::from_gray(160));
-    }
     resp.clicked()
 }
 
-/// Zeile mit zwei Teilen: links eine Aktion (blau), rechts ein Wert, der sich per Klick ändern lässt
-/// (grau, z. B. ein Tastenkürzel). Gibt zurück, welcher Teil geklickt wurde.
-/// `right`: Text rechts, bei Platzmangel die nächstkürzere Form (die letzte wird notfalls abgeschnitten,
-/// überdeckt aber nie die Beschriftung links)
-fn split_row(ui: &mut Ui, label: &str, right: &[String]) -> (bool, bool) {
+/// Zeile mit weißer Beschriftung; rechts eine Taste als Kapsel (blau, solange auf ein neues Kürzel gewartet wird)
+/// oder, ohne Taste, ein Pfeil zur Unterseite
+fn value_row(ui: &mut Ui, label: &str, key: Option<(&str, bool)>) -> bool {
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-    let split = rect.left() + w * 0.58;
-    let left_r = Rect::from_min_max(rect.min, pos2(split, rect.bottom()));
-    let right_r = Rect::from_min_max(pos2(split, rect.top()), rect.max);
-    let l = ui.interact(left_r, ui.scope_id().with(("split-l", label)), Sense::click());
-    let r = ui.interact(right_r, ui.scope_id().with(("split-r", label)), Sense::click());
-    for (resp, area) in [(&l, left_r.expand2(vec2(6.0, 0.0))), (&r, right_r.expand2(vec2(6.0, 0.0)))] {
-        if resp.hovered() {
-            ui.painter().rect_filled(area, 6.0, Color32::from_white_alpha(14));
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), 6.0, Color32::from_white_alpha(14));
+    }
+    match key {
+        Some((t, active)) => {
+            let g = ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), if active { Color32::from_rgb(0x64, 0xb5, 0xff) } else { Color32::WHITE });
+            let r = Rect::from_min_max(pos2(rect.right() - g.size().x - 16.0, rect.center().y - 12.0), pos2(rect.right(), rect.center().y + 12.0));
+            ui.painter().rect_filled(r, 6.0, if active { Color32::from_rgb(28, 58, 94) } else { Color32::from_rgb(70, 70, 78) });
+            ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+            fitted_label(ui, rect, label, r.left() - rect.left() - 10.0);
+        }
+        None => {
+            fitted_label(ui, rect, label, rect.width() - 20.0);
+            let c = pos2(rect.right() - 4.0, rect.center().y);
+            let s = Stroke::new(1.8, Color32::from_gray(130));
+            ui.painter().line_segment([c + vec2(-4.5, -4.5), c], s);
+            ui.painter().line_segment([c, c + vec2(-4.5, 4.5)], s);
         }
     }
-    let lg = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), BLUE);
-    let min_left = (rect.left() + lg.size().x + 12.0).min(rect.right());
-    let avail = rect.right() - min_left;
-    ui.painter().galley(pos2(rect.left(), rect.center().y - lg.size().y / 2.0), lg, BLUE);
-    let gray = Color32::from_gray(160);
-    let mut galley = None;
-    for t in right {
-        let g = ui.painter().layout_no_wrap(t.clone(), FontId::proportional(13.0), gray);
-        let fits = g.size().x <= avail;
-        galley = Some(g);
-        if fits {
-            break;
-        }
-    }
-    if let Some(g) = galley {
-        // passt auch die kürzeste Form nicht: Anfang zeigen, Ende abschneiden
-        let x = (rect.right() - g.size().x).max(min_left);
-        let clip = Rect::from_min_max(pos2(min_left, rect.top()), rect.max);
-        ui.painter().with_clip_rect(clip).galley(pos2(x, rect.center().y - g.size().y / 2.0), g, gray);
-    }
-    (l.clicked(), r.clicked())
+    resp.clicked()
 }
 
 const MENU_ID: &str = "synqx-menu";
@@ -255,10 +261,7 @@ pub fn layer_id() -> egui::LayerId {
 /// Menü zeichnen. Gibt die gewählten Aktionen und das Rechteck der Karte zurück.
 pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alpha: f32) -> (Vec<Action>, Rect) {
     let mut acts = vec![];
-    let width = match m.page {
-        1 => 400.0f32,
-        _ => 320.0,
-    }
+    let width = 330.0f32
     .min(area.width() - 8.0)
     .max(160.0);
     let max_h = (area.height() - 8.0).max(120.0);
@@ -268,6 +271,8 @@ pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alp
         .show(ctx, |ui| {
             ui.set_opacity(alpha);
             ui.set_max_width(width);
+            // egui merkt sich sonst die Höhe der vorigen (kürzeren) Seite und schneidet die neue ab
+            ui.set_max_height(max_h);
             Frame::new()
                 .fill(PANEL)
                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(30)))
@@ -278,15 +283,10 @@ pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alp
                     ui.style_mut().visuals.override_text_color = Some(Color32::WHITE);
                     // Kopf: Titel, links „Zurück“, rechts ×
                     ui.horizontal(|ui| {
-                        if m.page == 1 && ui.add(egui::Label::new(RichText::new("‹ ").size(20.0).color(BLUE)).sense(Sense::click())).clicked() {
+                        if m.page != 0 && m.page != PAGE_SETUP && ui.add(egui::Label::new(RichText::new("‹ ").size(20.0).color(BLUE)).sense(Sense::click())).clicked() {
                             acts.push(Action::Page(0));
                         }
-                        let title = match m.page {
-                            1 => tr("Tastenkürzel", "Keyboard shortcuts"),
-                            2 => tr("Einrichtung", "Setup"),
-                            _ => tr("Einstellungen", "Settings"),
-                        };
-                        ui.label(RichText::new(title).size(20.0).strong());
+                        ui.label(RichText::new(page_title(m.page)).size(20.0).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                             ui.painter().circle_filled(r.center(), 13.0, Color32::from_white_alpha(if resp.hovered() { 50 } else { 30 }));
@@ -302,8 +302,8 @@ pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alp
                     ui.add_space(6.0);
                     let inner_h = max_h - 70.0;
                     egui::ScrollArea::vertical().max_height(inner_h.max(80.0)).auto_shrink([false, true]).show(ui, |ui| match m.page {
-                        1 => keys_page(ui, info),
-                        2 => setup_page(ui, m, info, &mut acts),
+                        PAGE_KEYS => keys_page(ui, info),
+                        PAGE_SETUP => setup_page(ui, m, info, &mut acts),
                         _ => settings_page(ui, m, info, &mut acts),
                     });
                     if !m.note.is_empty() {
@@ -316,8 +316,17 @@ pub fn show(ctx: &egui::Context, area: Rect, m: &mut MenuState, info: &Info, alp
 }
 
 fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Action>) {
-    let rows = rows();
-    header(ui, tr("Gerät", "Device"));
+    match m.page {
+        PAGE_PICTURE => picture_page(ui, info, acts),
+        PAGE_WINDOW => window_page(ui, m, info, acts),
+        PAGE_GENERAL => general_page(ui, info, acts),
+        PAGE_CONNECT => connect_page(ui, info, acts),
+        PAGE_HELP => help_page(ui, acts),
+        _ => overview_page(ui, m, info, acts),
+    }
+}
+
+fn overview_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Action>) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(tr("Name", "Name"));
@@ -355,117 +364,136 @@ fn settings_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
             }
         }
     });
-    header(ui, tr("Bild", "Picture"));
-    card(ui, |ui| {
-        for row in [0u8, 1, 2, 7] {
-            let (label, opts) = rows[row as usize];
-            ui.label(label);
-            if let Some(o) = segments(ui, opts, info.chosen[row as usize]) {
-                acts.push(Action::Choice(row, o));
+    for group in [&[PAGE_PICTURE, PAGE_WINDOW, PAGE_GENERAL, PAGE_CONNECT][..], &[PAGE_KEYS, PAGE_HELP]] {
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            for (i, &p) in group.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                if value_row(ui, page_title(p), None) {
+                    acts.push(Action::Page(p));
+                }
             }
-            ui.add_space(4.0);
-        }
-        // Leistungsanzeige (an bei Option 1)
-        let on = info.chosen[10] == 1;
-        if switch(ui, rows[10].0, on) {
-            acts.push(Action::Choice(10, if on { 0 } else { 1 }));
+        });
+    }
+    ui.add_space(6.0);
+    ui.vertical_centered(|ui| ui.label(RichText::new(format!("SynqX {}", crate::update::VERSION)).size(11.0).color(Color32::from_gray(120))));
+}
+
+/// Beschriftung mit Auswahlknöpfen (Zeile aus `rows`)
+fn choice(ui: &mut Ui, row: u8, info: &Info, acts: &mut Vec<Action>) {
+    let (label, opts) = rows()[row as usize];
+    ui.label(label);
+    if let Some(o) = segments(ui, opts, info.chosen[row as usize]) {
+        acts.push(Action::Choice(row, o));
+    }
+    ui.add_space(4.0);
+}
+
+/// Schalter für eine Zeile mit zwei Optionen; `on` = Option, bei der er an ist
+fn toggle(ui: &mut Ui, row: u8, label: &str, on: u8, info: &Info, acts: &mut Vec<Action>) {
+    let c = info.chosen[row as usize];
+    if switch(ui, label, c == on) {
+        acts.push(Action::Choice(row, if c == 0 { 1 } else { 0 }));
+    }
+}
+
+fn picture_page(ui: &mut Ui, info: &Info, acts: &mut Vec<Action>) {
+    header(ui, tr("Qualität", "Quality"));
+    card(ui, |ui| {
+        for row in [0u8, 1, 7] {
+            choice(ui, row, info, acts);
         }
     });
-    header(ui, tr("Verhalten", "Behavior"));
+    header(ui, tr("Wiedergabe", "Playback"));
     card(ui, |ui| {
-        let (label, opts) = rows[3];
-        ui.label(label);
-        if let Some(o) = segments(ui, opts, info.chosen[3]) {
-            acts.push(Action::Choice(3, o));
-        }
-        ui.add_space(4.0);
-        // Schalter: Fotos drehen (an bei Option 1), PIN (an bei 0), Updates (an bei 0)
-        for (row, on_is_zero, label) in [
-            (4u8, false, tr("Fotos & Videos passend drehen", "Rotate photos & videos to fit")),
-            (5, true, tr("PIN beim ersten Verbinden", "PIN on first connection")),
-            (6, true, tr("Nach Updates suchen", "Check for updates")),
-        ] {
-            let c = info.chosen[row as usize];
-            let on = if on_is_zero { c == 0 } else { c == 1 };
-            if switch(ui, label, on) {
-                acts.push(Action::Choice(row, if c == 0 { 1 } else { 0 }));
-            }
-        }
-        let (label, opts) = rows[8];
-        ui.label(label);
-        if let Some(o) = segments(ui, opts, info.chosen[8]) {
-            acts.push(Action::Choice(8, o));
-        }
+        choice(ui, 2, info, acts);
+        toggle(ui, 10, rows()[10].0, 1, info, acts);
     });
+}
+
+fn window_page(ui: &mut Ui, m: &MenuState, info: &Info, acts: &mut Vec<Action>) {
+    let waiting = tr("Taste drücken …", "Press keys …");
     header(ui, tr("Fenster", "Window"));
     card(ui, |ui| {
-        if row_button(ui, tr("An Bildschirm anpassen", "Fit to screen"), None) {
+        if row_button(ui, tr("An Bildschirm anpassen", "Fit to screen")) {
             acts.push(Action::FitScreen);
         }
-        if row_button(ui, tr("Fenstergröße zurücksetzen", "Reset window size"), None) {
+        if row_button(ui, tr("Fenstergröße zurücksetzen", "Reset window size")) {
             acts.push(Action::ResetSize);
         }
-        // Immer im Vordergrund (an bei Option 1)
-        let on = info.chosen[11] == 1;
-        if switch(ui, rows[11].0, on) {
-            acts.push(Action::Choice(11, if on { 0 } else { 1 }));
-        }
-        let key = if m.capture && !m.capture_present { tr("Taste drücken …", "Press keys …").to_string() } else { info.mini_key.clone() };
-        if row_button(ui, tr("Mini-Modus-Kürzel", "Mini mode shortcut"), Some(&key)) {
+        toggle(ui, 11, rows()[11].0, 1, info, acts);
+        let active = m.capture && !m.capture_present;
+        if value_row(ui, tr("Mini-Modus", "Mini mode"), Some((if active { waiting } else { &info.mini_key }, active))) {
             acts.push(Action::MiniKey);
         }
-        // Präsentationsmodus: links starten/beenden, rechts Kürzel ändern
-        // lange Kürzel (z. B. „Strg + Umschalt + P“): erst ohne Pfeil, dann ohne Leerzeichen um „+“
-        let keys = if m.capture && m.capture_present {
-            vec![tr("Taste drücken …", "Press keys …").to_string()]
-        } else {
-            vec![format!("{}  ›", info.present_key), info.present_key.clone(), info.present_key.replace(" + ", "+")]
-        };
-        let label = if info.present_on { tr("Präsentation beenden", "Exit presentation") } else { tr("Präsentationsmodus", "Presentation mode") };
-        let (start, change) = split_row(ui, label, &keys);
-        if start {
+    });
+    header(ui, tr("Präsentation", "Presentation"));
+    card(ui, |ui| {
+        let label = if info.present_on { tr("Präsentation beenden", "Exit presentation") } else { tr("Präsentation starten", "Start presentation") };
+        if row_button(ui, label) {
             acts.push(Action::PresentStart);
         }
-        if change {
+        let active = m.capture && m.capture_present;
+        if value_row(ui, tr("Tastenkürzel", "Shortcut"), Some((if active { waiting } else { &info.present_key }, active))) {
             acts.push(Action::PresentKey);
         }
-        let (label, opts) = rows[9];
-        ui.label(RichText::new(label).size(12.0).color(Color32::from_gray(170)));
-        if let Some(o) = segments(ui, opts, info.chosen[9]) {
-            acts.push(Action::Choice(9, o));
-        }
-        ui.add_space(4.0);
-        if row_button(ui, tr("Tastenkürzel", "Keyboard shortcuts"), Some("›")) {
-            acts.push(Action::Page(1));
-        }
+        choice(ui, 9, info, acts);
     });
-    header(ui, tr("Verbindungen", "Connections"));
+}
+
+fn general_page(ui: &mut Ui, info: &Info, acts: &mut Vec<Action>) {
+    header(ui, tr("Drehen", "Rotation"));
     card(ui, |ui| {
-        let pair = if info.android_paused { tr("Android wieder verbinden", "Reconnect Android") } else { tr("Android kabellos koppeln …", "Pair Android wirelessly …") };
-        if info.has_android && row_button(ui, pair, None) {
-            acts.push(Action::PairAndroid);
-        }
-        if row_button(ui, tr("Gekoppelte Geräte vergessen", "Forget paired devices"), None) {
+        choice(ui, 3, info, acts);
+        toggle(ui, 4, tr("Fotos & Videos passend drehen", "Rotate photos & videos to fit"), 1, info, acts);
+    });
+    header(ui, "App");
+    card(ui, |ui| {
+        choice(ui, 8, info, acts);
+        toggle(ui, 6, tr("Nach Updates suchen", "Check for updates"), 0, info, acts);
+    });
+}
+
+fn connect_page(ui: &mut Ui, info: &Info, acts: &mut Vec<Action>) {
+    header(ui, tr("iPhone und iPad", "iPhone and iPad"));
+    card(ui, |ui| {
+        toggle(ui, 5, tr("PIN beim ersten Verbinden", "PIN on first connection"), 0, info, acts);
+        if row_button(ui, tr("Gekoppelte Geräte vergessen", "Forget paired devices")) {
             acts.push(Action::Forget);
         }
     });
-    header(ui, tr("Hilfe", "Help"));
+    if info.has_android {
+        header(ui, "Android");
+        card(ui, |ui| {
+            let pair = if info.android_paused { tr("Android wieder verbinden", "Reconnect Android") } else { tr("Android kabellos koppeln …", "Pair Android wirelessly …") };
+            if row_button(ui, pair) {
+                acts.push(Action::PairAndroid);
+            }
+        });
+    }
+}
+
+fn help_page(ui: &mut Ui, acts: &mut Vec<Action>) {
+    header(ui, tr("Einrichtung", "Setup"));
     card(ui, |ui| {
-        if row_button(ui, tr("Einrichtungshilfe", "Setup guide"), None) {
+        if row_button(ui, tr("Einrichtungshilfe anzeigen", "Show setup guide")) {
             acts.push(Action::Setup);
         }
-        if row_button(ui, tr("Fehlerbericht erstellen …", "Create error report …"), None) {
-            acts.push(Action::Report);
-        }
-        if row_button(ui, tr("Einstellungsdatei öffnen", "Open settings file"), None) {
-            acts.push(Action::OpenFile);
-        }
-        if row_button(ui, tr("Protokoll-Ordner öffnen", "Open log folder"), None) {
-            acts.push(Action::OpenFolder);
+    });
+    header(ui, tr("Fehlersuche", "Troubleshooting"));
+    card(ui, |ui| {
+        for (label, a) in [
+            (tr("Fehlerbericht erstellen …", "Create error report …"), Action::Report),
+            (tr("Einstellungsdatei öffnen", "Open settings file"), Action::OpenFile),
+            (tr("Protokoll-Ordner öffnen", "Open log folder"), Action::OpenFolder),
+        ] {
+            if row_button(ui, label) {
+                acts.push(a);
+            }
         }
     });
-    ui.add_space(4.0);
-    ui.label(RichText::new(format!("SynqX {}", crate::update::VERSION)).size(11.0).color(Color32::from_gray(120)));
 }
 
 fn keys_page(ui: &mut Ui, info: &Info) {
@@ -474,14 +502,12 @@ fn keys_page(ui: &mut Ui, info: &Info) {
             if i > 0 {
                 ui.separator();
             }
-            ui.horizontal(|ui| {
-                ui.label(*what);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    Frame::new().fill(Color32::from_rgb(70, 70, 78)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
-                        ui.label(RichText::new(key).size(12.0));
-                    });
-                });
-            });
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+            let g = ui.painter().layout_no_wrap(key.clone(), FontId::proportional(12.0), Color32::WHITE);
+            let r = Rect::from_min_max(pos2(row.right() - g.size().x - 16.0, row.center().y - 10.5), pos2(row.right(), row.center().y + 10.5));
+            ui.painter().rect_filled(r, 6.0, Color32::from_rgb(70, 70, 78));
+            ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+            fitted_label(ui, row, what, r.left() - row.left() - 10.0);
         }
     });
 }

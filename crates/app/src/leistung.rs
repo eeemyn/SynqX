@@ -74,6 +74,8 @@ pub struct Werte {
     pub hevc: Option<bool>,
     /// Decoder auf der Grafikkarte
     pub hardware: Option<bool>,
+    /// Weg der Verbindung, z. B. „USB“ (None = unbekannt)
+    pub link: Option<&'static str>,
     /// Bildgröße des Videos
     pub size: (u32, u32),
     /// Text auf Englisch
@@ -103,6 +105,9 @@ pub fn text(w: &Werte) -> String {
     if w.size.0 > 0 && w.size.1 > 0 {
         second.push(format!("{}×{}", w.size.0, w.size.1));
     }
+    if let Some(l) = w.link {
+        second.push(l.into());
+    }
     let first = format!("{fps} · {gap_l} {gap} · {buf_l} {buffer}");
     if second.is_empty() {
         first
@@ -117,10 +122,10 @@ mod tests {
 
     #[test]
     fn text_deutsch_und_englisch() {
-        let w = Werte { fps: Some(119.6), gap_ms: Some(12.4), buffer_ms: 40.0, hevc: Some(true), hardware: Some(true), size: (1170, 2532), en: false };
-        assert_eq!(text(&w), "120 fps · Lücke 12 ms · Puffer 40 ms\nH.265 · GPU · 1170×2532");
-        assert_eq!(text(&Werte { en: true, ..w }), "120 fps · gap 12 ms · buffer 40 ms\nH.265 · GPU · 1170×2532");
-        let w = Werte { fps: Some(60.0), gap_ms: None, buffer_ms: 0.0, hevc: Some(false), hardware: Some(false), size: (1080, 2400), en: false };
+        let w = Werte { fps: Some(119.6), gap_ms: Some(12.4), buffer_ms: 40.0, hevc: Some(true), hardware: Some(true), link: Some("USB"), size: (1170, 2532), en: false };
+        assert_eq!(text(&w), "120 fps · Lücke 12 ms · Puffer 40 ms\nH.265 · GPU · 1170×2532 · USB");
+        assert_eq!(text(&Werte { en: true, ..w }), "120 fps · gap 12 ms · buffer 40 ms\nH.265 · GPU · 1170×2532 · USB");
+        let w = Werte { fps: Some(60.0), gap_ms: None, buffer_ms: 0.0, hevc: Some(false), hardware: Some(false), link: None, size: (1080, 2400), en: false };
         assert_eq!(text(&w), "60 fps · Lücke – · Puffer aus\nH.264 · CPU · 1080×2400");
         assert_eq!(text(&Werte { en: true, ..w }), "60 fps · gap – · buffer off\nH.264 · CPU · 1080×2400");
         // noch nichts gemessen, Decoder unbekannt: nur die erste Zeile

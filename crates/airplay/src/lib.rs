@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod cable;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub bridge: PathBuf,
@@ -48,6 +50,18 @@ pub enum Event {
     Stall(bool),
     /// Das iPhone will H.265 schicken, der Dienst bietet es aber nicht an (z. B. per USB-Kabel ab iOS 27)
     NeedH265,
+    /// Weg der Verbindung (kommt vor `Client`)
+    Link(Link),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// WLAN oder LAN
+    Network,
+    /// USB-Kabel (Persönlicher Hotspot)
+    Usb,
+    /// USB-Kabel während der Verbindung abgezogen (oder Hotspot aus), sie wird gleich beendet
+    Unplugged,
 }
 
 pub struct Bridge {
@@ -257,6 +271,11 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>),
             13 => {
                 let _ = beats.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| Some(b.wrapping_add(1).max(1)));
             }
+            14 if len >= 1 => on_event(Event::Link(match buf[0] {
+                0 => Link::Network,
+                1 => Link::Usb,
+                _ => Link::Unplugged,
+            })),
             _ => {}
         }
     }
@@ -330,6 +349,29 @@ pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+/// PINs in einem Protokoll unkenntlich machen (für den Fehlerbericht): Die PIN gilt dauerhaft für diesen
+/// Computer und gehört nicht in eine Datei, die man weitergibt. Ersetzt in Zeilen mit „PIN“ jede
+/// einzeln stehende vierstellige Zahl dahinter.
+pub fn mask_pins(log: &[u8]) -> Vec<u8> {
+    let mut out = log.to_vec();
+    let mut line = 0;
+    while line < out.len() {
+        let end = out[line..].iter().position(|b| *b == b'\n').map_or(out.len(), |n| line + n);
+        if let Some(at) = out[line..end].windows(3).position(|w| w.eq_ignore_ascii_case(b"pin")) {
+            let mut i = line + at + 3;
+            while i < end {
+                let n = out[i..end].iter().take_while(|b| b.is_ascii_digit()).count();
+                if n == 4 {
+                    out[i..i + 4].fill(b'*');
+                }
+                i += n.max(1);
+            }
+        }
+        line = end + 1;
+    }
+    out
+}
+
 /// Sprache der Oberfläche (Deutsch oder Englisch), für alle Teile der App
 pub mod lang {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -384,6 +426,15 @@ mod tests {
         assert_eq!(r.failed(t0 + Duration::from_secs(90)).as_secs(), 2);
         assert_eq!(r.fails(), 1);
         assert!(r.notice().is_none());
+    }
+
+    #[test]
+    fn pin_wird_unkenntlich() {
+        let log = "[bridge 12:34:56.789] PIN: 4711\nBild 1170x2532, Port 7000\nENTER PIN = \"0815\"\nPIN an, H.265 an".as_bytes();
+        let m = String::from_utf8(mask_pins(log)).unwrap();
+        assert_eq!(m, "[bridge 12:34:56.789] PIN: ****\nBild 1170x2532, Port 7000\nENTER PIN = \"****\"\nPIN an, H.265 an");
+        assert_eq!(mask_pins(b""), b"");
+        assert_eq!(mask_pins(b"pin\n\n"), b"pin\n\n");
     }
 
     #[test]

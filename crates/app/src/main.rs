@@ -10,25 +10,30 @@
 //!   F11 / Doppelklick aufs Handy   Vollbild an/aus,  Esc  Vollbild/Präsentation/Menü verlassen
 //!   Strg + P (änderbar)  Präsentationsmodus: Handy mit Rahmen mittig vor ruhigem Hintergrund, Esc beendet ihn
 //!   Strg + I  Leistungsanzeige an/aus,  Strg + T  immer im Vordergrund an/aus
-//!   Mausrad über dem Lautsprecher  Lautstärke,  Klick darauf  stumm
+//!   Pfeil hoch/runter oder Mausrad über dem Lautsprecher  Lautstärke,  Klick darauf  stumm
 //!   Schieberegler-Symbol  Einstellungsmenü;  Tray-Symbol  Anzeigen/Einstellungen/Beenden
 
 #![windows_subsystem = "windows"]
 
+mod absturz;
 mod anim;
 mod bericht;
+mod kabel;
 mod leistung;
 mod modelle;
 mod netz;
 mod settings;
 mod ui;
 mod update;
+#[cfg(test)]
+mod vorschau;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use airplay::cable::{Cable, Device};
 use airplay::lang::{english, tr};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -41,6 +46,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
@@ -53,7 +59,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use settings::Settings;
+use settings::{log_line, Settings};
 use ui::{Button, Layout, Shape, Style};
 
 /// Eingaben, die die Fensterprozedur sammelt und die Hauptschleife abarbeitet.
@@ -95,6 +101,8 @@ thread_local! {
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     /// Größe ändern per Maus: (Kanten-Bits, Mausposition beim Start, Fensterrechteck beim Start)
     static RESIZE: Cell<Option<(u8, POINT, RECT)>> = const { Cell::new(None) };
+    /// Fenster verschieben per Maus (siehe `Drag`)
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
     /// Nachricht „TaskbarCreated“ (Explorer neu gestartet)
     static TASKBAR_MSG: Cell<u32> = const { Cell::new(0) };
     /// Präsentationsmodus: Mauszeiger ausgeblendet, solange er an dieser Stelle steht
@@ -103,6 +111,32 @@ thread_local! {
     static RESTORE_FADE: RefCell<Option<RestoreFade>> = const { RefCell::new(None) };
     /// … von der Fensterprozedur ausgeführt: dieser Deckkraft-Effekt liegt jetzt auf dem Visual
     static RESTORE_HIDDEN: RefCell<Option<IDCompositionEffectGroup>> = const { RefCell::new(None) };
+}
+
+/// Verschieben machen wir selbst: Windows' eigenes Verschieben hält die Hauptschleife an, solange die Maustaste
+/// gedrückt ist – das Handybild stünde still und liefe danach dem Rückstand hinterher.
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Mausposition beim Drücken
+    start: POINT,
+    /// Griffpunkt als Anteil der Fenstergröße (stimmt auch, wenn sich die Größe unterwegs ändert, z. B. auf
+    /// einem Monitor mit anderer Skalierung)
+    grip: (f32, f32),
+    /// die Maus hat sich weit genug bewegt (sonst ist es nur ein Klick)
+    moved: bool,
+}
+
+impl Drag {
+    fn new(p: POINT, r: &RECT) -> Self {
+        let (w, h) = ((r.right - r.left).max(1) as f32, (r.bottom - r.top).max(1) as f32);
+        Drag { start: p, grip: ((p.x - r.left) as f32 / w, (p.y - r.top) as f32 / h), moved: false }
+    }
+
+    /// Neue linke obere Ecke, damit der Griffpunkt unter der Maus bleibt
+    fn target(&self, p: POINT, r: &RECT) -> (i32, i32) {
+        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        (p.x - (self.grip.0 * w).round() as i32, p.y - (self.grip.1 * h).round() as i32)
+    }
 }
 
 /// Fenster ist nach der Minimier-Animation minimiert und für die Taskleisten-Vorschau / Alt + Tab wieder normal
@@ -185,7 +219,7 @@ fn shortcut_taken(mods: u8, vk: u16, other: (u8, u16)) -> bool {
     let ctrl = mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0;
     let alt = mods & settings::MOD_ALT != 0;
     (mods, vk) == other
-        || (plain && matches!(k, VK_SPACE | VK_F11 | VK_M | VK_RETURN | VK_TAB | VK_BACK | VK_ESCAPE))
+        || (plain && matches!(k, VK_SPACE | VK_F11 | VK_M | VK_RETURN | VK_TAB | VK_BACK | VK_ESCAPE | VK_UP | VK_DOWN))
         || (ctrl && matches!(k, VK_0 | VK_NUMPAD0 | VK_F | VK_OEM_COMMA | VK_I | VK_T))
         || (alt && matches!(k, VK_F4 | VK_SPACE | VK_TAB))
 }
@@ -263,6 +297,9 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
         r.bottom = r.top + nh;
     }
 }
+
+/// Nach so vielen Zeichenfehlern in Folge wird die Grafik neu aufgebaut
+const RENDER_FAILS: u32 = 8;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -386,7 +423,19 @@ fn data_dir() -> std::path::PathBuf {
     std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(".")).join("SynqX")
 }
 
+/// Absturz außerhalb von Rust: protokollieren, neu starten, danach normale Windows-Behandlung
+unsafe extern "system" fn native_crash(info: *const EXCEPTION_POINTERS) -> i32 {
+    let (code, at) = match info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) {
+        Some(r) => (r.ExceptionCode.0 as u32, r.ExceptionAddress as usize),
+        None => (0, 0),
+    };
+    let neu = absturz::restart();
+    log_line(&data_dir(), &format!("ABSTURZ (Ausnahme {code:#010x} bei {at:#x}){}", if neu { " (SynqX startet neu)" } else { "" }));
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
 fn main() -> Result<()> {
+    absturz::begin();
     // Absturz: Ursache ins app.log schreiben, damit sie sich später finden lässt
     std::panic::set_hook(Box::new(|info| {
         let wo = info.location().map(|l| format!(" ({}:{})", l.file(), l.line())).unwrap_or_default();
@@ -396,8 +445,13 @@ fn main() -> Result<()> {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_default();
-        log_line(&data_dir(), &format!("ABSTURZ{wo}: {was}"));
+        let neu = absturz::restart();
+        log_line(&data_dir(), &format!("ABSTURZ{wo}: {was}{}", if neu { " (SynqX startet neu)" } else { "" }));
     }));
+    unsafe {
+        // Abstürze außerhalb von Rust (z. B. im Grafiktreiber)
+        SetUnhandledExceptionFilter(Some(native_crash));
+    }
     let r = run_app();
     if let Err(e) = &r {
         // Fehler beim Start (z. B. Grafiktreiber): melden statt still zu verschwinden
@@ -413,8 +467,16 @@ fn main() -> Result<()> {
 /// Läuft SynqX schon? Dann dieses Fenster nach vorne holen und true zurückgeben.
 /// Zwei Instanzen würden sich um den AirPlay-Empfang streiten.
 unsafe fn already_running() -> bool {
-    let m = CreateMutexW(None, true, w!("Local\\SynqX-Instanz"));
-    if m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
+    // Handle bei Erfolg bewusst offen lassen: gilt bis zum Beenden der App
+    let taken = || {
+        let m = CreateMutexW(None, true, w!("Local\\SynqX-Instanz"));
+        let exists = m.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS;
+        if let (Ok(m), true) = (m, exists) {
+            let _ = CloseHandle(m); // sonst hielte diese App den Namen selbst fest
+        }
+        exists
+    };
+    if absturz::other_running(taken) {
         if let Ok(h) = FindWindowW(w!("SynqXWindow"), None) {
             let _ = ShowWindow(h, SW_SHOW);
             let _ = ShowWindow(h, SW_RESTORE);
@@ -422,7 +484,6 @@ unsafe fn already_running() -> bool {
         }
         return true;
     }
-    // Handle bewusst offen lassen: gilt bis zum Beenden der App
     false
 }
 
@@ -480,8 +541,14 @@ fn run_app() -> Result<()> {
         netz::watch(app.public_net.clone(), app.usb.clone(), move || {
             let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
         });
-        if app.settings.updates {
-            app.check_for_update();
+        if absturz::restarted() {
+            app.pair_note = Some((
+                ui::WaitIcon::Warning,
+                tr("SynqX wurde neu gestartet", "SynqX was restarted").into(),
+                tr("Es gab einen Fehler. Bitte am Gerät neu verbinden.", "There was a problem. Please reconnect on your device.").into(),
+                Instant::now(),
+            ));
+            app.settings.log("Neustart nach Absturz");
         }
         // erster Start: Einrichtungshilfe zeigen
         if !app.settings.setup_done {
@@ -676,6 +743,8 @@ struct FxSprings {
     intro: anim::Spring,
     seg: [anim::Spring; ui::MENU_N],
     tip: anim::Spring,
+    page: anim::Spring,
+    pulse: anim::Spring,
 }
 
 impl FxSprings {
@@ -693,6 +762,8 @@ impl FxSprings {
             intro: z,
             seg: [z; ui::MENU_N],
             tip: z,
+            page: anim::Spring::new(1.0),
+            pulse: z,
         }
     }
 
@@ -709,6 +780,8 @@ impl FxSprings {
             intro: self.intro.v,
             seg: self.seg.map(|s| s.v),
             tip: self.tip.v,
+            page: self.page.v,
+            pulse: self.pulse.v,
         }
     }
 }
@@ -752,6 +825,10 @@ pub struct App {
     menu_ghost: Option<ui::MenuState>,
     menu_was_open: bool,
     fx: FxSprings,
+    /// Startzeit (Takt der Wellen auf dem Warte-Bildschirm)
+    started: Instant,
+    /// Windows erlaubt Animationen (Einstellungen → Bedienungshilfen)
+    animate: bool,
     /// in dieser Verbindung kam schon Ton ohne Bild
     audio_session: bool,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
@@ -813,7 +890,7 @@ pub struct App {
     pair_qr: Option<(usize, Vec<bool>)>,
     /// Ergebnis des Koppelns (wird ein paar Sekunden gezeigt)
     /// kurzer Hinweis (Titel, Text), wird 10 s auf dem Warte-Bildschirm gezeigt
-    pair_note: Option<(String, String, Instant)>,
+    pair_note: Option<(ui::WaitIcon, String, String, Instant)>,
     restart_at: Option<Instant>,
     /// Neustarts des AirPlay-Dienstes nach Abstürzen (wachsende Wartezeit)
     restarts: airplay::Restarts,
@@ -829,8 +906,8 @@ pub struct App {
     connected: bool,
     problem: Option<String>,
     dirty: bool,
-    /// Update-Status (wird vom Hintergrund-Thread gesetzt)
-    update: update::Shared,
+    /// sucht im Hintergrund nach Updates und installiert sie auf Wunsch
+    update: update::Updater,
     /// Netzwerk steht auf „Öffentlich“ (wird vom Hintergrund-Thread gesetzt)
     public_net: netz::Shared,
     /// das iPhone sendet H.265
@@ -872,6 +949,10 @@ pub struct App {
     present_bg_failed: Option<(u32, u32, u8)>,
     /// Monitor/DPI änderte sich, während das Fenster minimiert war: beim Wiederherstellen neu einpassen
     present_refit: bool,
+    /// Zeichnen schlug so oft in Folge fehl
+    render_fails: u32,
+    /// letzter Versuch, die Grafik neu aufzubauen
+    rebuilt_at: Option<Instant>,
     // ---- Leistungsanzeige (Strg + I) ----
     /// zählt dekodierte Bilder und Lücken für die Anzeige
     perf: leistung::Meter,
@@ -897,9 +978,11 @@ pub struct App {
     lost: Option<(String, Instant)>,
     /// kurzer Hinweis unten im Bild: (Text, bis wann; None = bis auf Weiteres)
     banner: Option<(String, Option<Instant>)>,
-    /// iPhone-Hotspot per USB-Kabel gefunden (wird vom Netz-Thread gesetzt)
-    usb: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    usb_logged: bool,
+    /// iPhone/iPad am USB-Kabel (wird vom Netz-Thread gesetzt)
+    usb: std::sync::Arc<airplay::cable::Shared>,
+    usb_logged: airplay::cable::Cable,
+    /// Weg der laufenden bzw. letzten AirPlay-Verbindung
+    link: Option<airplay::Link>,
     /// Einrichtungshilfe: Prüfergebnisse aus dem Hintergrund (Netz privat, Name, Firewall)
     setup_check: SetupCheck,
     /// zuletzt gesehener Netzwerk-Status (Einrichtungshilfe prüft bei einer Änderung neu)
@@ -959,6 +1042,17 @@ impl App {
         // zuletzt verbundenes iPhone: Rahmen gleich beim Start passend zeichnen
         let start_shape = settings.last_model.clone().map(|id| model_shape(&id, &settings, Shape::DEFAULT.aspect)).unwrap_or(Shape::DEFAULT);
         player.set_volume(settings.volume);
+        let updater = {
+            let dir = settings.dir.clone();
+            let wake = wake.0 as isize;
+            update::Updater::start(
+                settings.updates,
+                move |m| log_line(&dir, m),
+                move || {
+                    let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
+                },
+            )
+        };
         Ok(Self {
             hwnd,
             gfx,
@@ -982,6 +1076,8 @@ impl App {
             menu_ghost: None,
             menu_was_open: false,
             fx: FxSprings::new(),
+            started: Instant::now(),
+            animate: window_animations(),
             audio_session: false,
             staging: None,
             crop_pending: false,
@@ -1035,7 +1131,7 @@ impl App {
             connected: false,
             problem: None,
             dirty: true,
-            update: std::sync::Arc::new(std::sync::Mutex::new(update::State::None)),
+            update: updater,
             public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
             stream_h265: false,
             stream_size: (0, 0),
@@ -1056,6 +1152,8 @@ impl App {
             present_mouse_at: Instant::now(),
             present_bg_failed: None,
             present_refit: false,
+            render_fails: 0,
+            rebuilt_at: None,
             perf: leistung::Meter::default(),
             perf_text: None,
             perf_values: leistung::Werte::default(),
@@ -1068,7 +1166,8 @@ impl App {
             lost: None,
             banner: None,
             usb: Default::default(),
-            usb_logged: false,
+            usb_logged: Default::default(),
+            link: None,
             setup_check: Default::default(),
             setup_net_seen: None,
         })
@@ -1081,7 +1180,7 @@ impl App {
         l.menu = self.menu.is_some();
         l.menu_page = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.page).unwrap_or(0);
         l.menu_step = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.step).unwrap_or(0);
-        l.update = self.video.is_none() && self.update_text().is_some();
+        l.update = self.video.is_none() && self.update.text().is_some();
         l.pair = self.pair_qr.is_some();
         if self.mini {
             l.set_mini();
@@ -1205,6 +1304,12 @@ impl App {
 
     /// Grafik nach Treiber-Neustart, Standby o. Ä. neu aufbauen
     unsafe fn recover_graphics(&mut self) {
+        // klappt es nicht (Treiber noch nicht wieder da), nicht bei jedem Bild erneut versuchen
+        if self.rebuilt_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.rebuilt_at = Some(Instant::now());
+        self.render_fails = 0;
         self.settings.log("Grafik wird neu aufgebaut");
         self.gfx._target = None; // Fenster für die neue Darstellung freigeben
         let (w, h) = (self.gfx.width, self.gfx.height);
@@ -1284,7 +1389,7 @@ impl App {
             SetThreadExecutionState(flags);
         }
         // Update-Setup läuft: App beenden, damit es die Dateien ersetzen kann
-        if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Installing) {
+        if self.update.installing() {
             self.running = false;
             return Ok(());
         }
@@ -1329,10 +1434,10 @@ impl App {
             return Ok(());
         }
 
-        // Monitor/DPI hatte sich im minimierten Zustand geändert: Präsentation jetzt neu einpassen
+        // Monitor/DPI hatte sich im minimierten Zustand geändert: Vollbild/Präsentation jetzt neu einpassen
         if self.present_refit {
             self.present_refit = false;
-            if self.present {
+            if self.present || self.fullscreen {
                 self.present_fit()?;
             }
         }
@@ -1373,7 +1478,10 @@ impl App {
                 // Fehler nicht die ganze App beenden lassen: protokollieren und weitermachen
                 self.settings.log(&format!("Fehler: {e}"));
                 let code = e.code();
-                if code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET || code == D2DERR_RECREATE_TARGET {
+                let lost = code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET || code == D2DERR_RECREATE_TARGET;
+                // auch andere Grafikfehler dürfen kein eingefrorenes Fenster hinterlassen
+                let stuck = self.render_fails >= RENDER_FAILS && self.rebuilt_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10));
+                if lost || stuck {
                     self.recover_graphics();
                 }
                 errors.retain(|t| t.elapsed() < Duration::from_secs(5));
@@ -1408,12 +1516,24 @@ impl App {
             self.lost = None;
             self.dirty = true;
         }
-        let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
+        let cable = kabel::switch();
+        if let Some(m) = self.menu.as_mut().filter(|m| m.cable != cable) {
+            m.cable = cable;
+            self.dirty = true;
+        }
+        if let Some(note) = kabel::take_note() {
+            self.settings.log(&format!("Kabel ohne Hotspot: {note}"));
+            if let Some(m) = self.menu.as_mut() {
+                m.note = note.into();
+                self.dirty = true;
+            }
+        }
+        let usb = self.usb.get();
         if usb != self.usb_logged {
             self.usb_logged = usb;
-            self.settings.log(if usb { "iPhone-Hotspot per USB-Kabel erkannt" } else { "USB-Hotspot nicht mehr da" });
+            self.settings.log(usb.log_text());
             self.h265_check = true;
-            if !usb {
+            if usb != Cable::Ready {
                 self.need_hevc = false;
             }
             self.dirty = true;
@@ -1544,8 +1664,10 @@ impl App {
     fn step_fx(&mut self, dt: f32) -> bool {
         let l = self.layout();
         let hovered = if self.hover { l.button_at(self.mouse.0, self.mouse.1) } else { None };
+        let pulse = self.pulse_on();
         let f = &mut self.fx;
-        let mut busy = false;
+        // Wellen laufen endlos, solange sie sichtbar sind
+        let mut busy = f.pulse.step(pulse as u8 as f32, dt, 0.6, 1.0) || pulse;
         for (i, b) in ui::BUTTONS_ALL.iter().enumerate() {
             busy |= f.hover[i].step((hovered == Some(*b)) as u8 as f32, dt, 0.28, 1.0);
             let down = self.pressed == Some(*b) && hovered == Some(*b);
@@ -1557,6 +1679,7 @@ impl App {
         busy |= f.collapse.step(self.collapsed as u8 as f32, dt, 0.42, 0.86);
         busy |= f.pause.step(self.paused as u8 as f32, dt, 0.32, 0.8);
         busy |= f.volume.step(if self.muted { 0.0 } else { self.volume }, dt, 0.25, 1.0);
+        busy |= f.page.step(1.0, dt, 0.36, 0.95);
         busy |= f.intro.step(1.0, dt, 0.6, 0.78);
         // Videobild: beim ersten Bild einblenden, beim Trennen sofort zurück
         if self.video.is_some() {
@@ -1716,15 +1839,19 @@ impl App {
                 self.dirty = true;
             }
             Input::Click(x, y) => {
-                self.pressed = None;
+                let pressed = self.pressed.take();
                 self.tip = None;
                 let l = self.layout();
                 if l.mini_exit_hit(x, y) {
                     self.exit_mini()?;
                 } else if l.update_rect().is_some_and(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-                    self.start_update();
+                    self.update.install();
                 } else if let Some(b) = l.button_at(x, y) {
-                    self.press(b)?;
+                    // nur, wenn die Maustaste auch auf diesem Knopf gedrückt wurde: woanders gedrückt und
+                    // hier losgelassen (oder das Fenster änderte sich dazwischen) ist kein Klick
+                    if pressed == Some(b) {
+                        self.press(b)?;
+                    }
                 } else if self.pair_qr.is_some() && self.menu.is_none() {
                     // Klick aufs Handy (QR-Code, ×, daneben) bricht das Koppeln ab
                     self.cancel_pairing();
@@ -1764,10 +1891,9 @@ impl App {
             Input::Key(_, _, true) if self.menu.as_ref().is_some_and(|m| m.capture) => {}
             Input::Key(vk, _, true) if VIRTUAL_KEY(vk) == VK_ESCAPE => {}
             Input::Key(vk, mods, true) if (mods, vk) == self.settings.mini_key || (mods, vk) == self.settings.present_key => {}
-            Input::Key(vk, _, _) if self.menu.as_ref().is_some_and(|m| m.page == 1) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
-                if let Some(m) = self.menu.as_mut() {
-                    m.page = 0;
-                }
+            // Unterseite: Esc geht zurück zur Übersicht
+            Input::Key(vk, _, _) if self.menu.as_ref().is_some_and(|m| m.page != 0 && m.page != ui::PAGE_SETUP) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
+                self.menu_page(0)
             }
             Input::Key(vk, _, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.close_menu(),
             Input::Key(vk, _, _) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
@@ -1800,10 +1926,13 @@ impl App {
             }
             Input::Wheel(x, y, delta, _) => {
                 if self.layout().button_at(x, y) == Some(Button::Volume) {
-                    self.volume = (self.volume + delta as f32 / 120.0 * 0.05).clamp(0.0, 1.0);
-                    self.muted = false;
-                    self.apply_volume();
+                    self.change_volume(delta as f32 / 120.0 * 0.05);
                 }
+            }
+            // Pfeil hoch / runter: lauter / leiser (gehalten läuft es weiter)
+            Input::Key(vk, 0, _) if matches!(VIRTUAL_KEY(vk), VK_UP | VK_DOWN) => {
+                self.change_volume(if VIRTUAL_KEY(vk) == VK_UP { 0.05 } else { -0.05 });
+                self.show_toast(format!("{} {:.0} %", tr("Lautstärke", "Volume"), self.volume * 100.0));
             }
             Input::Key(vk, mods, repeat) if mods & settings::MOD_CTRL != 0 && mods & settings::MOD_ALT == 0 => match VIRTUAL_KEY(vk) {
                 // Strg + 0: Fenstergröße zurücksetzen, Strg + F: an Bildschirm anpassen, Strg + Komma: Einstellungen
@@ -1858,27 +1987,22 @@ impl App {
                 self.scale = dpi as f32 / 96.0;
                 self.phone_w *= self.scale / old;
                 self.mini_w *= self.scale / old;
-                if self.present {
-                    // Präsentationsmodus: wieder den ganzen Monitor füllen (die Handygröße folgt von selbst);
+                self.saved_pw *= self.scale / old;
+                if self.present || self.fullscreen {
+                    // Vollbild/Präsentation: wieder den ganzen Monitor füllen (die Handygröße folgt von selbst);
                     // minimiert erst beim Wiederherstellen (kein SetWindowPos auf ein minimiertes Fenster)
                     self.present_saved.1 *= self.scale / old;
-                    if IsIconic(self.hwnd).as_bool() {
-                        self.present_refit = true;
-                    } else {
-                        self.present_fit()?;
-                    }
+                    self.refit_monitor()?;
                 } else {
                     SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE)?;
                     self.apply_pending_resize()?;
                 }
             }
             Input::DisplayChanged => {
-                if self.present {
-                    if IsIconic(self.hwnd).as_bool() {
-                        self.present_refit = true;
-                    } else {
-                        self.present_fit()?;
-                    }
+                if self.present || self.fullscreen {
+                    self.refit_monitor()?;
+                } else {
+                    self.keep_reachable()?;
                 }
             }
             Input::MoveEnd if self.mini => self.save_mini(),
@@ -1895,86 +2019,6 @@ impl App {
             }
         }
         Ok(())
-    }
-
-    /// Text des Update-Knopfs, falls einer gezeigt wird
-    fn update_text(&self) -> Option<String> {
-        match &*self.update.lock().ok()? {
-            update::State::Available(v, _) if english() => Some(format!("Install update {v}")),
-            update::State::Available(v, _) => Some(format!("Update auf {v} installieren")),
-            update::State::Downloading(v) if english() => Some(format!("Downloading update {v} …")),
-            update::State::Downloading(v) => Some(format!("Update {v} wird geladen …")),
-            update::State::Installing => Some(tr("Update wird installiert …", "Installing update …").into()),
-            update::State::Failed(_) => Some(tr("Update fehlgeschlagen – nochmal versuchen", "Update failed – try again").into()),
-            update::State::None => None,
-        }
-    }
-
-    /// Im Hintergrund auf GitHub nach einer neuen Version suchen
-    fn check_for_update(&self) {
-        let shared = self.update.clone();
-        let wake = self.wake.0 as isize;
-        let log_dir = self.settings.dir.clone();
-        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-            std::thread::sleep(Duration::from_secs(3)); // Start nicht ausbremsen
-            let msg = match update::check() {
-                Ok(Some((v, url))) => {
-                    if let Ok(mut s) = shared.lock() {
-                        *s = update::State::Available(v.clone(), url);
-                    }
-                    format!("Update verfügbar: {v} (installiert: {})", update::VERSION)
-                }
-                Ok(None) => format!("Version {} ist aktuell", update::VERSION),
-                Err(e) => format!("Update-Prüfung: {e}"),
-            };
-            log_line(&log_dir, &msg);
-            unsafe {
-                let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
-            }
-        });
-    }
-
-    /// Update herunterladen und installieren (App beendet sich, Setup startet sie neu)
-    fn start_update(&mut self) {
-        let url = match &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
-            update::State::Available(_, u) => Some(u.clone()),
-            _ => None,
-        };
-        let Some(url) = url else {
-            // nach einem Fehler: erneut suchen
-            if matches!(&*self.update.lock().unwrap_or_else(|e| e.into_inner()), update::State::Failed(_)) {
-                if let Ok(mut s) = self.update.lock() {
-                    *s = update::State::None;
-                }
-                self.check_for_update();
-            }
-            return;
-        };
-        let version = match &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
-            update::State::Available(v, _) => v.clone(),
-            _ => String::new(),
-        };
-        if let Ok(mut s) = self.update.lock() {
-            *s = update::State::Downloading(version.clone());
-        }
-        self.settings.log(&format!("Update {version} wird geladen"));
-        let shared = self.update.clone();
-        let wake = self.wake.0 as isize;
-        let log_dir = self.settings.dir.clone();
-        let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-            let r = update::download_and_run(&url);
-            let (state, msg) = match r {
-                Ok(()) => (update::State::Installing, "Update-Setup gestartet".to_string()),
-                Err(e) => (update::State::Failed(e.clone()), format!("Update fehlgeschlagen: {e}")),
-            };
-            log_line(&log_dir, &msg);
-            if let Ok(mut s) = shared.lock() {
-                *s = state;
-            }
-            unsafe {
-                let _ = SetEvent(HANDLE(wake as *mut core::ffi::c_void));
-            }
-        });
     }
 
     /// Klick im Einstellungsmenü
@@ -2051,9 +2095,7 @@ impl App {
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
-                        if self.settings.updates {
-                            self.check_for_update();
-                        }
+                        self.update.set_enabled(self.settings.updates);
                     }
                     _ => restart = false,
                 }
@@ -2097,6 +2139,15 @@ impl App {
                     }
                 }
             }
+            CableHelper => {
+                self.finish_name_edit(true);
+                self.settings.log("Kabel ohne Hotspot: Umschalten angefragt");
+                let note = kabel::toggle();
+                if let Some(m) = self.menu.as_mut() {
+                    m.note = note.into();
+                    m.cable = kabel::switch();
+                }
+            }
             FitScreen => {
                 self.finish_name_edit(true);
                 self.fit_screen()?;
@@ -2105,19 +2156,11 @@ impl App {
                 self.finish_name_edit(true);
                 self.reset_size()?;
             }
-            Shortcuts => {
+            Page(p) => {
                 self.finish_name_edit(true);
-                if let Some(m) = self.menu.as_mut() {
-                    m.page = 1;
-                    m.hovered = None;
-                }
+                self.menu_page(p);
             }
-            Back => {
-                if let Some(m) = self.menu.as_mut() {
-                    m.page = 0;
-                    m.hovered = None;
-                }
-            }
+            Back => self.menu_page(0),
             Forget => {
                 let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
                 self.settings.log("gekoppelte Geräte vergessen");
@@ -2184,6 +2227,18 @@ impl App {
         Ok(())
     }
 
+    /// Im offenen Menü auf eine andere Seite blättern (mit Übergang)
+    fn menu_page(&mut self, page: u8) {
+        if let Some(m) = self.menu.as_mut().filter(|m| m.page != page) {
+            m.from = m.page;
+            m.page = page;
+            m.hovered = None;
+            m.note = String::new();
+            self.fx.page.snap(0.0);
+            self.dirty = true;
+        }
+    }
+
     /// Menü schließen. Die Einrichtungshilfe gilt danach als gesehen.
     fn close_menu(&mut self) {
         if self.menu.as_ref().is_some_and(|m| m.page == 2) && !self.settings.setup_done {
@@ -2203,6 +2258,7 @@ impl App {
             note: String::new(),
             hovered: None,
             page: 0,
+            from: 0,
             mini_key: key_name(self.settings.mini_key),
             capture: false,
             present_key: key_name(self.settings.present_key),
@@ -2212,6 +2268,7 @@ impl App {
             net_name: String::new(),
             fw_ok: None,
             airplay_name: self.settings.name.clone(),
+            cable: kabel::switch(),
             android_paused: self.android.as_ref().is_some_and(|a| a.paused()),
         }
     }
@@ -2232,7 +2289,8 @@ impl App {
             let _ = self.exit_mini();
         }
         let mut m = self.menu.take().unwrap_or_else(|| self.new_menu());
-        m.page = 2;
+        m.from = ui::PAGE_SETUP;
+        m.page = ui::PAGE_SETUP;
         m.step = 0;
         m.hovered = None;
         m.capture = false;
@@ -2273,7 +2331,8 @@ impl App {
         }
         let public = self.public_net.lock().ok().and_then(|n| n.clone());
         extra.push(format!("Netzwerk öffentlich: {}", public.as_deref().unwrap_or("nein")));
-        extra.push(format!("iPhone per USB-Hotspot: {}", if self.usb.load(std::sync::atomic::Ordering::Relaxed) { "ja" } else { "nein" }));
+        extra.push(format!("USB-Kabel: {}", self.usb.get().log_text()));
+        extra.push(format!("Kabel ohne Hotspot: {}", if kabel::switch() == kabel::Switch::On { "an" } else { "aus" }));
         extra.push(format!("Android-Werkzeuge: {}", if self.android.is_some() { "ja" } else { "nein" }));
         extra.push(format!("Verbunden: {} ({})", if self.connected { "ja" } else { "nein" }, self.client_name.as_deref().unwrap_or("-")));
         extra.push(format!("H.265 verfügbar: {}", if decoder::hevc_available() { "ja" } else { "nein" }));
@@ -2565,6 +2624,45 @@ impl App {
         self.apply_pending_resize()
     }
 
+    /// Auflösung/Skalierung geändert, während das Fenster den ganzen Monitor füllt: neu einpassen
+    /// (minimiert erst beim Wiederherstellen)
+    unsafe fn refit_monitor(&mut self) -> Result<()> {
+        if IsIconic(self.hwnd).as_bool() {
+            self.present_refit = true;
+            return Ok(());
+        }
+        self.present_fit()
+    }
+
+    /// Monitor abgesteckt oder Auflösung verkleinert: Liegt die Fenstermitte auf keinem Monitor mehr, das Fenster
+    /// auf den nächsten holen (es hat keine Titelleiste, an der man es sonst zurückziehen könnte)
+    unsafe fn keep_reachable(&mut self) -> Result<()> {
+        let mut rc = RECT::default();
+        if IsIconic(self.hwnd).as_bool() || GetWindowRect(self.hwnd, &mut rc).is_err() {
+            return Ok(());
+        }
+        let center = POINT { x: (rc.left + rc.right) / 2, y: (rc.top + rc.bottom) / 2 };
+        if !MonitorFromPoint(center, MONITOR_DEFAULTTONULL).is_invalid() {
+            return Ok(());
+        }
+        self.settings.log("Fenster lag außerhalb der Monitore, wird zurückgeholt");
+        if self.mini {
+            return self.resize_mini();
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return Ok(());
+        }
+        self.clamp_to_screen();
+        let work = mi.rcWork;
+        let (w, h) = self.window_size_for(self.landscape);
+        let (x, y) = Layout::centered_pos(self.scale, (work.left, work.top, work.right, work.bottom), w, h);
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
+        self.apply_pending_resize()?;
+        self.save_window();
+        Ok(())
+    }
+
     /// Präsentationsmodus fortschreiben: Handygröße, Hinweis, Mauszeiger. Gibt zurück, ob noch etwas läuft.
     unsafe fn step_present(&mut self, dt: f32) -> bool {
         if !self.present {
@@ -2646,6 +2744,10 @@ impl App {
         v.buffer_ms = self.smooth_ns() as f32 / 1e6;
         v.hevc = self.decoder.as_ref().map(|d| d.is_hevc());
         v.hardware = self.decoder.as_ref().map(|d| d.hardware());
+        v.link = self.link.filter(|_| !self.android_on).map(|l| match l {
+            airplay::Link::Network => tr("WLAN/LAN", "Wi-Fi/LAN"),
+            airplay::Link::Usb | airplay::Link::Unplugged => "USB",
+        });
         v.en = english();
         v.size = self.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0));
         // Werte auf die angezeigte Genauigkeit runden: kleine Schwankungen erzeugen keinen neuen Text
@@ -2655,7 +2757,7 @@ impl App {
             && shown(v.fps) == shown(old.fps)
             && shown(v.gap_ms) == shown(old.gap_ms)
             && v.buffer_ms.round() == old.buffer_ms.round()
-            && (v.hevc, v.hardware, v.size, v.en) == (old.hevc, old.hardware, old.size, old.en);
+            && (v.hevc, v.hardware, v.link, v.size, v.en) == (old.hevc, old.hardware, old.link, old.size, old.en);
         if !same {
             self.perf_values = v;
             self.perf_text = Some(leistung::text(&v));
@@ -2945,8 +3047,9 @@ impl App {
                     }
                     self.set_android(false);
                     self.pair_note = Some((
+                        ui::WaitIcon::Android,
                         tr("Android getrennt", "Android disconnected").into(),
-                        tr("Neu einstecken oder Einstellungen →\n„Android wieder verbinden“", "Plug in again or Settings →\n“Reconnect Android”").into(),
+                        tr("Neu einstecken oder Einstellungen → Verbindung →\n„Android wieder verbinden“", "Plug in again or Settings → Connection →\n“Reconnect Android”").into(),
                         Instant::now(),
                     ));
                     self.on_disconnected();
@@ -2970,7 +3073,124 @@ impl App {
         Ok(())
     }
 
+    /// Was der Warte-Bildschirm gerade zeigt (`audio_now`: es kommt gerade Ton an)
+    fn wait_screen(&self, audio_now: bool) -> ui::Wait {
+        use ui::{Wait, WaitIcon::*};
+        let name = &self.settings.name;
+        let en = english();
+        let steps = vec![
+            tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
+            tr("Bildschirmsynchronisierung", "Screen Mirroring").to_string(),
+            if en { format!("Choose “{name}”") } else { format!("„{name}“ auswählen") },
+        ];
+        if let Some(p) = &self.problem {
+            return Wait::new(Warning, tr("Problem", "Problem"), p.clone());
+        }
+        if self.connected {
+            let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
+            let cable = matches!(self.link, Some(airplay::Link::Usb | airplay::Link::Unplugged));
+            return if self.stalled {
+                Wait::new(
+                    Warning,
+                    tr("Verbindung unterbrochen", "Connection interrupted"),
+                    match (en, cable) {
+                        (true, true) => format!("Waiting for {who} …\nIs the cable plugged in?"),
+                        (true, false) => format!("Waiting for {who} …\nIs the Wi-Fi back?"),
+                        (false, true) => format!("Warte auf {who} …\nSteckt das Kabel noch?"),
+                        (false, false) => format!("Warte auf {who} …\nIst das WLAN wieder da?"),
+                    },
+                )
+            } else if audio_now {
+                Wait::new(Audio, if en { format!("Audio from {who}") } else { format!("Ton von {who}") }, tr("Es wird nur Ton übertragen", "Only audio is being streamed"))
+            } else if self.audio_session {
+                Wait::new(
+                    Audio,
+                    if en { format!("Connected to {who}") } else { format!("Verbunden mit {who}") },
+                    tr("Ton pausiert. Warte auf Bild oder Ton …", "Audio paused. Waiting for picture or sound …"),
+                )
+            } else {
+                Wait::new(Mirror, if en { format!("Connecting to {who} …") } else { format!("Verbinde mit {who} …") }, tr("Gleich geht's los", "Almost there"))
+            };
+        }
+        if let Some((icon, title, t, _)) = self.pair_note.as_ref().filter(|(_, _, _, at)| at.elapsed() < Duration::from_secs(10)) {
+            return Wait::new(*icon, title.clone(), t.clone());
+        }
+        if let Some((who, _)) = self.lost.as_ref().filter(|_| self.lost_android) {
+            return Wait::new(
+                Warning,
+                tr("Verbindung verloren", "Connection lost"),
+                if en { format!("Plug in {who} or check the Wi-Fi.\nSynqX then reconnects by itself.") } else { format!("{who} einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst.") },
+            );
+        }
+        if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
+            // Verbindung ging unterwegs verloren (WLAN weg): SynqX ist sofort wieder bereit
+            let title = if self.link == Some(airplay::Link::Unplugged) { tr("Kabel abgezogen", "Cable unplugged") } else { tr("Verbindung verloren", "Connection lost") };
+            return Wait::new(Warning, title, if en { format!("Reconnect {who} any time") } else { format!("{who} kann sich sofort wieder verbinden") })
+                .with_steps(steps);
+        }
+        if let Some(n) = &self.notice {
+            return Wait::new(Android, tr("Android-Handy", "Android phone"), n.clone());
+        }
+        if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
+            return Wait::new(
+                Warning,
+                tr("Netzwerk steht auf „Öffentlich“", "Network is set to “Public”"),
+                if en { format!("Your device may not find this PC on “{net}”.") } else { format!("In „{net}“ findet das Gerät den PC evtl. nicht.") },
+            )
+            .with_steps(vec![
+                tr("Windows: Netzwerk und Internet", "Windows: Network & internet").into(),
+                tr("Eigenschaften", "Properties").into(),
+                tr("„Privates Netzwerk“ wählen", "Choose “Private network”").into(),
+            ]);
+        }
+        if self.bridge.is_none() {
+            return Wait::new(Mirror, tr("Starte …", "Starting …"), "");
+        }
+        if self.need_hevc {
+            // iPhone schickt H.265 (per USB-Kabel ab iOS 27), dieser PC kann es nicht abspielen
+            return Wait::new(
+                Warning,
+                tr("iPhone schickt H.265", "iPhone sends H.265"),
+                tr(
+                    "„HEVC-Videoerweiterungen“ aus dem Microsoft Store installieren\noder ohne Kabel per WLAN verbinden",
+                    "Install “HEVC Video Extensions” from the Microsoft Store\nor connect without cable over Wi-Fi",
+                ),
+            );
+        }
+        match self.usb.get() {
+            Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
+            Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
+            // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
+            plugged @ (Cable::Plugged { device, .. } | Cable::Helper { device, .. }) => {
+                let who = if device == Device::IPad { "iPad" } else { "iPhone" };
+                Wait::new(Usb, if en { format!("Waiting for {who} …") } else { format!("Warte auf {who} …") }, plugged.hint(true).unwrap_or_default())
+            }
+        }
+        .with_steps(steps)
+    }
+
+    /// Wellen um das Symbol des Warte-Bildschirms: nur wenn jemand hinschaut (Maus über dem Fenster) oder gerade
+    /// eine Verbindung entsteht. Sonst zeichnet SynqX im Leerlauf nichts und braucht keinen Strom.
+    fn pulse_on(&self) -> bool {
+        self.video.is_none()
+            && self.pin.is_none()
+            && self.pair_qr.is_none()
+            && self.menu.is_none()
+            && !self.mini
+            && self.problem.is_none()
+            && !self.stalled
+            && self.animate
+            && (self.hover || self.connected && !self.audio_session)
+    }
+
+    /// Fenster zeichnen; zählt Fehler in Folge (siehe `RENDER_FAILS`)
     unsafe fn render(&mut self, new_frame: bool) -> Result<()> {
+        let r = self.draw_window(new_frame);
+        self.render_fails = if r.is_ok() { 0 } else { self.render_fails.saturating_add(1) };
+        r
+    }
+
+    unsafe fn draw_window(&mut self, new_frame: bool) -> Result<()> {
         let layout = self.layout();
         // Trefferprüfung von Windows (WM_NCHITTEST) immer mit dem gezeichneten Stand füttern,
         // sonst greift z. B. nach dem Seitenwechsel im Menü noch die alte Menügröße
@@ -2980,88 +3200,7 @@ impl App {
         if audio_now && self.video.is_none() {
             self.audio_session = true;
         }
-        let name = &self.settings.name;
-        let message = if let Some(p) = &self.problem {
-            (tr("Problem", "Problem").to_string(), p.clone())
-        } else if self.connected {
-            let who = self.client_name.clone().unwrap_or_else(|| "iPhone".into());
-            let en = english();
-            if self.stalled {
-                if en {
-                    ("Connection interrupted".to_string(), format!("Waiting for {who} …\nIs the Wi-Fi back?"))
-                } else {
-                    ("Verbindung unterbrochen".to_string(), format!("Warte auf {who} …\nIst das WLAN wieder da?"))
-                }
-            } else if audio_now {
-                if en {
-                    (format!("Audio from {who}"), "Only audio is being streamed".to_string())
-                } else {
-                    (format!("Ton von {who}"), "Es wird nur Ton übertragen".to_string())
-                }
-            } else if self.audio_session {
-                if en {
-                    (format!("Connected to {who}"), "Audio paused. Waiting for picture or sound …".to_string())
-                } else {
-                    (format!("Verbunden mit {who}"), "Ton pausiert. Warte auf Bild oder Ton …".to_string())
-                }
-            } else if en {
-                (format!("Connecting to {who} …"), "Almost there".to_string())
-            } else {
-                (format!("Verbinde mit {who} …"), "Gleich geht's los".to_string())
-            }
-        } else if let Some((title, t, _)) = self.pair_note.as_ref().filter(|(_, _, at)| at.elapsed() < Duration::from_secs(10)) {
-            (title.clone(), t.clone())
-        } else if let Some((who, _)) = self.lost.as_ref().filter(|_| self.lost_android) {
-            if english() {
-                ("Connection lost".to_string(), format!("Plug in {who} or check the Wi-Fi.\nSynqX then reconnects by itself"))
-            } else {
-                ("Verbindung verloren".to_string(), format!("{who} einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst"))
-            }
-        } else if let Some((who, _)) = self.lost.as_ref().filter(|_| self.bridge.is_some()) {
-            // Verbindung ging unterwegs verloren (WLAN weg): SynqX ist sofort wieder bereit
-            if english() {
-                ("Connection lost".to_string(), format!("SynqX is ready again.\nOn {who}: Screen Mirroring → {name}"))
-            } else {
-                ("Verbindung verloren".to_string(), format!("SynqX ist wieder bereit.\nAm {who}: Bildschirmsynchronisierung → {name}"))
-            }
-        } else if let Some(n) = &self.notice {
-            (tr("Android-Handy", "Android phone").to_string(), n.clone())
-        } else if let Some(net) = self.bridge.as_ref().and(self.public_net.lock().ok()).and_then(|n| n.clone()) {
-            if english() {
-                (
-                    "Network is set to “Public”".to_string(),
-                    format!("On “{net}” your device may not find the PC.\nWindows Settings → Network & internet → Properties → Private network"),
-                )
-            } else {
-                (
-                    "Netzwerk steht auf „Öffentlich“".to_string(),
-                    format!("In „{net}“ findet dein Gerät den PC evtl. nicht.\nWindows-Einstellungen → Netzwerk und Internet → Eigenschaften → Privates Netzwerk"),
-                )
-            }
-        } else if self.bridge.is_some() && self.need_hevc {
-            // iPhone schickt H.265 (per USB-Kabel ab iOS 27), dieser PC kann es nicht abspielen
-            if english() {
-                (
-                    "iPhone sends H.265".to_string(),
-                    "Install “HEVC Video Extensions” from the Microsoft Store\nor connect without cable over Wi-Fi".to_string(),
-                )
-            } else {
-                (
-                    "iPhone schickt H.265".to_string(),
-                    "„HEVC-Videoerweiterungen“ aus dem Microsoft Store installieren\noder ohne Kabel per WLAN verbinden".to_string(),
-                )
-            }
-        } else if self.bridge.is_some() {
-            let usb = self.usb.load(std::sync::atomic::Ordering::Relaxed);
-            match (english(), usb) {
-                (true, false) => ("Waiting for device …".to_string(), format!("Control Center → Screen Mirroring → {name}")),
-                (false, false) => ("Warte auf Gerät …".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}")),
-                (true, true) => ("iPhone connected via USB".to_string(), format!("Control Center → Screen Mirroring → {name}\nThe picture comes over the cable")),
-                (false, true) => ("iPhone per USB-Kabel erkannt".to_string(), format!("Kontrollzentrum → Bildschirmsynchronisierung → {name}\nDas Bild kommt übers Kabel")),
-            }
-        } else {
-            (tr("Starte …", "Starting …").to_string(), String::new())
-        };
+        let wait = self.wait_screen(audio_now);
         let fx = self.fx.values();
         let state = ui::DrawState {
             fx,
@@ -3079,9 +3218,10 @@ impl App {
             video: self.video.as_ref().map(|v| (&v.bitmap, v.width, v.height)),
             crop: self.crop,
             menu: self.menu.as_ref().or(self.menu_ghost.as_ref().filter(|_| fx.menu > 0.01)),
-            message,
+            wait,
+            time: self.started.elapsed().as_secs_f32(),
             pin: if self.video.is_none() { self.pin.as_ref().map(|p| p.0.clone()) } else { None },
-            update: if self.video.is_none() { self.update_text() } else { None },
+            update: if self.video.is_none() { self.update.text() } else { None },
             update_hover: layout.update_rect().is_some_and(|r| {
                 let (x, y) = self.mouse;
                 x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
@@ -3108,8 +3248,10 @@ impl App {
         }
         let dc = &self.gfx.dc;
         dc.BeginDraw();
-        ui::draw(dc, &self.gfx.dwrite, &layout, &state)?;
+        // EndDraw auch nach einem Fehler, sonst scheitert jedes weitere Bild
+        let drawn = ui::draw(dc, &self.gfx.dwrite, &layout, &state);
         dc.EndDraw(None, None)?;
+        drawn?;
         // Neues Videobild: sofort abgeben, nicht auf V-Sync warten
         let sync = if new_frame { 0 } else { 1 };
         self.gfx.swapchain.Present(sync, DXGI_PRESENT(0)).ok()?;
@@ -3167,7 +3309,7 @@ impl App {
     /// verbunden ist (iOS 27 schickt dort nur H.265) oder wenn das iPhone es schon einmal verlangt hat –
     /// aber nur, wenn dieser PC H.265 abspielen kann.
     fn offer_h265(&self) -> bool {
-        let wanted = self.settings.h265 || self.want_h265 || self.usb.load(std::sync::atomic::Ordering::Relaxed);
+        let wanted = self.settings.h265 || self.want_h265 || self.usb.get() == Cable::Ready;
         wanted && !self.hevc_broken && decoder::hevc_available()
     }
 
@@ -3302,6 +3444,13 @@ impl App {
         let _ = MsgWaitForMultipleObjects(Some(&[self.wake]), false, timeout, QS_ALLINPUT);
     }
 
+    /// Lauter (+) oder leiser (−), hebt „stumm“ auf
+    fn change_volume(&mut self, by: f32) {
+        self.volume = (self.volume + by).clamp(0.0, 1.0);
+        self.muted = false;
+        self.apply_volume();
+    }
+
     fn apply_volume(&self) {
         self.player.set_volume(if self.muted { 0.0 } else { self.volume });
     }
@@ -3421,6 +3570,11 @@ impl App {
         self.vq.front().map(|(r, a, _)| self.play_time(*r, *a))
     }
 
+    /// Grafikkarte nicht mehr da (Treiber-Neustart)? Dann liegt ein Decoder-Fehler nicht am Videoformat.
+    unsafe fn device_lost(&self) -> bool {
+        self.gfx.d3d.GetDeviceRemovedReason().is_err()
+    }
+
     unsafe fn decode_packet(&mut self, data: &[u8]) -> Option<decoder::Frame> {
         if self.decoder.is_none() {
             if self.decoder_failed {
@@ -3435,6 +3589,10 @@ impl App {
                     ));
                     self.decoder = Some(d);
                 }
+                Err(_) if self.device_lost() => {
+                    self.recover_graphics();
+                    return None;
+                }
                 Err(e) => {
                     self.decoder_failed = true;
                     self.settings.log(&format!("Video-Decoder: {e}"));
@@ -3446,6 +3604,7 @@ impl App {
                         self.bridge = None;
                         self.on_disconnected();
                         self.pair_note = Some((
+                            ui::WaitIcon::Warning,
                             tr("H.265 geht hier nicht", "H.265 does not work here").into(),
                             tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
                             Instant::now(),
@@ -3467,6 +3626,10 @@ impl App {
                 Some(f)
             }
             Ok(None) => None,
+            Err(_) if self.device_lost() => {
+                self.recover_graphics();
+                None
+            }
             Err(e) => {
                 self.settings.log(&format!("Dekodierfehler: {e}"));
                 if self.dec_recovery.error(Instant::now()) {
@@ -3538,7 +3701,7 @@ impl App {
                         match a.pairing() {
                             android::Pairing::Done(t) | android::Pairing::Failed(t) => {
                                 self.settings.log(&format!("Android: {t}"));
-                                self.pair_note = Some((tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
+                                self.pair_note = Some((ui::WaitIcon::Android, tr("Android kabellos", "Android wireless").into(), t, Instant::now()));
                                 self.pair_qr = None;
                                 a.cancel_pairing();
                             }
@@ -3556,6 +3719,7 @@ impl App {
                         self.settings.log("iPhone verlangt H.265, AirPlay-Dienst startet mit H.265 neu");
                         self.want_h265 = true;
                         self.pair_note = Some((
+                            ui::WaitIcon::Warning,
                             tr("Umstellung auf H.265", "Switching to H.265").into(),
                             tr("Das iPhone schickt H.265. Bitte am iPhone neu verbinden.", "The iPhone sends H.265. Please reconnect on the iPhone.").into(),
                             Instant::now(),
@@ -3571,6 +3735,14 @@ impl App {
                     self.bridge = None;
                     self.on_disconnected();
                     self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+                }
+                airplay::Event::Link(l) => {
+                    self.settings.log(match l {
+                        airplay::Link::Usb => "Verbindung über USB-Kabel (Persönlicher Hotspot)",
+                        airplay::Link::Network => "Verbindung über WLAN/LAN",
+                        airplay::Link::Unplugged => "USB-Kabel abgezogen oder Hotspot aus",
+                    });
+                    self.link = Some(l);
                 }
                 airplay::Event::Connected => self.connected = true,
                 airplay::Event::Stall(on) => {
@@ -3590,7 +3762,7 @@ impl App {
                     let lost = self.stalled.then(|| self.client_name.clone().unwrap_or_else(|| "iPhone".into()));
                     self.on_disconnected();
                     if let Some(who) = lost {
-                        self.settings.log("Verbindung verloren (WLAN?), warte auf neue Verbindung");
+                        self.settings.log("Verbindung verloren, warte auf neue Verbindung");
                         self.lost = Some((who, Instant::now()));
                         self.lost_android = from_android;
                     }
@@ -3603,11 +3775,8 @@ impl App {
                 }
                 airplay::Event::Pin(p) => self.pin = Some((p, Instant::now())),
                 airplay::Event::Client { model, name, .. } => {
-                    self.settings.log(&format!("Gerät: {name} ({model})"));
+                    self.settings.log(&format!("{}: {name} ({model})", if from_android { "Handy" } else { "Gerät" }));
                     self.lost = None;
-                    if !from_android && self.usb.load(std::sync::atomic::Ordering::Relaxed) {
-                        self.settings.log("Verbindung über USB-Kabel (Persönlicher Hotspot)");
-                    }
                     // iPhone verbindet sich: offenes Android-Koppeln nicht im Vordergrund stehen lassen
                     if !from_android && self.pair_qr.is_some() {
                         self.cancel_pairing();
@@ -3673,7 +3842,7 @@ impl App {
                 airplay::Event::Exited(why) => self.on_bridge_exited(&why),
             }
         }
-        if self.pair_note.as_ref().is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(10)) {
+        if self.pair_note.as_ref().is_some_and(|(_, _, _, t)| t.elapsed() > Duration::from_secs(10)) {
             self.pair_note = None;
             self.dirty = true;
         }
@@ -3960,6 +4129,44 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     _ => HTCLIENT,
                 } as isize)
             }
+            WM_NCLBUTTONDOWN if wparam.0 == HTCAPTION as usize => {
+                let (mut p, mut r) = (POINT::default(), RECT::default());
+                if GetCursorPos(&mut p).is_err() || GetWindowRect(hwnd, &mut r).is_err() {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                let _ = SetForegroundWindow(hwnd);
+                DRAG.with(|d| d.set(Some(Drag::new(p, &r))));
+                SetCapture(hwnd);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE if DRAG.with(|d| d.get()).is_some() => {
+                const MK_LBUTTON: usize = 0x0001;
+                if wparam.0 & MK_LBUTTON == 0 {
+                    // Loslassen verpasst: Verschieben beenden
+                    let _ = ReleaseCapture();
+                    push(Input::MoveEnd);
+                    return LRESULT(0);
+                }
+                let (mut p, mut r) = (POINT::default(), RECT::default());
+                if let (Some(mut d), true) = (DRAG.with(|d| d.get()), GetCursorPos(&mut p).is_ok() && GetWindowRect(hwnd, &mut r).is_ok()) {
+                    if !d.moved && (p.x - d.start.x).abs() < GetSystemMetrics(SM_CXDRAG) && (p.y - d.start.y).abs() < GetSystemMetrics(SM_CYDRAG) {
+                        return LRESULT(0);
+                    }
+                    d.moved = true;
+                    DRAG.with(|c| c.set(Some(d)));
+                    let (x, y) = d.target(p, &r);
+                    let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP if DRAG.with(|d| d.get()).is_some() => {
+                let moved = DRAG.with(|d| d.take()).is_some_and(|d| d.moved);
+                let _ = ReleaseCapture();
+                if moved {
+                    push(Input::MoveEnd);
+                }
+                LRESULT(0)
+            }
             WM_NCLBUTTONDBLCLK => {
                 push(Input::DoubleClickPhone);
                 LRESULT(0)
@@ -4071,6 +4278,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_CAPTURECHANGED => {
+                DRAG.with(|d| d.set(None));
                 RESIZE.with(|r| r.set(None));
                 LRESULT(0)
             }
@@ -4134,6 +4342,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     .unwrap_or(false);
                 if on_phone {
                     push(Input::DoubleClickPhone);
+                } else {
+                    // schneller zweiter Klick auf einen Knopf zählt wie ein normaler
+                    push(Input::Down(x as f32, y as f32));
                 }
                 LRESULT(0)
             }
@@ -4305,15 +4516,6 @@ fn key_name((mods, vk): (u8, u16)) -> String {
     parts.join(" + ")
 }
 
-/// Zeile ins app.log schreiben (für Hintergrund-Threads)
-fn log_line(dir: &std::path::Path, msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app.log")) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = writeln!(f, "[{t}] {msg}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4328,6 +4530,8 @@ mod tests {
         assert!(shortcut_taken(0, VK_SPACE.0, MINI_KEY_DEFAULT));
         assert!(shortcut_taken(0, VK_F11.0, MINI_KEY_DEFAULT));
         assert!(shortcut_taken(0, VK_ESCAPE.0, MINI_KEY_DEFAULT));
+        assert!(shortcut_taken(0, VK_UP.0, MINI_KEY_DEFAULT));
+        assert!(!shortcut_taken(MOD_CTRL, VK_UP.0, MINI_KEY_DEFAULT));
         assert!(shortcut_taken(MOD_CTRL, VK_F.0, MINI_KEY_DEFAULT));
         assert!(shortcut_taken(MOD_CTRL, VK_OEM_COMMA.0, MINI_KEY_DEFAULT));
         assert!(shortcut_taken(MOD_ALT, VK_F4.0, MINI_KEY_DEFAULT));
@@ -4347,6 +4551,17 @@ mod tests {
         // ohne Strg bzw. mit Alt bleiben I und T frei
         assert!(!shortcut_taken(0, VK_I.0, MINI_KEY_DEFAULT));
         assert!(!shortcut_taken(MOD_ALT, VK_T.0, MINI_KEY_DEFAULT));
+    }
+
+    #[test]
+    fn verschieben_haelt_griffpunkt() {
+        let r = RECT { left: 100, top: 200, right: 500, bottom: 1000 };
+        let d = Drag::new(POINT { x: 200, y: 400 }, &r);
+        // Maus um (30, −50) bewegt: Fenster geht genauso weit mit
+        assert_eq!(d.target(POINT { x: 230, y: 350 }, &r), (130, 150));
+        // Fenster wurde doppelt so groß (anderer Monitor): Griffpunkt bleibt unter der Maus
+        let big = RECT { left: 100, top: 200, right: 900, bottom: 1800 };
+        assert_eq!(d.target(POINT { x: 1000, y: 1000 }, &big), (800, 600));
     }
 
     #[test]

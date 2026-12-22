@@ -20,6 +20,8 @@
  *  10  READY      name    Dienst ist im Netzwerk sichtbar
  *  11  STALL      u8      1 = seit 5 s keine Rückmeldung vom iPhone (WLAN weg?), 0 = wieder da
  *  12  NEED_H265  (leer)  iPhone will H.265 schicken, Dienst läuft aber ohne --h265 (z. B. per USB-Kabel)
+ *  14  LINK       u8      Weg der Verbindung, kommt vor CLIENT: 1 = USB-Kabel, 0 = WLAN/LAN;
+ *                         2 = USB-Kabel abgezogen, die Verbindung wird gleich beendet
  *
  * Aufruf:  airplay-bridge --name NAME --data ORDNER [--pin] [--size BxH] [--fps N]
  *
@@ -55,6 +57,7 @@
 #include "logger.h"
 #include "crypto.h"
 #include "dnssd.h"
+#include "mdnsd/mdnsd.h"
 
 enum {
     MSG_CLIENT = 1,
@@ -70,6 +73,7 @@ enum {
     MSG_STALL = 11,
     MSG_NEED_H265 = 12,
     MSG_ALIVE = 13, /* Lebenszeichen alle 2 s: die App erkennt daran, ob das Hilfsprogramm hängt */
+    MSG_LINK = 14,
 };
 
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -269,6 +273,12 @@ static bool key_known(const char *pk) {
 /* UxPlay-Callbacks                                                     */
 /* ------------------------------------------------------------------ */
 
+/* Weg der Verbindung: Adresse des zuletzt verbundenen Geräts (UxPlay meldet sie direkt vor conn_init im Log) */
+static pthread_mutex_t link_lock = PTHREAD_MUTEX_INITIALIZER;
+static char last_remote[64] = "";
+static char client_remote[64] = "";
+static volatile bool link_usb = false;
+
 static void cb_conn_init(void *cls) {
     if (__sync_add_and_fetch(&open_connections, 1) == 1) send_msg(MSG_CONNECTED, NULL, 0);
 }
@@ -301,9 +311,32 @@ static void cb_video_reset(void *cls, reset_type_t type) {
     send_msg(MSG_RESET, NULL, 0);
 }
 
+/* Angeforderte Bildgröße (--size) */
+static unsigned short size_w = 1920, size_h = 1080;
+
+/* Gemeldete Bildschirmbreite je Gerät. Bei „Auto“ (2160x2160) würde ein iPad quer verkleinert
+ * (z. B. 2360 -> 2160 Pixel), darum bekommt es 2752 (größtes iPad). Nicht 2880: Das wäre 4:3 wie
+ * manche iPads, und Fotos ließen sich nicht mehr vom ganzen Bildschirm unterscheiden.
+ * iPhones behalten die bisherige Größe. */
+static unsigned short display_width(const char *model) {
+    bool ipad = model && !strncmp(model, "iPad", 4);
+    return ipad && size_w == 2160 && size_h == 2160 ? 2752 : size_w;
+}
+
 static void cb_report_client(void *cls, char *deviceid, char *model, char *name, bool *admit) {
     logf_("Verbindungsanfrage: %s (%s) id=%s", name ? name : "?", model ? model : "?", deviceid ? deviceid : "?");
     *admit = true;
+    /* Das Gerät fragt die Bildschirmgröße (GET /info) erst nach dieser Anfrage ab */
+    unsigned short w = display_width(model);
+    raop_set_plist(raop, "width", w);
+    logf_("gemeldete Bildschirmgröße: %ux%u", w, size_h);
+    pthread_mutex_lock(&link_lock);
+    snprintf(client_remote, sizeof(client_remote), "%s", last_remote);
+    pthread_mutex_unlock(&link_lock);
+    uint8_t usb = mdnsd_peer_usb(client_remote) == 1;
+    link_usb = usb;
+    logf_("Verbindung über %s (%s)", usb ? "USB-Kabel" : "WLAN/LAN", client_remote);
+    send_msg(MSG_LINK, &usb, 1);
     char buf[1024];
     int n = snprintf(buf, sizeof(buf), "%s%c%s%c%s", model ? model : "", 0, name ? name : "", 0, deviceid ? deviceid : "");
     if (n > 0 && n < (int) sizeof(buf)) send_msg(MSG_CLIENT, buf, (uint32_t) n + 1);
@@ -371,7 +404,7 @@ static void cb_audio_set_volume(void *cls, float volume) {
 }
 
 static void cb_display_pin(void *cls, char *pin) {
-    logf_("PIN: %s", pin);
+    logf_("PIN wird angezeigt"); /* die PIN selbst nicht ins Protokoll (landet im Fehlerbericht) */
     send_msg(MSG_PIN, pin, (uint32_t) strlen(pin));
 }
 
@@ -405,6 +438,12 @@ static int log_level = LOGGER_INFO;
 
 static void cb_log(void *cls, int level, const char *msg) {
     if (level <= log_level) logf_("%s", msg);
+    if (msg && !strncmp(msg, "Remote: ", 8)) {
+        pthread_mutex_lock(&link_lock);
+        snprintf(last_remote, sizeof(last_remote), "%s", msg + 8);
+        last_remote[strcspn(last_remote, " \r\n")] = 0;
+        pthread_mutex_unlock(&link_lock);
+    }
     /* UxPlay meldet so, dass das iPhone kein H.264 schickt (iOS 27 per USB-Kabel schickt H.265),
        Feature-Bit 42 aber fehlt: App Bescheid geben, damit sie den Dienst mit H.265 neu startet */
     if (msg && strstr(msg, "SupportsScreenMultiCodec")) send_msg(MSG_NEED_H265, NULL, 0);
@@ -570,6 +609,8 @@ int main(int argc, char *argv[]) {
     snprintf(keyfile, sizeof(keyfile), "%s/server.pem", data_dir);
     if (raop_init2(raop, 1, mac, keyfile)) { logf_("raop_init2 fehlgeschlagen"); return 1; }
 
+    size_w = width;
+    size_h = height;
     raop_set_plist(raop, "width", width);
     raop_set_plist(raop, "height", height);
     raop_set_plist(raop, "refreshRate", fps);
@@ -596,10 +637,30 @@ int main(int argc, char *argv[]) {
     pthread_create(&th, NULL, stdin_watch, NULL);
 
     int tick = 0;
+    int unplugged = 0; /* Sekunden seit dem Abziehen des USB-Kabels */
     while (!quit) {
         usleep(100 * 1000);
         if (tick % 20 == 0) send_msg(MSG_ALIVE, NULL, 0);
         if (++tick % 10 == 0) {
+            mdnsd_hold(open_connections > 0);
+            /* Kabel abgezogen? Dann nicht erst 15 s auf Rückmeldungen warten. Ein Wackler (Netz nach
+             * wenigen Sekunden wieder da) darf die Verbindung aber nicht kosten. */
+            if (open_connections > 0 && link_usb && mdnsd_peer_usb(client_remote) != 1) {
+                if (++unplugged == 2 && !stalled) {
+                    stalled = 1;
+                    uint8_t v = 1;
+                    send_msg(MSG_STALL, &v, 1);
+                }
+                if (unplugged == 5) {
+                    uint8_t v = 2;
+                    logf_("USB-Kabel abgezogen oder Hotspot aus, Verbindung wird beendet");
+                    link_usb = false;
+                    send_msg(MSG_LINK, &v, 1);
+                    reset_httpd = true;
+                }
+            } else {
+                unplugged = 0;
+            }
             if (open_connections > 0) {
                 ++missed_feedback;
                 if (missed_feedback == 5 && !stalled) {

@@ -2,14 +2,51 @@
 
 ## 2.0.0
 **English**
+- **New look:** the settings are split into clear pages (picture, window & modes, general, connection, shortcuts, help)
+  in readable size. Before, everything was squeezed into one long list and scaled down to about half size.
+- The waiting screen shows an icon and the steps for connecting one below the other, also for USB, Android, sound only
+  and network problems. The PIN appears in large single digits.
+- The side bar is readable on light desktops too, with clearer icons. Pages change with a smooth transition; if
+  animations are off in Windows, the waves on the waiting screen stay off as well. Linux has the same pages.
+- Case colors have English names when the app is set to English.
 - **New: iPad support.** An iPad now appears in its own frame instead of a small picture inside a phone: 36 models from
   2017 on with real dimensions, bezels, Home button or front camera, buttons and case colors. The frame follows portrait
   and landscape, also when the iPad connects in landscape. Older and future iPads get a matching generic frame.
 - Photos and videos on the iPad are recognized separately from the full screen, so the frame keeps its shape.
+- **Sharper iPad picture in landscape:** with resolution “Auto”, SynqX asks an iPad for up to 2752 instead of 2160 pixels
+  of width. iPhones and Android phones keep their previous resolution.
 - Rotating never makes the device larger than the screen: fitted to the screen in landscape, a portrait photo used to grow
   past the top and bottom edge. It now shrinks to fit and returns to its previous size afterwards (iPhone and Android too).
+- **iPhone Duo (closed):** the camera hole no longer covers the mirrored picture. It only shows on the waiting screen, like
+  the Dynamic Island.
 - After an iPad, an unknown phone model no longer starts with the iPad's screen shape.
 - Texts in the app mention the iPad or speak of the device.
+- **The picture keeps running while you move the window.** Before, it froze until you let go of the phone.
+- **SynqX restarts itself after a crash** (if it had been running for at least a minute) and tells you to reconnect.
+- **Graphics problems heal themselves:** after a driver restart, or if drawing keeps failing, the picture output is
+  rebuilt. A driver restart can no longer switch H.265 off by mistake.
+- **SynqX no longer keeps the PC awake while it waits.** The sound device is only open while sound is playing; before,
+  it was always open, which can stop Windows from going to sleep.
+- **Safer updates:** the download is compared with the SHA256 checksum of the release before it is installed. SynqX
+  now also looks for updates every 6 hours while running, not only at start, and “try again” downloads right away.
+- **New: arrow up / down changes the volume.**
+- Full screen fits again after the resolution or scaling changes. If a monitor is unplugged, the window comes back.
+- A button only reacts if the mouse was pressed and released on it.
+- Error reports no longer contain the PIN. Log entries show date and time. Settings can no longer be lost if the app
+  is closed while saving.
+- **USB cable (Personal Hotspot) is more reliable:**
+  - The waiting screen now tells you when an iPhone or iPad is on the cable and what is still missing.
+  - Plugging in and out is noticed within about a second (before: up to 3 seconds), and the PC announces itself several
+    times. After a quick unplug and replug the PC is found again.
+  - When the cable is pulled while mirroring, SynqX notices after about 5 seconds instead of 15 and is ready again.
+  - The firewall is opened for the device on the cable only, so the hotspot network no longer has to be set to Private.
+  - Other devices on the Wi-Fi can still find the PC while an iPhone is on the cable.
+  - The AirPlay service also starts when the PC has no network at all yet.
+  - USB priority now also works on Linux.
+- **New: USB cable without Personal Hotspot (Windows 11).** iPads without cellular can now mirror over the cable too. Turn
+  it on under Settings → Connection. No third-party driver is needed. While it is on, Windows cannot import photos from
+  the device over the cable; turning it off restores everything.
+- The performance overlay (Ctrl + I) shows whether the picture comes over USB or Wi-Fi/LAN.
 - **Android connection rebuilt.** If the connection drops, the last picture stays and SynqX finds the
   phone again by itself. Pull the cable and it continues over Wi-Fi (once paired); plug it back in and it returns to USB.
 - **Android: sharper picture and cleaner sound.** The data rate is more than doubled over USB and adapts to slow Wi-Fi;
@@ -21,16 +58,56 @@
 - Android phones stay awake while mirroring and charging; their own setting is restored afterwards.
 
 **Deutsch**
+- **Neues Aussehen:** Die Einstellungen sind auf übersichtliche Seiten verteilt (Bild, Fenster & Modi, Allgemein,
+  Verbindung, Tastenkürzel, Hilfe) und gut lesbar. Bisher steckte alles in einer langen Liste, die etwa auf halbe Größe
+  verkleinert war.
+- Der Warte-Bildschirm zeigt ein Symbol und die Schritte zum Verbinden untereinander, auch bei USB, Android, reinem Ton
+  und Netzwerkproblemen. Die PIN erscheint in großen einzelnen Ziffern.
+- Die Seitenleiste ist auch auf hellem Desktop gut lesbar und hat klarere Symbole. Seiten wechseln mit weichem Übergang;
+  sind Animationen in Windows aus, bleiben auch die Wellen auf dem Warte-Bildschirm aus. Linux hat dieselben Seiten.
+- Gehäusefarben heißen auf Englisch auch englisch, wenn die App auf Englisch steht.
 - **Neu: iPad-Unterstützung.** Ein iPad erscheint jetzt in seinem eigenen Rahmen statt als kleines Bild in einem Handy:
   36 Modelle ab 2017 mit echten Maßen, Rändern, Home-Taste bzw. Frontkamera, Tasten und Gehäusefarben. Der Rahmen folgt
   Hoch- und Querformat, auch wenn das iPad schon quer verbunden wird. Ältere und künftige iPads bekommen einen
   passenden allgemeinen Rahmen.
 - Fotos und Videos am iPad werden vom ganzen Bildschirm unterschieden, der Rahmen behält dabei seine Form.
+- **Schärferes iPad-Bild im Querformat:** Bei Auflösung „Auto“ fordert SynqX vom iPad bis zu 2752 statt 2160 Pixel Breite
+  an. iPhones und Android-Handys behalten ihre bisherige Auflösung.
 - Beim Drehen wird das Gerät nie mehr größer als der Bildschirm: Quer an den Bildschirm angepasst ragte es bei einem
   Hochformat-Foto oben und unten hinaus. Jetzt wird es passend kleiner und danach wieder so groß wie vorher (gilt auch
   für iPhone und Android).
+- **iPhone Duo (zugeklappt):** Das Kameraloch verdeckt das gespiegelte Bild nicht mehr. Es ist nur noch im Warte-Bildschirm
+  zu sehen, wie die Dynamic Island.
 - Nach einem iPad startet ein unbekanntes Handy-Modell nicht mehr mit der Bildschirmform des iPads.
 - Die Texte der App nennen auch das iPad oder sprechen vom Gerät.
+- **Das Bild läuft weiter, während du das Fenster verschiebst.** Bisher stand es still, bis du das Handy losgelassen hast.
+- **SynqX startet sich nach einem Absturz selbst neu** (wenn es mindestens eine Minute lief) und bittet dich, neu zu
+  verbinden.
+- **Grafikprobleme beheben sich selbst:** Nach einem Treiber-Neustart oder wenn das Zeichnen mehrmals scheitert, wird
+  die Bildausgabe neu aufgebaut. Ein Treiber-Neustart kann H.265 nicht mehr versehentlich abschalten.
+- **SynqX hält den PC beim Warten nicht mehr wach.** Das Tongerät ist nur noch offen, solange Ton kommt; bisher war es
+  dauernd offen, das kann den Standby von Windows verhindern.
+- **Sicherere Updates:** Der Download wird vor dem Installieren mit der SHA256-Prüfsumme des Releases verglichen. SynqX
+  sucht jetzt auch im Betrieb alle 6 Stunden nach Updates, nicht nur beim Start, und „nochmal versuchen“ lädt sofort.
+- **Neu: Pfeil hoch / runter ändert die Lautstärke.**
+- Das Vollbild passt wieder, wenn sich Auflösung oder Skalierung ändern. Wird ein Monitor abgesteckt, kommt das Fenster
+  zurück.
+- Ein Knopf reagiert nur noch, wenn die Maustaste auf ihm gedrückt und losgelassen wurde.
+- Fehlerberichte enthalten die PIN nicht mehr. Protokolle zeigen Datum und Uhrzeit. Einstellungen können nicht mehr
+  verloren gehen, wenn die App beim Speichern beendet wird.
+- **USB-Kabel (Persönlicher Hotspot) ist zuverlässiger:**
+  - Der Warte-Bildschirm sagt jetzt, dass ein iPhone oder iPad am Kabel hängt und was noch fehlt.
+  - Ein- und Ausstecken wird nach etwa einer Sekunde bemerkt (bisher bis zu 3), und der PC meldet sich mehrmals an.
+    Nach schnellem Aus- und Einstecken wird der PC wieder gefunden.
+  - Wird das Kabel beim Spiegeln abgezogen, merkt SynqX das nach etwa 5 statt 15 Sekunden und ist wieder bereit.
+  - Die Firewall ist nur für das Gerät am Kabel freigegeben, das Hotspot-Netz muss nicht mehr auf Privat stehen.
+  - Andere Geräte im WLAN finden den PC auch dann, wenn ein iPhone am Kabel hängt.
+  - Der AirPlay-Dienst startet auch, wenn der PC noch gar kein Netzwerk hat.
+  - Der USB-Vorrang gilt jetzt auch unter Linux.
+- **Neu: USB-Kabel ohne Persönlichen Hotspot (Windows 11).** Damit spiegeln auch iPads ohne Mobilfunk übers Kabel.
+  Einschalten unter Einstellungen → Verbindung. Ein fremder Treiber ist nicht nötig. Solange es an ist, kann Windows über
+  das Kabel keine Fotos vom Gerät importieren; beim Ausschalten wird alles zurückgesetzt.
+- Die Leistungsanzeige (Strg + I) zeigt, ob das Bild über USB oder WLAN/LAN kommt.
 - **Android-Verbindung neu gebaut.** Reißt die Verbindung ab, bleibt das letzte Bild stehen und SynqX
   findet das Handy von selbst wieder. Kabel gezogen: weiter über WLAN (wenn einmal gekoppelt); wieder eingesteckt:
   zurück auf USB.

@@ -1,8 +1,8 @@
 ﻿; Installer für SynqX (Inno Setup 6), früher „iPhoneSpiegel“
-; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\SynqX-Setup-1.6.0.exe
+; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\SynqX-Setup-<Version>.exe
 
 #define AppName "SynqX"
-#define AppVersion "1.7.1"
+#define AppVersion "2.0.0"
 
 [Setup]
 AppId={{6C1E0B5A-3F2D-4E8B-9A41-1F0D7E2C5B93}
@@ -80,9 +80,14 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\SynqX.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX AirPlay"" dir=in action=allow program=""{app}\airplay-bridge.exe"" enable=yes profile=private"; Flags: runhidden
+; iPhone/iPad per USB-Kabel: Windows stuft das Netz des Persönlichen Hotspots meist als „Öffentlich“ ein. Freigabe
+; darum für alle Profile, aber nur für 172.20.10.1 – das ist immer das Gerät, das den Hotspot bereitstellt.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX AirPlay USB"" dir=in action=allow program=""{app}\airplay-bridge.exe"" enable=yes profile=any remoteip=172.20.10.1"; Flags: runhidden
 ; Android kabellos: adb sucht Handys per mDNS im WLAN (nur privates Netz)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\android\adb.exe"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SynqX Android"" dir=in action=allow program=""{app}\android\adb.exe"" enable=yes profile=private"; Flags: runhidden
+; Kabel ohne Hotspot: nur wenn es eingeschaltet ist, den Dienst auf die neue Version bringen
+Filename: "{app}\synqx-kabel.exe"; Parameters: "aktualisieren"; Flags: runhidden
 Filename: "{app}\SynqX.exe"; Description: "{cm:StartNow}"; Flags: nowait postinstall skipifsilent
 ; automatisches Update aus der App (still): danach die App wieder starten
 Filename: "{app}\SynqX.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
@@ -91,9 +96,12 @@ Filename: "{app}\SynqX.exe"; Flags: nowait runasoriginaluser; Check: WizardSilen
 Type: files; Name: "{app}\sprache.txt"
 
 [UninstallRun]
+; Kabel ohne Hotspot: Dienst entfernen und das iPad/iPhone zurücksetzen (tut nichts, wenn es nie an war)
+Filename: "{app}\synqx-kabel.exe"; Parameters: "entfernen"; Flags: runhidden skipifdoesntexist; RunOnceId: "KabelWeg"
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im airplay-bridge.exe"; Flags: runhidden; RunOnceId: "KillBridge"
 Filename: "{app}\android\adb.exe"; Parameters: "kill-server"; Flags: runhidden skipifdoesntexist; RunOnceId: "KillAdb"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SynqX AirPlay"""; Flags: runhidden; RunOnceId: "DelFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SynqX AirPlay USB"""; Flags: runhidden; RunOnceId: "DelFirewallUsb"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""SynqX Android"""; Flags: runhidden; RunOnceId: "DelFirewallAndroid"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\airplay-bridge.exe"""; Flags: runhidden; RunOnceId: "DelFirewallProg"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\android\adb.exe"""; Flags: runhidden; RunOnceId: "DelFirewallAdb"
