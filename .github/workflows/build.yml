@@ -189,6 +189,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          # only the downloads, not the preview images
+          pattern: SynqX-{Setup-*,linux}
           path: files
           merge-multiple: true
 
@@ -236,6 +238,9 @@ jobs:
             echo "::warning title=No draft release / Kein Release-Entwurf::$msg"
             echo "⚠️ $msg" >> "$GITHUB_STEP_SUMMARY"
             echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "$draft" = "true" ]; then
+            # Start over: an existing draft would keep its old files and the old commit for the tag
+            gh release delete "v$v" --repo "$GITHUB_REPOSITORY" --yes
           fi
 
       - name: Draft release
@@ -247,4 +252,4 @@ jobs:
           name: SynqX ${{ steps.ver.outputs.version }}
           body_path: notes.md
           draft: true
-          files: files/*
+          files: files/SynqX-*
