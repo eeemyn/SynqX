@@ -100,6 +100,11 @@ jobs:
         shell: cmd
         run: cargo test --no-fail-fast -p app -p airplay -p android -p audio -p decoder -p kabel
 
+      # Cable without hotspot: a new address must be usable at once (changes the network card of this machine for a moment)
+      - name: Test (address usable at once)
+        shell: cmd
+        run: cargo test -p kabel -- --ignored --nocapture adresse_gilt_sofort
+
       # Draws every screen with the real drawing code, to compare the design before a release
       - name: Preview images of the interface
         shell: cmd

@@ -29,6 +29,9 @@ enum State {
     Failed = 3,
 }
 
+/// So oft wird nachgesehen, ob ein Schritt fertig ist
+const STEP: Duration = Duration::from_millis(100);
+
 static STOP: AtomicBool = AtomicBool::new(false);
 static HANDLE_: AtomicIsize = AtomicIsize::new(0);
 
@@ -46,7 +49,7 @@ pub fn wait_for(secs: u32, mut done: impl FnMut() -> bool) -> bool {
         if stopped() || Instant::now() >= end {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(STEP);
     }
 }
 
@@ -81,7 +84,7 @@ pub fn log(text: &str) {
     }
     let t = unsafe { GetLocalTime() };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-        let _ = writeln!(f, "[{:02}.{:02}. {:02}:{:02}:{:02}] {text}", t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond);
+        let _ = writeln!(f, "[{:02}.{:02}. {:02}:{:02}:{:02}.{:03}] {text}", t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     }
 }
 
@@ -294,8 +297,16 @@ struct Active {
 fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
     geraet::switch(id, tries)?;
     let mut card = None;
+    let mut prepared = None;
     geraet::wait_card(id, |guids| {
-        card = netz::cards().into_iter().find(|c| c.up && guids.contains(&c.guid));
+        let found = netz::cards().into_iter().find(|c| guids.contains(&c.guid));
+        if let Some(c) = found.as_ref().filter(|c| c.index != 0 && prepared != Some(c.index)) {
+            // so früh wie möglich, damit die Adresse gleich nach dem Setzen gilt
+            if netz::skip_address_check(c.index) {
+                prepared = Some(c.index);
+            }
+        }
+        card = found.filter(|c| c.up);
         card.is_some()
     });
     let Some(card) = card else {
@@ -304,8 +315,11 @@ fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
         }
         return Err("Die USB-Netzwerkkarte des Geräts bekommt keine Verbindung".into());
     };
+    if prepared != Some(card.index) {
+        netz::skip_address_check(card.index);
+    }
     netz::set_address(&card)?;
-    // Windows prüft eine neue Adresse kurz auf Doppelte, so lange lässt sie sich noch nicht benutzen (10049)
+    // Falls Windows die neue Adresse doch erst auf Doppelte prüft, lässt sie sich so lange noch nicht benutzen (10049)
     let mut server = Err("nicht gestartet".to_string());
     wait_for(12, || {
         server = dhcp::Server::start(netz::PC, netz::DEVICE, card.mac.clone(), log).map_err(|e| format!("DHCP-Dienst: {e}"));
@@ -318,6 +332,9 @@ fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
 fn alive(a: &Active) -> bool {
     netz::cards().iter().any(|c| c.guid == a.card && c.up && c.ips.contains(&netz::PC))
 }
+
+/// So oft wird nachgesehen, ob ein Gerät an- oder abgesteckt wurde
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Läuft über das Gerät schon der Persönliche Hotspot? Dann nichts umstellen, der Weg ist gleich gut.
 fn has_hotspot(id: &str) -> bool {
@@ -333,6 +350,9 @@ fn run() {
     let mut hotspot: HashSet<String> = HashSet::new();
     let mut state = State::Idle;
     set_state(state);
+    // Angesteckte Geräte: seit wann da (für die Zeitangabe im Protokoll)
+    let mut since: Vec<(String, Instant)> = Vec::new();
+    let mut checked = Instant::now();
     if geraet::present().is_empty() {
         geraet::reset_configs();
     }
@@ -343,9 +363,18 @@ fn run() {
                 log("Kabel abgezogen");
                 active = None;
                 geraet::reset_configs();
-            } else if !alive(a) {
-                log("Verbindung übers Kabel weg, stelle sie neu her");
-                active = None;
+            } else if checked.elapsed() >= Duration::from_secs(1) {
+                checked = Instant::now();
+                if !alive(a) {
+                    log("Verbindung übers Kabel weg, stelle sie neu her");
+                    active = None;
+                }
+            }
+        }
+        since.retain(|(id, _)| present.contains(id));
+        for id in &present {
+            if !since.iter().any(|(s, _)| s == id) {
+                since.push((id.clone(), Instant::now()));
             }
         }
         failed.retain(|(id, _)| present.contains(id));
@@ -370,12 +399,15 @@ fn run() {
                 }
                 if tries == 0 {
                     log(&format!("{} am Kabel, stelle Verbindung her", geraet::name(id)));
-                    // frisch angesteckt: Windows erst fertig einrichten lassen
-                    geraet::pause(Duration::from_secs(2));
+                    // frisch angesteckt: Windows erst fertig einrichten lassen. Ein schon umgestelltes Gerät
+                    // ist meist viel früher so weit, ein neues bekommt die volle Zeit
+                    geraet::wait_settled(id, Duration::from_secs(2));
                 }
                 match connect(id, tries) {
                     Ok(a) => {
-                        log("Netzwerk übers Kabel steht");
+                        let secs = since.iter().find(|(s, _)| s == id).map_or(0.0, |(_, t)| t.elapsed().as_secs_f32());
+                        log(&format!("Netzwerk übers Kabel steht ({secs:.1} s nach dem Anstecken)"));
+                        checked = Instant::now();
                         failed.retain(|(f, _)| f != id);
                         active = Some(a);
                         now = State::Ready;
@@ -389,7 +421,7 @@ fn run() {
                             Some((_, n)) => *n += 1,
                             None => failed.push((id.clone(), 1)),
                         }
-                        geraet::pause(Duration::from_secs(3));
+                        geraet::pause(Duration::from_secs(if tries == 0 { 1 } else { 3 }));
                         // meldet sich nach einem Neustart eventuell erst wieder an, das ist kein Abziehen
                         wait_for(8, || geraet::present().contains(id));
                     }
@@ -400,7 +432,7 @@ fn run() {
             state = now;
             set_state(state);
         }
-        geraet::pause(Duration::from_secs(1));
+        geraet::pause(LOOK);
     }
     drop(active);
     // das nächste Anstecken soll auch ohne diesen Dienst normal klappen

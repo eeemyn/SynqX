@@ -82,7 +82,7 @@ struct Watch {
 }
 
 /// So lange ohne Lebenszeichen gilt das Hilfsprogramm als hängend (in Sekunden-Takten des Wächters)
-pub const HANG_SECS: u32 = 30;
+pub const HANG_SECS: u32 = 15;
 
 /// Zählt Sekunden ohne neues Lebenszeichen. Gezählt wird in Takten statt mit der Uhr,
 /// damit Standby/Ruhezustand (Uhr springt) keinen falschen Alarm auslöst.
@@ -281,7 +281,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>),
     }
 }
 
-/// Neustarts des AirPlay-Dienstes nach einem Absturz: wachsende Wartezeit (2, 4, 8, 16, 30 s),
+/// Neustarts des AirPlay-Dienstes nach einem Absturz: wachsende Wartezeit (0,5, 2, 4, 8, 16, 30 s),
 /// zurückgesetzt, sobald der Dienst eine Weile stabil lief. So entsteht keine schnelle Schleife,
 /// wenn der Dienst sofort wieder abstürzt, und im Hintergrund wird trotzdem weiter versucht.
 #[derive(Debug, Default)]
@@ -328,9 +328,13 @@ impl Restarts {
     }
 }
 
-/// Wartezeit vor dem n-ten Versuch (n ab 1): 2 s, 4 s, 8 s, 16 s, dann höchstens 30 s
+/// Wartezeit vor dem n-ten Versuch (n ab 1): 0,5 s (einzelner Absturz: gleich wieder da), 2 s, 4 s, 8 s, 16 s,
+/// dann höchstens 30 s
 pub fn backoff(n: u32) -> Duration {
-    let secs = 2u64.saturating_mul(1u64 << n.saturating_sub(1).min(16));
+    if n <= 1 {
+        return Duration::from_millis(500);
+    }
+    let secs = 2u64.saturating_mul(1u64 << (n - 2).min(16));
     Duration::from_secs(secs.min(30))
 }
 
@@ -402,9 +406,9 @@ mod tests {
 
     #[test]
     fn wartezeit_waechst() {
-        let w: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs()).collect();
-        assert_eq!(w, vec![2, 4, 8, 16, 30, 30, 30]);
-        assert_eq!(backoff(0).as_secs(), 2);
+        let w: Vec<u128> = (1..=7).map(|n| backoff(n).as_millis()).collect();
+        assert_eq!(w, vec![500, 2000, 4000, 8000, 16000, 30000, 30000]);
+        assert_eq!(backoff(0).as_millis(), 500);
         assert_eq!(backoff(u32::MAX).as_secs(), 30);
     }
 
@@ -413,17 +417,17 @@ mod tests {
         let t0 = Instant::now();
         let mut r = Restarts::default();
         r.started(t0);
-        assert_eq!(r.failed(t0 + Duration::from_secs(1)).as_secs(), 2);
+        assert_eq!(r.failed(t0 + Duration::from_secs(1)).as_millis(), 500);
         r.started(t0 + Duration::from_secs(3));
-        assert_eq!(r.failed(t0 + Duration::from_secs(4)).as_secs(), 4);
+        assert_eq!(r.failed(t0 + Duration::from_secs(4)).as_secs(), 2);
         assert!(r.notice().is_none());
         // Start schlägt fehl (kein started dazwischen): zählt weiter
-        assert_eq!(r.failed(t0 + Duration::from_secs(9)).as_secs(), 8);
+        assert_eq!(r.failed(t0 + Duration::from_secs(9)).as_secs(), 4);
         assert_eq!(r.fails(), 3);
         assert!(r.notice().is_some());
         // lief eine Minute stabil: wieder von vorn
         r.started(t0 + Duration::from_secs(20));
-        assert_eq!(r.failed(t0 + Duration::from_secs(90)).as_secs(), 2);
+        assert_eq!(r.failed(t0 + Duration::from_secs(90)).as_millis(), 500);
         assert_eq!(r.fails(), 1);
         assert!(r.notice().is_none());
     }

@@ -65,6 +65,42 @@ pub fn host(req: &str, timeout: Duration) -> io::Result<String> {
     block(&mut s)
 }
 
+/// Meldet sofort, wenn ein Handy an- oder abgesteckt oder freigegeben wird (`host:track-devices`), statt in
+/// festem Takt nachzufragen. Geht das nicht, wird einfach die ganze Zeit gewartet.
+#[derive(Default)]
+pub struct Tracker {
+    s: Option<TcpStream>,
+    /// nächster Versuch, die Meldungen (wieder) zu abonnieren
+    retry: Option<Instant>,
+}
+
+impl Tracker {
+    /// Bis zu `max` warten, kürzer bei einer Änderung
+    pub fn wait(&mut self, max: Duration) {
+        let end = Instant::now() + max;
+        if self.s.is_none() && self.retry.is_none_or(|t| Instant::now() >= t) {
+            self.retry = Some(Instant::now() + Duration::from_secs(5));
+            self.s = open(Duration::from_secs(2)).ok().and_then(|mut s| request(&mut s, "host:track-devices").ok().map(|_| s));
+        }
+        if let Some(s) = self.s.as_mut() {
+            // erst nur nachsehen: Läuft die Zeit ab, ist keine halbe Meldung verloren
+            let _ = s.set_read_timeout(Some(max.max(Duration::from_millis(1))));
+            match s.peek(&mut [0u8; 1]) {
+                Ok(n) if n > 0 => {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    if block(s).is_err() {
+                        self.s = None;
+                    }
+                    return;
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+                _ => self.s = None, // ADB-Dienst beendet
+            }
+        }
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+    }
+}
+
 /// Dienst auf dem Handy öffnen (z. B. `shell:…`, `sync:`)
 pub fn device(serial: &str, service: &str, timeout: Duration) -> io::Result<TcpStream> {
     let mut s = open(timeout)?;

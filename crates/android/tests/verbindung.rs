@@ -44,6 +44,16 @@ impl Fake {
             s != serial
         });
     }
+    fn devices(&self) -> String {
+        let mut t = String::new();
+        if self.usb.load(Ordering::SeqCst) {
+            t += &format!("{USB}\tdevice\n");
+        }
+        if self.wifi.load(Ordering::SeqCst) {
+            t += &format!("{WIFI}\tdevice\n");
+        }
+        t
+    }
     fn starts(&self) -> usize {
         self.starts.lock().unwrap().len()
     }
@@ -105,14 +115,21 @@ fn client(f: Arc<Fake>, mut s: TcpStream) {
             let _ = s.read(&mut [0u8; 1]);
         }
     } else if req == "host:devices" {
-        let mut t = String::new();
-        if f.usb.load(Ordering::SeqCst) {
-            t += &format!("{USB}\tdevice\n");
+        text(&mut s, &f.devices());
+    } else if req == "host:track-devices" {
+        // wie der echte Dienst: gleich die Liste, danach bei jeder Änderung die neue
+        let mut last = f.devices();
+        text(&mut s, &last);
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            let now = f.devices();
+            if now != last {
+                if s.write_all(format!("{:04x}{now}", now.len()).as_bytes()).is_err() {
+                    return;
+                }
+                last = now;
+            }
         }
-        if f.wifi.load(Ordering::SeqCst) {
-            t += &format!("{WIFI}\tdevice\n");
-        }
-        text(&mut s, &t);
     } else if req == "host:mdns:services" {
         let on = f.wifi_seen.load(Ordering::SeqCst);
         text(&mut s, &if on { format!("adb-{USB}-AbCd\t_adb-tls-connect._tcp\t{WIFI}\n") } else { String::new() });
@@ -263,8 +280,11 @@ fn ablaeufe() {
     let step = |t: &str| println!("--- {t}");
 
     step("einstecken");
+    std::thread::sleep(Duration::from_millis(700)); // mitten im Warten, nicht beim Start
+    let plugged = Instant::now();
     f.usb.store(true, Ordering::SeqCst);
     assert_eq!(seen.until("Bild", 5), ["Client Google Pixel 8", "Connected", "Codec 972x2160", "Schlüsselbild", "Bild"]);
+    println!("Bild {} ms nach dem Einstecken", plugged.elapsed().as_millis());
     assert_eq!(f.pushed.lock().unwrap().len(), 100_000);
     assert!(f.last_start().contains("video_bit_rate=20000000") && f.last_start().contains("max_fps=120"));
 

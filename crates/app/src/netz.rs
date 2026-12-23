@@ -3,13 +3,14 @@
 //! Häufigster Grund, warum das iPhone den PC nicht findet: In öffentlichen Netzwerken blockt
 //! Windows die Gerätesuche (mDNS) und die Firewall-Regel des Setups gilt nur für private Netze.
 
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use airplay::cable::{self, Cable, Device};
 use crate::kabel::{self, Switch, Work};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::NetworkListManager::*;
 use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
@@ -155,19 +156,42 @@ fn cable_state() -> Cable {
     }
 }
 
-/// Prüft im Hintergrund: USB-Kabel jede Sekunde, „Öffentlich“ alle 15 s und wenn sich am Kabel etwas ändert.
+/// Windows meldet: Eine Netzwerkkarte hat eine Adresse bekommen oder verloren
+static CHANGED: Mutex<bool> = Mutex::new(false);
+static CHANGE: Condvar = Condvar::new();
+
+unsafe extern "system" fn on_change(_: *const core::ffi::c_void, _: *const MIB_UNICASTIPADDRESS_ROW, _: MIB_NOTIFICATION_TYPE) {
+    *CHANGED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    CHANGE.notify_all();
+}
+
+/// Bis zu `max` warten, kürzer, wenn Windows eine Änderung am Netzwerk meldet
+fn wait_change(max: Duration) {
+    let guard = CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut guard, _) = CHANGE.wait_timeout_while(guard, max, |c| !*c).unwrap_or_else(|e| e.into_inner());
+    *guard = false;
+}
+
+/// Prüft im Hintergrund: USB-Kabel jede Sekunde und sofort, wenn Windows eine neue Adresse meldet, „Öffentlich“
+/// alle 15 s und wenn sich am Kabel etwas ändert.
 /// Bei einer Änderung wird `wake()` aufgerufen.
 pub fn watch(shared: Shared, usb: Arc<cable::Shared>, wake: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("netz".into()).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let mut round = 0u32;
+        // bleibt bis zum Ende des Programms angemeldet
+        let mut handle = HANDLE::default();
+        let _ = NotifyUnicastIpAddressChange(AF_INET, Some(on_change), None, false, &mut handle);
+        // letzte Prüfung auf „Öffentlich“ (None = gleich prüfen)
+        let mut asked: Option<Instant> = None;
         loop {
             let mut changed = kabel::poll();
             changed |= usb.set(cable_state());
-            if changed || round >= 15 {
-                round = 0;
-            }
-            if round == 0 {
+            if changed || asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                // das Kabel sofort melden, die Prüfung danach kann dauern
+                if changed {
+                    wake();
+                }
+                asked = Some(Instant::now());
                 let now = public_network();
                 changed |= match shared.lock() {
                     Ok(mut s) if *s != now => {
@@ -180,8 +204,7 @@ pub fn watch(shared: Shared, usb: Arc<cable::Shared>, wake: impl Fn() + Send + '
             if changed {
                 wake();
             }
-            round += 1;
-            std::thread::sleep(Duration::from_secs(1));
+            wait_change(Duration::from_secs(1));
         }
     });
 }

@@ -1,0 +1,14 @@
+# Vorübergehend: schnelle Prüfung der Verbindungsteile auf echtem Windows (kommt vor der PR wieder weg)
+name: Kurzpruefung
+on:
+  push:
+    branches: [claude/project-thread-m33683]
+jobs:
+  kurz:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p kabel -- --ignored --nocapture adresse_gilt_sofort
+      - run: cargo test -p kabel -p airplay
+      - run: cargo test -p android -- --nocapture
