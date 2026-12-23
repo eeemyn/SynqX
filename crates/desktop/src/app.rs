@@ -467,6 +467,8 @@ pub struct App {
     press_at: Option<(Pos2, Hit)>,
     last_click: Option<(Instant, Pos2)>,
     started: bool,
+    /// Start der App (für den Tipp auf dem Warte-Bildschirm)
+    born: Instant,
     quitting: bool,
 }
 
@@ -601,6 +603,7 @@ impl App {
             press_at: None,
             last_click: None,
             started: false,
+            born: Instant::now(),
             quitting: false,
         }
     }
@@ -2730,6 +2733,12 @@ impl App {
             );
         }
         match self.usb.get() {
+            // noch nie verbunden und es dauert: die zwei häufigsten Gründe nennen
+            Cable::None if self.settings.last_model.is_none() && self.born.elapsed() >= FIRST_HINT => Wait::new(
+                Mirror,
+                tr("Warte auf Gerät …", "Waiting for device …"),
+                tr("Nicht in der Liste? Gerät und Computer ins selbe Netz bringen und VPN ausschalten.", "Not in the list? Put device and computer on the same network and turn off any VPN."),
+            ),
             Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
             Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
             // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
@@ -2848,12 +2857,19 @@ impl App {
         if let Some(d) = self.perf_wait() {
             wait = wait.min(d);
         }
+        // Tipp für neue Nutzer rechtzeitig einblenden
+        if self.settings.last_model.is_none() && self.born.elapsed() < FIRST_HINT {
+            wait = wait.min(FIRST_HINT.saturating_sub(self.born.elapsed()) + Duration::from_millis(20));
+        }
         if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || self.pair_qr.is_some() || (self.connected && self.video.is_none()) || self.update.text().is_some() {
             wait = wait.min(Duration::from_secs(1));
         }
         self.ctx.request_repaint_after(wait);
     }
 }
+
+/// So lange wartet ein neuer Nutzer, bis der Warte-Bildschirm die häufigsten Gründe nennt
+const FIRST_HINT: Duration = Duration::from_secs(45);
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
