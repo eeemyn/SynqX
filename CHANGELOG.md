@@ -10,6 +10,14 @@
 - New details: camera lens, earpiece, antenna lines, flush Camera Control, Home button in real size.
 - **Fit to screen (Ctrl + F) makes the device larger:** its bottom edge now ends just above the taskbar. Resizing with
   Ctrl + mouse wheel goes up to the same size.
+- **Cable without hotspot connects much faster:** Windows no longer checks the cable address for duplicates first (about
+  3 seconds), and devices that are already set up are no longer kept waiting for a fixed time.
+- **The PC shows up on the iPhone and iPad sooner:** network changes are noticed at once instead of once a second, and the
+  PC announces itself more often. After standby it announces itself again right away.
+- After a restart of the AirPlay service the iPhone finds the PC again immediately, because it keeps its port. After a
+  crash the service is back within half a second, and a frozen one is noticed after 15 instead of 30 seconds.
+- **Android is recognized the moment it is plugged in** or USB debugging is allowed. Paired phones on the Wi-Fi are found
+  faster too.
 
 **Deutsch**
 - **Geräterahmen näher am Original:** Tasten, Dynamic Island, Notch, Kamera und Eckform folgen jetzt je Modell Apples
@@ -21,6 +29,14 @@
 - Neue Details: Kameralinse, Hörer, Antennenstreifen, bündige Kamerasteuerung, Home-Taste in echter Größe.
 - **An Bildschirm anpassen (Strg + F) macht das Gerät größer:** Der untere Rand endet jetzt knapp über der Taskleiste.
   Mit Strg + Mausrad geht es bis zur gleichen Größe.
+- **Kabel ohne Hotspot verbindet deutlich schneller:** Windows prüft die Adresse am Kabel nicht mehr erst auf Doppelte
+  (rund 3 Sekunden), und schon eingerichtete Geräte warten nicht mehr eine feste Zeit.
+- **Der PC taucht am iPhone und iPad früher auf:** Änderungen am Netzwerk werden sofort statt im Sekundentakt bemerkt, und
+  der PC meldet sich öfter. Nach dem Standby meldet er sich gleich neu an.
+- Nach einem Neustart des AirPlay-Dienstes findet das iPhone den PC sofort wieder, weil der Port gleich bleibt. Nach einem
+  Absturz ist der Dienst nach einer halben Sekunde zurück, ein Hänger fällt nach 15 statt 30 Sekunden auf.
+- **Android wird im Moment des Ansteckens erkannt**, ebenso sobald USB-Debugging erlaubt ist. Gekoppelte Handys im WLAN
+  werden auch schneller gefunden.
 
 ## 2.0.0
 **English**

@@ -197,7 +197,7 @@ fn find_again(ctx: &Ctx, phone: &Phone, since: Instant) -> Option<Phone> {
         if since.elapsed() > grace {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -292,7 +292,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
                 Err(_) => {}
             }
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     };
     let audio = if p.audio { Some(TcpStream::connect_timeout(&addr, Duration::from_secs(2))?) } else { None };
     let _ = video.set_nodelay(true);

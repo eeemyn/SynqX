@@ -505,6 +505,43 @@ static unsigned short load_or_create_pin(void) {
     return (unsigned short) pin;
 }
 
+/* Port der letzten Sitzung: iPhones merken sich Adresse und Port des PCs. Bleibt der Port nach einem Neustart
+ * des Dienstes gleich, klappt das Verbinden sofort, auch wenn die neue Ankündigung im WLAN verloren ging. */
+static unsigned short load_port(void) {
+    char path[1100];
+    unsigned int p = 0;
+    snprintf(path, sizeof(path), "%s/port.txt", data_dir);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    if (fscanf(fp, "%u", &p) != 1 || p < 1024 || p > 65535) p = 0;
+    fclose(fp);
+#ifdef _WIN32
+    /* UxPlay öffnet den Port mit SO_REUSEADDR. Unter Windows ginge das auch, wenn ihn gerade ein anderes
+     * Programm benutzt, und Verbindungen landeten irgendwo. Darum vorher ausschließlich probieren. */
+    if (p) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+        BOOL one = TRUE;
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_port = htons((unsigned short) p);
+        a.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (s == INVALID_SOCKET) return 0;
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *) &one, sizeof(one));
+        if (bind(s, (struct sockaddr *) &a, sizeof(a))) p = 0;
+        closesocket(s);
+    }
+#endif
+    return (unsigned short) p;
+}
+
+static void save_port(unsigned short port) {
+    char path[1100];
+    snprintf(path, sizeof(path), "%s/port.txt", data_dir);
+    FILE *fp = fopen(path, "w");
+    if (fp) { fprintf(fp, "%u\n", port); fclose(fp); }
+}
+
 static void *stdin_watch(void *arg) {
     char buf[256];
     while (fread(buf, 1, sizeof(buf), stdin) > 0) {}
@@ -620,8 +657,15 @@ int main(int argc, char *argv[]) {
     unsigned short tcp[3] = { 0, 0, 0 }, udp[3] = { 0, 0, 0 };
     raop_set_tcp_ports(raop, tcp);
     raop_set_udp_ports(raop, udp);
-    unsigned short port = raop_get_port(raop);
-    raop_start_httpd(raop, &port);
+    unsigned short old_port = load_port();
+    unsigned short port = old_port;
+    int started = raop_start_httpd(raop, &port);
+    if (started < 0 && old_port) {
+        port = 0; /* Port inzwischen belegt: irgendeinen freien nehmen */
+        started = raop_start_httpd(raop, &port);
+    }
+    if (started < 0) { logf_("Server startet nicht (%d)", started); return 1; }
+    if (port != old_port) save_port(port);
     raop_set_port(raop, port);
     raop_set_dnssd(raop, dnssd);
 
@@ -695,10 +739,8 @@ int main(int argc, char *argv[]) {
 
     dnssd_unregister_raop(dnssd);
     dnssd_unregister_airplay(dnssd);
-    raop_destroy(raop);
-    dnssd_destroy(dnssd);
-    pthread_mutex_lock(&audio_lock);
-    audio_close();
-    pthread_mutex_unlock(&audio_lock);
-    return 0;
+    /* Nicht alles einzeln abbauen: Das wartet bis zu 1 s auf den Server-Thread, und so lange könnte die App den
+     * Dienst nicht neu starten. Verbindungen schließt das System beim Beenden sofort. */
+    fflush(stderr);
+    _exit(0);
 }

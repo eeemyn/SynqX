@@ -65,6 +65,27 @@ pub fn cards() -> Vec<Card> {
     out
 }
 
+/// Windows prüft eine neue Adresse sonst rund 3 s lang auf Doppelte (drei Anfragen im Sekundentakt) und lässt
+/// sie so lange nicht benutzen. Am Kabel gibt es nur PC und Gerät, die Prüfung ist überflüssig.
+/// Gilt nur für diese Karte. false = ging (noch) nicht, dann dauert es eben länger.
+pub fn skip_address_check(index: u32) -> bool {
+    unsafe {
+        let mut row = MIB_IPINTERFACE_ROW::default();
+        InitializeIpInterfaceEntry(&mut row);
+        row.Family = AF_INET;
+        row.InterfaceIndex = index;
+        if GetIpInterfaceEntry(&mut row).is_err() {
+            return false;
+        }
+        if row.DadTransmits == 0 {
+            return true;
+        }
+        row.SitePrefixLength = 0; // muss bei IPv4 null sein, sonst lehnt Windows ab
+        row.DadTransmits = 0;
+        SetIpInterfaceEntry(&mut row).is_ok()
+    }
+}
+
 /// Feste Adresse nur bis zum Abziehen setzen (nichts davon bleibt gespeichert). Kein Gateway, damit das
 /// Internet des PCs auf der bisherigen Verbindung bleibt.
 pub fn set_address(card: &Card) -> Result<(), String> {
@@ -97,4 +118,53 @@ pub fn set_address(card: &Card) -> Result<(), String> {
         }
     }
     if wait_for(8, || here(true)) { Ok(()) } else { Err("Windows hat die Adresse für das Kabel nicht übernommen".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::UdpSocket;
+    use std::time::{Duration, Instant};
+
+    /// Zeit, bis eine neu gesetzte Adresse benutzbar ist. Ändert kurz die Netzwerkkarte dieses PCs (braucht
+    /// Adminrechte), darum nur auf GitHub: `cargo test -p kabel -- --ignored adresse_gilt_sofort --nocapture`
+    #[test]
+    #[ignore]
+    fn adresse_gilt_sofort() {
+        let card = cards().into_iter().find(|c| c.up && !c.mac.is_empty() && !c.ips.is_empty()).expect("Netzwerkkarte");
+        // zusätzliche Adresse direkt über Windows, nicht mit netsh: Das stellte die Karte auf feste Adressen um
+        // und der Rechner verlöre sein Netz
+        let measure = |ip: &str| unsafe {
+            let addr: Ipv4Addr = ip.parse().unwrap();
+            let mut a = MIB_UNICASTIPADDRESS_ROW::default();
+            InitializeUnicastIpAddressEntry(&mut a);
+            a.InterfaceIndex = card.index;
+            a.Address.Ipv4 = SOCKADDR_IN { sin_family: AF_INET, sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from(addr).to_be() } }, ..Default::default() };
+            a.OnLinkPrefixLength = 29;
+            assert!(CreateUnicastIpAddressEntry(&a).is_ok());
+            let begin = Instant::now();
+            while UdpSocket::bind((addr, 0)).is_err() && begin.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let t = begin.elapsed();
+            let _ = DeleteUnicastIpAddressEntry(&a);
+            t
+        };
+        let before = measure("192.168.236.1");
+        let mut row = MIB_IPINTERFACE_ROW::default();
+        unsafe {
+            InitializeIpInterfaceEntry(&mut row);
+            row.Family = AF_INET;
+            row.InterfaceIndex = card.index;
+            assert!(GetIpInterfaceEntry(&mut row).is_ok());
+        }
+        assert!(skip_address_check(card.index));
+        let after = measure("192.168.237.1");
+        unsafe {
+            row.SitePrefixLength = 0;
+            let _ = SetIpInterfaceEntry(&mut row);
+        }
+        println!("Adresse benutzbar nach {} ms, ohne Prüfung nach {} ms (vorher {} Prüfungen)", before.as_millis(), after.as_millis(), row.DadTransmits);
+        assert!(after < Duration::from_millis(500), "{after:?}");
+    }
 }
