@@ -1,5 +1,46 @@
 # Changelog / Änderungen
 
+## 2.1.0
+**English**
+- **The PIN now really protects.** Before, a manipulated device on the same network could skip the PIN and show its
+  picture, try PINs without limit or make the AirPlay service crash. Now nothing is shown without the right PIN, and after
+  five wrong ones the PC waits before accepting the next, longer each time. Devices you already paired stay paired.
+- **"Forget paired devices" takes effect at once,** no longer only after a restart of the service.
+- **Long PC names no longer hide the PC.** Names with many umlauts or emojis made SynqX disappear from the list on the
+  iPhone; names with a dot showed up wrong. Both work now, and you can type emojis into the name field.
+- **Two PCs with the same name** on one network: the second one calls itself "SynqX (2)". The waiting screen shows the
+  name that is really in the list on the iPhone.
+- **PCs with an external Hyper-V switch** are found by the iPhone and iPad.
+- **New: settings without a mouse.** Ctrl + , opens them; Tab, arrow keys, Enter and Space do the rest, with a clear frame
+  around the selected row (Windows).
+- **New: help for the first connection.** If no device has ever connected, the waiting screen names the most common
+  reasons after 45 seconds.
+- Leaving full screen, mini or presentation mode after unplugging a monitor no longer puts the window where nobody sees it.
+- SynqX also starts on PCs without a usable graphics card (virtual machine, missing driver), only slower.
+- If the AirPlay service cannot reopen its port, it restarts by itself instead of waiting for nothing.
+- Error reports mask hardware addresses and your user name in paths. FFmpeg updated to 7.1.6 (security fixes).
+
+**Deutsch**
+- **Die PIN schützt jetzt wirklich.** Bisher konnte ein manipuliertes Gerät im selben Netz die PIN umgehen und sein Bild
+  zeigen, beliebig oft raten oder den AirPlay-Dienst abstürzen lassen. Jetzt wird ohne richtige PIN nichts angezeigt, und
+  nach fünf falschen wartet der PC vor der nächsten, jedes Mal länger. Schon gekoppelte Geräte bleiben gekoppelt.
+- **„Gekoppelte Geräte vergessen“ wirkt sofort,** nicht erst nach einem Neustart des Dienstes.
+- **Lange PC-Namen verstecken den PC nicht mehr.** Mit vielen Umlauten oder Emojis verschwand SynqX aus der Liste am
+  iPhone, Namen mit Punkt erschienen falsch. Beides geht jetzt, und im Namensfeld lassen sich Emojis eintippen.
+- **Zwei PCs mit demselben Namen** im selben Netz: Der zweite nennt sich „SynqX (2)“. Der Warte-Bildschirm zeigt den
+  Namen, der wirklich in der Liste am iPhone steht.
+- **PCs mit externem Hyper-V-Switch** werden von iPhone und iPad gefunden.
+- **Neu: Einstellungen ohne Maus.** Strg + , öffnet sie, der Rest geht mit Tab, Pfeiltasten, Eingabe und Leertaste. Ein
+  deutlicher Rahmen zeigt die gewählte Zeile (Windows).
+- **Neu: Hilfe beim ersten Verbinden.** War noch nie ein Gerät verbunden, nennt der Warte-Bildschirm nach 45 Sekunden die
+  häufigsten Gründe.
+- Vollbild, Mini- oder Präsentationsmodus verlassen, nachdem ein Monitor abgesteckt wurde: Das Fenster landet nicht mehr
+  dort, wo es niemand sieht.
+- SynqX startet auch auf PCs ohne nutzbare Grafikkarte (virtuelle Maschine, fehlender Treiber), nur langsamer.
+- Kann der AirPlay-Dienst seinen Port nicht wieder öffnen, startet er von selbst neu, statt vergeblich zu warten.
+- Fehlerberichte machen Hardware-Adressen und den Benutzernamen in Pfaden unkenntlich. FFmpeg ist auf 7.1.6 aktualisiert
+  (Sicherheitskorrekturen).
+
 ## 2.0.1
 **English**
 - **Device frames closer to the real thing:** buttons, Dynamic Island, notch, camera and corner shape now follow Apple's

@@ -2,7 +2,7 @@
 ; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\SynqX-Setup-<Version>.exe
 
 #define AppName "SynqX"
-#define AppVersion "2.0.1"
+#define AppVersion "2.1.0"
 
 [Setup]
 AppId={{6C1E0B5A-3F2D-4E8B-9A41-1F0D7E2C5B93}
