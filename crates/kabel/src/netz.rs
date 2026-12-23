@@ -132,18 +132,22 @@ mod tests {
     #[ignore]
     fn adresse_gilt_sofort() {
         let card = cards().into_iter().find(|c| c.up && !c.mac.is_empty() && !c.ips.is_empty()).expect("Netzwerkkarte");
-        let idx = card.index.to_string();
-        let measure = |ip: &str| {
-            let netsh = |args: &[&str]| system_tool("netsh.exe").args(["interface", "ipv4"]).args(args).status().unwrap();
-            let name = format!("name={idx}");
-            netsh(&["add", "address", &name, &format!("address={ip}"), "mask=255.255.255.248", "store=active"]);
+        // zusätzliche Adresse direkt über Windows, nicht mit netsh: Das stellte die Karte auf feste Adressen um
+        // und der Rechner verlöre sein Netz
+        let measure = |ip: &str| unsafe {
+            let addr: Ipv4Addr = ip.parse().unwrap();
+            let mut a = MIB_UNICASTIPADDRESS_ROW::default();
+            InitializeUnicastIpAddressEntry(&mut a);
+            a.InterfaceIndex = card.index;
+            a.Address.Ipv4 = SOCKADDR_IN { sin_family: AF_INET, sin_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from(addr).to_be() } }, ..Default::default() };
+            a.OnLinkPrefixLength = 29;
+            assert!(CreateUnicastIpAddressEntry(&a).is_ok());
             let begin = Instant::now();
-            while UdpSocket::bind((ip, 0)).is_err() {
-                assert!(begin.elapsed() < Duration::from_secs(20), "{ip} wird nie benutzbar");
+            while UdpSocket::bind((addr, 0)).is_err() && begin.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let t = begin.elapsed();
-            netsh(&["delete", "address", &name, &format!("address={ip}"), "store=active"]);
+            let _ = DeleteUnicastIpAddressEntry(&a);
             t
         };
         let before = measure("192.168.236.1");

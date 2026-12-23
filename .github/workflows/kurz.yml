@@ -6,9 +6,11 @@ on:
 jobs:
   kurz:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        t: ["-p kabel -- --ignored --nocapture adresse_gilt_sofort", "-p kabel -p airplay", "-p android -- --nocapture"]
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test -p kabel -- --ignored --nocapture adresse_gilt_sofort
-      - run: cargo test -p kabel -p airplay
-      - run: cargo test -p android -- --nocapture
+      - run: cargo test ${{ matrix.t }}
