@@ -2,7 +2,8 @@
 Aufruf: python pin-pruefen.py Pfad/zu/airplay-bridge(.exe)      (braucht: pip install cryptography)
 
 Der erste Teil geht den Weg eines echten iPhones: PIN eingeben, ausweisen, übertragen, später ohne PIN wiederkommen.
-Der zweite Teil versucht, ohne PIN zu übertragen, sie zu erraten oder den Dienst zum Absturz zu bringen."""
+Der zweite Teil versucht, ohne PIN zu übertragen, sie zu erraten oder den Dienst zum Absturz zu bringen.
+Zum Schluss: Wie schnell ist der Dienst wieder frei, wenn ein iPhone verschwindet, und hält er kaputte Bild-Pakete aus?"""
 import hashlib
 import plistlib
 import secrets
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -120,11 +122,12 @@ class Phone:
         code, _ = self.ask("POST", "/pair-verify", bytes(4) + enc.update(self.key.sign(mine_pub + theirs)))
         return code == 200
 
-    def stream(self):
-        """Übertragung anfragen. True = zugelassen (der Dienst meldet das Gerät der App)"""
+    def stream(self, clock=9):
+        """Übertragung anfragen. True = zugelassen (der Dienst meldet das Gerät der App)
+        `clock`: UDP-Port, an dem das iPhone die Uhrzeit nennt"""
         code, _ = self.plist("SETUP", "rtsp://127.0.0.1/1", {
             "deviceID": self.id, "name": "Test-iPhone", "model": "iPhone18,1", "eiv": bytes(16), "ekey": bytes(72),
-            "timingPort": 9, "timingProtocol": "NTP"})
+            "timingPort": clock, "timingProtocol": "NTP"})
         return code != 401
 
 
@@ -148,6 +151,14 @@ class Service:
                 self.clients += 1
             if head[0] == 10:
                 self.ready.set()
+
+    def reached(self, count):
+        """So viele Geräte wurden der App gemeldet. Die Meldung kommt auf einem anderen Weg als die Antwort ans
+        iPhone und kann einen Augenblick später eintreffen."""
+        end = time.time() + 5
+        while self.clients < count and time.time() < end:
+            time.sleep(0.02)
+        return self.clients == count
 
     def stop(self):
         self.p.stdin.close()
@@ -180,6 +191,51 @@ def survives(service, name, attack):
     return alive
 
 
+def broken_video(service, data, header=bytes(8)):
+    """Ein Bild-Paket mit falschen Längen schicken (128 Byte Kopf, dann der Inhalt)"""
+    def attack(phone):
+        phone.stream()
+        _, r = phone.plist("SETUP", "rtsp://127.0.0.1/1", {"streams": [{"type": 110, "streamConnectionID": 1}]})
+        with socket.create_connection(("127.0.0.1", r["streams"][0]["dataPort"]), 5) as video:
+            video.sendall(header.ljust(128, b"\0") + data)
+            # ein Bild hinterher, das die Kopfdaten verwendet
+            video.sendall((b"\x20" + bytes(7)).ljust(128, b"\0") + bytes(32))
+            time.sleep(0.3)
+    return attack
+
+
+def check_video(service):
+    h264 = b"\1\x64\0\x1f\xff\xe1"
+    def head(size, kind=1, option=0x16):
+        return size.to_bytes(4, "little", signed=True) + bytes([kind, 0, option, 1])
+    ok = True
+    for name, body, size in [
+        ("negative Größe", b"", -1), ("riesige Größe", b"", 2**31 - 1),
+        ("SPS negativ", h264 + b"\xff\xf0" + bytes(200), None), ("SPS länger als das Paket", h264 + b"\x7f\xff" + bytes(200), None),
+        ("SPS und PPS zu groß", h264 + b"\x02\x58" + bytes(601) + b"\x02\x58" + bytes(600), None),
+        ("H.265-Kopf zu lang", b"\0\0\0\x20hvc1" + bytes(109) + b"\xa0\0\1\x7f\xff" + bytes(80), None)]:
+        ok = ok and survives(service, f"Bild-Paket, {name}: Dienst läuft weiter",
+                             broken_video(service, body, head(len(body) if size is None else size)))
+    return ok
+
+
+def check_goodbye(service):
+    """Das iPhone verschwindet, während der Dienst auf seine Uhrzeit wartet: Ein neues Gerät muss sofort drankommen"""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as clock:
+        clock.bind(("127.0.0.1", 0))
+        clock.settimeout(10)
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        phone.stream(clock.getsockname()[1])
+        # nach acht schnellen Anfragen wartet der Dienst drei Sekunden bis zur nächsten
+        for _ in range(10):
+            clock.recv(64)
+        phone.s.close()
+        begin = time.time()
+        Phone(service.port, Ed25519PrivateKey.generate()).ask("OPTIONS", "*")
+        took = time.time() - begin
+    check(f"nächstes Gerät kommt sofort dran ({took:.1f} s)", took < 1.5)
+
+
 def main(exe):
     new = Ed25519PrivateKey.generate
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
@@ -195,9 +251,9 @@ def main(exe):
         check("falsche PIN wird abgelehnt", phone.pair(wrong) != 200)
         check("richtige PIN gleich danach klappt", phone.pair(pin) == 200)
         check("iPhone weist sich nach der PIN aus", phone.verify())
-        check("Übertragung nach PIN ist erlaubt", phone.stream() and service.clients == 1)
+        check("Übertragung nach PIN ist erlaubt", phone.stream() and service.reached(1))
         phone = Phone(service.port, mine)
-        check("gekoppeltes iPhone kommt ohne PIN wieder", phone.verify() and phone.stream() and service.clients == 2)
+        check("gekoppeltes iPhone kommt ohne PIN wieder", phone.verify() and phone.stream() and service.reached(2))
 
         seen = service.clients
         check("Übertragung ganz ohne Kopplung wird abgelehnt", not Phone(service.port, new()).stream())
@@ -232,7 +288,14 @@ def main(exe):
 
         service = Service(exe, data)
         check("ohne PIN-Schutz ist die Übertragung frei", Phone(service.port, new()).stream())
-        service.stop()
+        ok = survives(service, "PIN aus, Schritt 1: Dienst läuft weiter", lambda p: p.begin_pin())
+        ok = ok and survives(service, "PIN aus, Schritt 2: Dienst läuft weiter",
+                             lambda p: p.plist("POST", "/pair-setup-pin", {"pk": bytes(256), "proof": bytes(20)}))
+        ok = ok and survives(service, "PIN aus, Schritt 3: Dienst läuft weiter", lambda p: p.confirm(bytes(40)))
+        check_goodbye(service)
+        ok = ok and check_video(service)
+        if ok:
+            service.stop()
     if failed:
         sys.exit(f"{len(failed)} Prüfungen fehlgeschlagen")
 

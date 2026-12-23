@@ -91,8 +91,8 @@ static bool trusted(const char *pk64) {
     return is_known && is_known(pk64);
 }
 
-void pin_guard_init(bool (*known)(const char *pk), void (*log)(const char *fmt, ...)) {
-    enabled = true;
+void pin_guard_init(bool on, bool (*known)(const char *pk), void (*log)(const char *fmt, ...)) {
+    enabled = on;
     is_known = known;
     say = log;
 }
@@ -147,6 +147,10 @@ int __wrap_srp_new_user(pairing_session_t *s, pairing_t *p, const char *device_i
     state_t *st = state_of(s);
     if (!st) return -1;
     st->step = STEP_NONE;
+    if (!enabled) {
+        say("Kopplung abgelehnt: Die PIN ist ausgeschaltet");
+        return -1;
+    }
     if (locked_until > now_s()) {
         say("Kopplung abgelehnt: zu viele falsche PINs, wieder möglich in %d s", (int) (locked_until - now_s()));
         return -1;

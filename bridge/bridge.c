@@ -671,7 +671,7 @@ int main(int argc, char *argv[]) {
     cbs.passwd = cb_passwd;
     cbs.video_reset = cb_video_reset;
     cbs.video_set_codec_and_size = cb_set_codec_and_size;
-    if (pin_enabled) pin_guard_init(key_known, logf_);
+    pin_guard_init(pin_enabled, key_known, logf_);
 
     ntp_global_init(); /* Pflicht: setzt u. a. die QPC-Frequenz (sonst Division durch 0 im Zeit-Thread) */
     raop = raop_init(&cbs);

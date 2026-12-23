@@ -4,8 +4,9 @@
 
 #include <stdbool.h>
 
-/* Einschalten (nur mit PIN). `known`: Ist dieser öffentliche Schlüssel (Base64) schon gekoppelt? */
-void pin_guard_init(bool (*known)(const char *pk), void (*log)(const char *fmt, ...));
+/* Einmal beim Start, auch ohne PIN (`on` = false: Kopplungen mit PIN werden dann abgelehnt).
+ * `known`: Ist dieser öffentliche Schlüssel (Base64) schon gekoppelt? */
+void pin_guard_init(bool on, bool (*known)(const char *pk), void (*log)(const char *fmt, ...));
 
 /* Darf das Gerät, das gerade eine Übertragung anfragt, das? Ohne PIN immer. */
 bool pin_guard_allowed(void);
