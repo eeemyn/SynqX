@@ -238,7 +238,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>),
         r.read_exact(&mut buf)?;
         match hdr[0] {
             1 => {
-                let mut parts = buf.split(|b| *b == 0).map(|s| String::from_utf8_lossy(s).into_owned());
+                let mut parts = buf.split(|b| *b == 0).map(clean_text);
                 let model = parts.next().unwrap_or_default();
                 let name = parts.next().unwrap_or_default();
                 let device_id = parts.next().unwrap_or_default();
@@ -351,6 +351,12 @@ pub fn fit_name(name: &str) -> &str {
     name[..end].trim_end()
 }
 
+/// Angabe eines Geräts über sich selbst (Name, Modell) in eine Zeile bringen: ohne Zeilenumbrüche und andere
+/// Steuerzeichen. Das Modell landet in `einstellungen.txt`, dort würde ein Umbruch eine weitere Einstellung ergeben.
+fn clean_text(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).chars().filter(|c| !c.is_control()).take(100).collect()
+}
+
 /// Sucht `airplay-bridge(.exe)`: neben der App, oder im Projektordner `bridge/build`
 /// (Linux: `bridge/build-unix` aus `paket/unix-bauen.sh`).
 pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
@@ -451,6 +457,13 @@ pub mod lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geraetename_bleibt_eine_zeile() {
+        assert_eq!(clean_text("Emins iPhone 🎮".as_bytes()), "Emins iPhone 🎮");
+        assert_eq!(clean_text(b"iPhone18,1\r\npin=aus"), "iPhone18,1pin=aus");
+        assert_eq!(clean_text(&[b'a'; 500]).len(), 100);
+    }
 
     #[test]
     fn wartezeit_waechst() {
