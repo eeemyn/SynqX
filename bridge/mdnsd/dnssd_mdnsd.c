@@ -67,25 +67,37 @@ static void dnssd_make_host_name(char *dst, size_t dst_len)
         snprintf(host, sizeof(host), "UxPlay");
     }
     host[sizeof(host) - 1] = '\0';
+    host[63] = '\0'; /* länger darf ein Namensteil nicht sein */
     dnssd_sanitize_label(host);
+    if (!host[0]) {
+        snprintf(host, sizeof(host), "UxPlay");
+    }
     snprintf(dst, dst_len, "%s.local", host);
 }
 
 static int dnssd_prepare_names(dnssd_private_t *dnssd, dnssd_t *dnssd_public)
 {
     char hwaddr[2 * MAX_HWADDR_LEN + 1];
+    char label[MDNSD_MAX_NAME];
+
+    snprintf(label, sizeof(label), "%s", dnssd_public->name);
+    for (char *ptr = label; *ptr; ptr++) {
+        if (*ptr == '.') {
+            *ptr = MDNSD_DOT;
+        }
+    }
 
     if (utils_hwaddr_raop(hwaddr, sizeof(hwaddr), dnssd_public->hw_addr, dnssd_public->hw_addr_len) < 0) {
         return -1;
     }
 
     if (snprintf(dnssd->raop_name, sizeof(dnssd->raop_name), "%s@%s._raop._tcp.local",
-                 hwaddr, dnssd_public->name) >= (int) sizeof(dnssd->raop_name)) {
+                 hwaddr, label) >= (int) sizeof(dnssd->raop_name)) {
         return -1;
     }
 
     if (snprintf(dnssd->airplay_name, sizeof(dnssd->airplay_name), "%s._airplay._tcp.local",
-                 dnssd_public->name) >= (int) sizeof(dnssd->airplay_name)) {
+                 label) >= (int) sizeof(dnssd->airplay_name)) {
         return -1;
     }
 
@@ -332,6 +344,33 @@ dnssd_get_airplay_txt(dnssd_t *dnssd_public, int *length)
 
     *length = dnssd->airplay_record.length;
     return (const char *) dnssd->airplay_record.bytes;
+}
+
+int
+dnssd_rename(dnssd_t *dnssd_public, const char *name)
+{
+    dnssd_private_t *dnssd = (dnssd_private_t *) dnssd_public->dnssd_private;
+    mdnsd_service_t raop;
+    char *copy = strdup(name);
+
+    if (!copy) {
+        return -1;
+    }
+    /* Nur der Ton-Eintrag enthält die eigene Gerätekennung und darf abgemeldet werden. Unter dem anderen Namen
+     * ist noch der andere PC zu finden, ein Abschied würde auch ihn am iPhone löschen. */
+    if (dnssd->raop_registered) {
+        dnssd_fill_raop_service(dnssd, &raop);
+        mdnsd_goodbye(dnssd->mdnsd, &raop);
+    }
+    /* der alte Name wird nicht freigegeben: der Server-Thread könnte ihn gerade lesen */
+    dnssd_public->name = copy;
+    dnssd_public->name_len = (int) strlen(copy);
+    if (dnssd_prepare_names(dnssd, dnssd_public)) {
+        return -1;
+    }
+    dnssd_update_mdnsd(dnssd);
+    mdnsd_announce(dnssd->mdnsd, MDNSD_TTL_SERVICE);
+    return 0;
 }
 
 void

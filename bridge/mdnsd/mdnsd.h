@@ -20,6 +20,8 @@
 #define MDNSD_MAX_NAME 256
 #define MDNSD_TXT_MAX 512
 #define MDNSD_TTL_SERVICE 4500
+/* SynqX: Platzhalter für einen Punkt innerhalb eines Namensteils („PC 2.0“), sonst trennt der Punkt die Teile */
+#define MDNSD_DOT '\x01'
 
 typedef struct {
     unsigned char bytes[MDNSD_TXT_MAX];
@@ -56,5 +58,10 @@ int mdnsd_peer_usb(const char *ip);
 void mdnsd_hold(int on);
 /* SynqX: War der PC seit dem letzten Aufruf im Standby? Dauer in ms, sonst 0. */
 uint64_t mdnsd_slept(void);
+/* SynqX: Heißt seit dem letzten Aufruf ein anderer PC im Netz genauso, und dieser hier soll ausweichen? */
+int mdnsd_conflict(void);
+struct dnssd_s;
+/* SynqX: unter neuem Namen anmelden, die Verbindung bleibt. 0 = geklappt */
+int dnssd_rename(struct dnssd_s *dnssd_public, const char *name);
 
 #endif

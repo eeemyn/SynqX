@@ -397,6 +397,8 @@ pub struct App {
     client_name: Option<String>,
     connected: bool,
     problem: Option<String>,
+    /// Name, unter dem der Dienst sich zuletzt gemeldet hat (leer = noch nie)
+    shown_name: String,
     update: update::Updater,
     stream_h265: bool,
     hevc_broken: bool,
@@ -557,6 +559,7 @@ impl App {
             client_name: None,
             connected: false,
             problem: None,
+            shown_name: String::new(),
             update: updater,
             stream_h265: false,
             hevc_broken: false,
@@ -1441,9 +1444,14 @@ impl App {
                 }
             }
             Action::Forget => {
-                let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
-                self.settings.log("gekoppelte Geräte vergessen");
-                self.note(tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection"));
+                let gone = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
+                let ok = gone.as_ref().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true);
+                self.settings.log(&format!("gekoppelte Geräte vergessen: {}", if ok { "ok".into() } else { format!("{gone:?}") }));
+                self.note(if ok {
+                    tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection")
+                } else {
+                    tr("Hat nicht geklappt, bitte noch einmal versuchen", "That did not work, please try again")
+                });
             }
             Action::OpenFile => sys::open(&self.settings.dir.join("einstellungen.txt")),
             Action::OpenFolder => sys::open(&self.settings.dir),
@@ -2031,7 +2039,10 @@ impl App {
                         }
                     }
                 }
-                airplay::Event::Ready(_) => self.problem = None,
+                airplay::Event::Ready(n) => {
+                    self.problem = None;
+                    self.shown_name = n;
+                }
                 airplay::Event::NeedH265 => {
                     let can = !self.hevc_broken && self.hevc_ok;
                     if can && !self.bridge_h265 {
@@ -2644,12 +2655,17 @@ impl App {
         busy
     }
 
+    /// Name, unter dem der PC am iPhone steht: „SynqX (2)“, wenn ein anderer PC im Netz schon „SynqX“ heißt
+    fn shown_name(&self) -> &str {
+        if self.shown_name.is_empty() { &self.settings.name } else { &self.shown_name }
+    }
+
     /// Was der Warte-Bildschirm gerade zeigt
     fn wait_screen(&self) -> ui::Wait {
         use ui::{Wait, WaitIcon::*};
         let last_audio = self.audio_at.load(Ordering::Relaxed);
         let audio_now = self.connected && sys::now_ns().saturating_sub(last_audio) < 2_000_000_000;
-        let name = &self.settings.name;
+        let name = self.shown_name();
         let en = english();
         let steps = vec![
             tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
@@ -2784,7 +2800,8 @@ impl App {
                 mini_key: key_name(self.settings.mini_key),
                 present_key: key_name(self.settings.present_key),
                 present_on: self.present,
-                airplay_name: self.settings.name.clone(),
+                name: self.settings.name.clone(),
+                airplay_name: self.shown_name().into(),
                 has_android: self.android.is_some(),
                 android_paused: self.android.as_ref().is_some_and(|a| a.paused()),
             };

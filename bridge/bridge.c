@@ -17,7 +17,7 @@
  *   7  DISCONNECT (leer)  letzte Verbindung beendet
  *   8  PIN        "1234"  PIN, die am iPhone eingegeben werden muss
  *   9  RESET      (leer)  Video beendet / neu starten
- *  10  READY      name    Dienst ist im Netzwerk sichtbar
+ *  10  READY      name    Dienst ist unter diesem Namen im Netzwerk sichtbar (kommt bei einer Umbenennung noch einmal)
  *  11  STALL      u8      1 = seit 5 s keine Rückmeldung vom iPhone (WLAN weg?), 0 = wieder da
  *  12  NEED_H265  (leer)  iPhone will H.265 schicken, Dienst läuft aber ohne --h265 (z. B. per USB-Kabel)
  *  14  LINK       u8      Weg der Verbindung, kommt vor CLIENT: 1 = USB-Kabel, 0 = WLAN/LAN;
@@ -35,6 +35,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
+#include <errno.h>
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -58,6 +59,7 @@
 #include "crypto.h"
 #include "dnssd.h"
 #include "mdnsd/mdnsd.h"
+#include "pin_schutz.h"
 
 enum {
     MSG_CLIENT = 1,
@@ -325,6 +327,11 @@ static unsigned short display_width(const char *model) {
 
 static void cb_report_client(void *cls, char *deviceid, char *model, char *name, bool *admit) {
     logf_("Verbindungsanfrage: %s (%s) id=%s", name ? name : "?", model ? model : "?", deviceid ? deviceid : "?");
+    if (!pin_guard_allowed()) {
+        logf_("abgelehnt: Das Gerät hat sich nicht mit einer bestätigten PIN ausgewiesen");
+        *admit = false;
+        return;
+    }
     *admit = true;
     /* Das Gerät fragt die Bildschirmgröße (GET /info) erst nach dieser Anfrage ab */
     unsigned short w = display_width(model);
@@ -410,7 +417,10 @@ static void cb_display_pin(void *cls, char *pin) {
 
 static void cb_register_client(void *cls, const char *device_id, const char *pk, const char *name) {
     FILE *fp = fopen(reg_file, "a");
-    if (!fp) return;
+    if (!fp) {
+        logf_("Kopplung lässt sich nicht speichern, das iPhone fragt nächstes Mal wieder nach der PIN: %s", strerror(errno));
+        return;
+    }
     char clean[256];
     int j = 0;
     for (int i = 0; name && name[i] && j < 250; i++) {
@@ -418,7 +428,7 @@ static void cb_register_client(void *cls, const char *device_id, const char *pk,
     }
     clean[j] = 0;
     fprintf(fp, "%s,%s,%s\n", pk, device_id ? device_id : "", clean);
-    fclose(fp);
+    if (fclose(fp) == 0 && pk) pin_guard_saved(pk);
     logf_("neues iPhone gekoppelt: %s", clean);
 }
 
@@ -549,6 +559,28 @@ static void *stdin_watch(void *arg) {
     return NULL;
 }
 
+/* Platz im Namensteil neben „AABBCCDDEEFF@“ (63 Byte sind erlaubt). Ist er länger, taucht der PC am iPhone nicht auf. */
+#define NAME_MAX_BYTES 50
+
+/* Name für die Liste am iPhone: höchstens NAME_MAX_BYTES Byte, nie mitten in einem Zeichen abgeschnitten.
+ * `nr` > 1 hängt „ (2)“ an, wenn ein anderer PC im Netz schon so heißt. */
+static void fit_name(char *out, size_t out_len, const char *name, int nr) {
+    char tail[16] = "";
+    if (nr > 1) snprintf(tail, sizeof(tail), " (%d)", nr);
+    size_t max = NAME_MAX_BYTES - strlen(tail), n = strlen(name);
+    if (n > max) {
+        n = max;
+        while (n > 0 && ((unsigned char) name[n] & 0xc0) == 0x80) n--;
+    }
+    while (n > 0 && name[n - 1] == ' ') n--;
+    /* „.local“ hat für UxPlay eine eigene Bedeutung */
+    if (n == 0 || strstr(name, ".local")) {
+        name = "SynqX";
+        n = strlen(name);
+    }
+    snprintf(out, out_len, "%.*s%s", (int) n, name, tail);
+}
+
 static int hexval(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -603,8 +635,12 @@ int main(int argc, char *argv[]) {
     char hw[6];
     for (int i = 0; i < 6; i++) hw[i] = (char) strtol(mac + 3 * i, NULL, 16);
 
+    char shown[NAME_MAX_BYTES + 1];
+    int name_nr = 1;
+    fit_name(shown, sizeof(shown), name, name_nr);
+
     int err = 0;
-    dnssd = dnssd_init(name, (int) strlen(name), hw, 6, pin_enabled ? 1 : 0, &err);
+    dnssd = dnssd_init(shown, (int) strlen(shown), hw, 6, pin_enabled ? 1 : 0, &err);
     if (err || !dnssd) { logf_("dnssd_init fehlgeschlagen (%d)", err); return 1; }
     /* Funktionen wie UxPlay im reinen Spiegel-Modus (ohne HLS) */
     const int on[] = { 1, 2, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 25, 28, 30 };
@@ -635,6 +671,7 @@ int main(int argc, char *argv[]) {
     cbs.passwd = cb_passwd;
     cbs.video_reset = cb_video_reset;
     cbs.video_set_codec_and_size = cb_set_codec_and_size;
+    if (pin_enabled) pin_guard_init(key_known, logf_);
 
     ntp_global_init(); /* Pflicht: setzt u. a. die QPC-Frequenz (sonst Division durch 0 im Zeit-Thread) */
     raop = raop_init(&cbs);
@@ -673,9 +710,9 @@ int main(int argc, char *argv[]) {
         logf_("Anmelden im Netzwerk (mDNS) fehlgeschlagen");
         return 1;
     }
-    logf_("bereit als \"%s\" auf Port %u (%ux%u, %u fps, PIN %s, H.265 %s)", name, port, width, height, fps,
+    logf_("bereit als \"%s\" auf Port %u (%ux%u, %u fps, PIN %s, H.265 %s)", shown, port, width, height, fps,
           pin_enabled ? "an" : "aus", h265_enabled ? "an" : "aus");
-    send_msg(MSG_READY, name, (uint32_t) strlen(name));
+    send_msg(MSG_READY, shown, (uint32_t) strlen(shown));
 
     pthread_t th;
     pthread_create(&th, NULL, stdin_watch, NULL);
@@ -687,6 +724,14 @@ int main(int argc, char *argv[]) {
         if (tick % 20 == 0) send_msg(MSG_ALIVE, NULL, 0);
         if (++tick % 10 == 0) {
             mdnsd_hold(open_connections > 0);
+            /* zwei PCs mit demselben Namen im Netz: am iPhone wäre nur einer von beiden zu sehen */
+            if (open_connections == 0 && name_nr < 9 && mdnsd_conflict()) {
+                fit_name(shown, sizeof(shown), name, ++name_nr);
+                if (!dnssd_rename(dnssd, shown)) {
+                    logf_("ein anderer PC heißt genauso, melde mich als \"%s\"", shown);
+                    send_msg(MSG_READY, shown, (uint32_t) strlen(shown));
+                }
+            }
             /* So lange im Standby, dass das iPhone längst aufgegeben hat: die tote Verbindung gleich beenden,
              * statt noch 15 s auf Rückmeldungen zu warten */
             if (mdnsd_slept() > 15000 && open_connections > 0) {
@@ -737,7 +782,19 @@ int main(int argc, char *argv[]) {
             raop_stop_httpd(raop);
             raop_remove_known_connections(raop);
             unsigned short p = raop_get_port(raop);
-            raop_start_httpd(raop, &p);
+            int again = raop_start_httpd(raop, &p);
+            for (int i = 0; again < 0 && i < 20 && !quit; i++) {
+                usleep(100 * 1000); /* Port noch nicht frei */
+                again = raop_start_httpd(raop, &p);
+            }
+            if (again < 0) {
+                /* sichtbar, aber nicht erreichbar wäre schlimmer: beenden, die App startet den Dienst neu */
+                logf_("Server startet nicht wieder (%d), beende den Dienst", again);
+                dnssd_unregister_raop(dnssd);
+                dnssd_unregister_airplay(dnssd);
+                fflush(stderr);
+                _exit(1);
+            }
             raop_set_port(raop, p);
             send_msg(MSG_RESET, NULL, 0);
         }

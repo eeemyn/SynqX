@@ -338,6 +338,19 @@ pub fn backoff(n: u32) -> Duration {
     Duration::from_secs(secs.min(30))
 }
 
+/// So lang darf der Name in der Liste am iPhone sein (Bytes in UTF-8, wie in bridge.c). Mit einem längeren
+/// taucht der PC dort gar nicht auf; Umlaute zählen doppelt, Emojis vierfach.
+pub const NAME_BYTES: usize = 50;
+
+/// Name auf die erlaubte Länge kürzen, ohne ein Zeichen zu zerteilen
+pub fn fit_name(name: &str) -> &str {
+    let mut end = name.len().min(NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].trim_end()
+}
+
 /// Sucht `airplay-bridge(.exe)`: neben der App, oder im Projektordner `bridge/build`
 /// (Linux: `bridge/build-unix` aus `paket/unix-bauen.sh`).
 pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
@@ -430,6 +443,14 @@ mod tests {
         assert_eq!(r.failed(t0 + Duration::from_secs(90)).as_millis(), 500);
         assert_eq!(r.fails(), 1);
         assert!(r.notice().is_none());
+    }
+
+    #[test]
+    fn name_passt_in_die_liste_am_iphone() {
+        assert_eq!(fit_name("SynqX"), "SynqX");
+        assert_eq!(fit_name(&"ü".repeat(40)), "ü".repeat(25));
+        assert_eq!(fit_name(&format!("{} 🎮", "a".repeat(46))), "a".repeat(46));
+        assert_eq!(fit_name(""), "");
     }
 
     #[test]

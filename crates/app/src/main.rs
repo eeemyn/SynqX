@@ -910,6 +910,10 @@ pub struct App {
     client_name: Option<String>,
     connected: bool,
     problem: Option<String>,
+    /// Name, unter dem der Dienst sich zuletzt gemeldet hat (leer = noch nie)
+    shown_name: String,
+    /// erste Hälfte eines Zeichens, das Windows in zwei Teilen schickt (Emoji)
+    half_char: Option<u16>,
     dirty: bool,
     /// sucht im Hintergrund nach Updates und installiert sie auf Wunsch
     update: update::Updater,
@@ -1142,6 +1146,8 @@ impl App {
             client_name: None,
             connected: false,
             problem: None,
+            shown_name: String::new(),
+            half_char: None,
             dirty: true,
             update: updater,
             public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1900,10 +1906,14 @@ impl App {
                         13 => self.finish_name_edit(true),
                         27 => self.finish_name_edit(false),
                         c if c >= 32 => {
-                            if let Some(ch) = char::from_u32(c as u32) {
-                                if m.name.chars().count() < 40 && ch != ',' {
-                                    m.name.push(ch);
-                                }
+                            // Emojis kommen in zwei Hälften: erst mit der zweiten ist das Zeichen vollständig
+                            let first = self.half_char.take();
+                            let whole = first.map_or([c, 0], |f| [f, c]);
+                            let units = &whole[..if first.is_some() { 2 } else { 1 }];
+                            match char::decode_utf16(units.iter().copied()).next() {
+                                Some(Ok(ch)) if ch != ',' && m.name.len() + ch.len_utf8() <= airplay::NAME_BYTES => m.name.push(ch),
+                                Some(Err(_)) if (0xD800..0xDC00).contains(&c) => self.half_char = Some(c),
+                                _ => {}
                             }
                         }
                         _ => {}
@@ -2195,10 +2205,15 @@ impl App {
             }
             Back => self.menu_page(0),
             Forget => {
-                let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
-                self.settings.log("gekoppelte Geräte vergessen");
+                let gone = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
+                let ok = gone.as_ref().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true);
+                self.settings.log(&format!("gekoppelte Geräte vergessen: {}", if ok { "ok".into() } else { format!("{gone:?}") }));
                 if let Some(m) = self.menu.as_mut() {
-                    m.note = tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection").into();
+                    m.note = if ok {
+                        tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection").into()
+                    } else {
+                        tr("Hat nicht geklappt, bitte noch einmal versuchen", "That did not work, please try again").into()
+                    };
                 }
             }
             OpenFile => {
@@ -2300,7 +2315,7 @@ impl App {
             net_ok: None,
             net_name: String::new(),
             fw_ok: None,
-            airplay_name: self.settings.name.clone(),
+            airplay_name: self.shown_name().into(),
             cable: kabel::switch(),
             android_paused: self.android.as_ref().is_some_and(|a| a.paused()),
         }
@@ -3107,10 +3122,15 @@ impl App {
         Ok(())
     }
 
+    /// Name, unter dem der PC am iPhone steht: „SynqX (2)“, wenn ein anderer PC im Netz schon „SynqX“ heißt
+    fn shown_name(&self) -> &str {
+        if self.shown_name.is_empty() { &self.settings.name } else { &self.shown_name }
+    }
+
     /// Was der Warte-Bildschirm gerade zeigt (`audio_now`: es kommt gerade Ton an)
     fn wait_screen(&self, audio_now: bool) -> ui::Wait {
         use ui::{Wait, WaitIcon::*};
-        let name = &self.settings.name;
+        let name = self.shown_name();
         let en = english();
         let steps = vec![
             tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
@@ -3747,7 +3767,14 @@ impl App {
                         }
                     }
                 }
-                airplay::Event::Ready(_) => self.problem = None,
+                airplay::Event::Ready(n) => {
+                    self.problem = None;
+                    self.shown_name = n;
+                    let shown = self.shown_name().to_string();
+                    if let Some(m) = self.menu.as_mut() {
+                        m.airplay_name = shown;
+                    }
+                }
                 airplay::Event::NeedH265 => {
                     // Das iPhone schickt kein H.264 (z. B. per USB-Kabel ab iOS 27), der Dienst bot H.265 nicht an:
                     // ohne Bild bricht das iPhone nach ~30 s ab. Gleich trennen und mit H.265 neu starten.
