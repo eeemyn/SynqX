@@ -15,6 +15,13 @@
   around the selected row (Windows).
 - **New: help for the first connection.** If no device has ever connected, the waiting screen names the most common
   reasons after 45 seconds.
+- **Sound stays in sync.** After a Wi-Fi hiccup the sound used to lag behind until you reconnected (0.15 seconds in our
+  measurement). Now it catches up by itself within about two minutes, without gaps or audible changes. On devices that do
+  not run at 44.1 kHz the Linux version no longer crackles.
+- **Reconnecting right after a lost connection is faster.** If the iPhone disappeared (Wi-Fi gone, switch to the cable),
+  the service could be blocked for more than three seconds. Now it is free again after 0.3 seconds.
+- **The AirPlay service no longer crashes** when a device sends damaged video data or tries to pair while the PIN is off.
+- **Declined the Windows prompt during an update?** SynqX stays open and offers the update again instead of disappearing.
 - Leaving full screen, mini or presentation mode after unplugging a monitor no longer puts the window where nobody sees it.
 - SynqX also starts on PCs without a usable graphics card (virtual machine, missing driver), only slower.
 - If the AirPlay service cannot reopen its port, it restarts by itself instead of waiting for nothing.
@@ -34,6 +41,14 @@
   deutlicher Rahmen zeigt die gewählte Zeile (Windows).
 - **Neu: Hilfe beim ersten Verbinden.** War noch nie ein Gerät verbunden, nennt der Warte-Bildschirm nach 45 Sekunden die
   häufigsten Gründe.
+- **Der Ton bleibt beim Bild.** Nach einem WLAN-Aussetzer hing der Ton bisher bis zum nächsten Verbinden hinterher (in
+  der Messung 0,15 Sekunden). Jetzt holt er von selbst in rund zwei Minuten auf, ohne Lücken und ohne dass man es
+  hört. An Geräten, die nicht mit 44,1 kHz laufen, knackt die Linux-Version nicht mehr.
+- **Nach einem Abbruch schneller wieder verbunden.** Verschwand das iPhone (WLAN weg, Wechsel ans Kabel), war der Dienst
+  manchmal über drei Sekunden blockiert. Jetzt ist er nach 0,3 Sekunden wieder frei.
+- **Der AirPlay-Dienst stürzt nicht mehr ab,** wenn ein Gerät beschädigte Bilddaten schickt oder bei ausgeschalteter PIN
+  eine Kopplung versucht.
+- **Windows-Nachfrage beim Update abgelehnt?** SynqX bleibt offen und bietet das Update wieder an, statt zu verschwinden.
 - Vollbild, Mini- oder Präsentationsmodus verlassen, nachdem ein Monitor abgesteckt wurde: Das Fenster landet nicht mehr
   dort, wo es niemand sieht.
 - SynqX startet auch auf PCs ohne nutzbare Grafikkarte (virtuelle Maschine, fehlender Treiber), nur langsamer.
