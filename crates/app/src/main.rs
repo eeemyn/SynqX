@@ -922,9 +922,9 @@ pub struct App {
     problem: Option<String>,
     /// Name, unter dem der Dienst sich zuletzt gemeldet hat (leer = noch nie)
     shown_name: String,
-    /// erste Hälfte eines Zeichens, das Windows in zwei Teilen schickt (Emoji)
     /// nächstes Zeichen nicht ins Namensfeld übernehmen
     skip_char: bool,
+    /// erste Hälfte eines Zeichens, das Windows in zwei Teilen schickt (Emoji)
     half_char: Option<u16>,
     dirty: bool,
     /// sucht im Hintergrund nach Updates und installiert sie auf Wunsch
@@ -1440,8 +1440,7 @@ impl App {
             let flags = if want_awake { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
             SetThreadExecutionState(flags);
         }
-        // Update-Setup läuft: App beenden, damit es die Dateien ersetzen kann
-        if self.update.installing() {
+        if self.update.done() {
             self.running = false;
             return Ok(());
         }

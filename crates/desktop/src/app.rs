@@ -2211,7 +2211,7 @@ impl App {
                 self.start_bridge();
             }
         }
-        if self.update.installing() {
+        if self.update.done() {
             self.quit();
         }
     }

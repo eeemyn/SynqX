@@ -156,6 +156,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
+  // erst bitten, dann erzwingen: So räumt die App noch auf (Symbol im Infobereich, Verbindung zum Handy)
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/im SynqX.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Sleep(1500);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im SynqX.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im iPhoneSpiegel.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im airplay-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
