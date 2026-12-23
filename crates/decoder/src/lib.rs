@@ -14,5 +14,8 @@ mod ffmpeg;
 #[cfg(not(windows))]
 pub use ffmpeg::*;
 
+mod farben;
+pub use farben::{Look, Table, LUT_N};
+
 mod recovery;
 pub use recovery::Recovery;

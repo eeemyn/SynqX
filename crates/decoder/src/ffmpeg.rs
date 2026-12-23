@@ -16,6 +16,7 @@ extern "C" {
     fn synqx_dec_hw(d: *const Raw) -> c_int;
     fn synqx_dec_decode(d: *mut Raw, data: *const u8, len: c_int, err: *mut c_char, errlen: c_int) -> c_int;
     fn synqx_dec_rgba(d: *mut Raw, out: *mut *const u8, w: *mut c_int, h: *mut c_int, err: *mut c_char, errlen: c_int) -> c_int;
+    fn synqx_dec_p3(d: *const Raw) -> c_int;
     fn synqx_dec_hevc_available() -> c_int;
 }
 
@@ -69,6 +70,11 @@ impl Decoder {
 
     pub fn is_hevc(&self) -> bool {
         self.hevc
+    }
+
+    /// Farben des neuesten Bildes sind Display P3 statt sRGB (siehe `Look::p3`)
+    pub fn p3(&self) -> bool {
+        unsafe { synqx_dec_p3(self.raw) != 0 }
     }
 
     /// Eine Zugriffseinheit (ein Bild, Annex B) dekodieren.
@@ -134,5 +140,30 @@ mod tests {
         let mut d = Decoder::new(false).unwrap();
         let _ = d.decode(&[0, 0, 0, 1, 0x65, 1, 2, 3]);
         assert!(d.decode(&[]).unwrap().is_none());
+    }
+
+    /// Ganze Kette mit bekannten Farben (Testvideos: 320 x 320, 8 Farbfelder, siehe auch `mf.rs`)
+    #[test]
+    fn farben_stimmen_nach_dem_dekodieren() {
+        let want: [[u8; 3]; 8] =
+            [[0, 0, 0], [255, 255, 255], [128, 128, 128], [40, 40, 42], [200, 40, 40], [40, 180, 70], [30, 90, 220], [230, 190, 150]];
+        let videos: [(&str, &[u8], bool, bool); 6] = [
+            ("H.264 Vollbereich", include_bytes!("../tests/farben/h264-voll.h264"), false, false),
+            ("H.264 begrenzt", include_bytes!("../tests/farben/h264-begrenzt.h264"), false, false),
+            ("H.264 BT.601", include_bytes!("../tests/farben/h264-601.h264"), false, false),
+            ("H.264 ohne Angabe", include_bytes!("../tests/farben/h264-ohne-angabe.h264"), false, false),
+            ("H.265 Vollbereich", include_bytes!("../tests/farben/h265-voll.h265"), true, false),
+            ("H.265 Display P3", include_bytes!("../tests/farben/h265-p3.h265"), true, true),
+        ];
+        for (name, data, hevc, p3) in videos {
+            let mut d = Decoder::new(hevc).unwrap();
+            let f = d.decode(data).unwrap().unwrap_or_else(|| panic!("{name}: kein Bild"));
+            assert_eq!((f.width, f.height, d.p3()), (320, 320, p3), "{name}");
+            for (i, w) in want.iter().enumerate() {
+                let p = (((i / 4) * 160 + 80) * 320 + (i % 4) * 80 + 40) * 4;
+                let got = &f.rgba[p..p + 3];
+                assert!(got.iter().zip(w).all(|(a, b)| a.abs_diff(*b) <= 4), "{name}, Feld {i}: {got:?} statt {w:?}");
+            }
+        }
     }
 }
