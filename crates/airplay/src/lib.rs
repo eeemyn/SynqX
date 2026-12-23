@@ -389,6 +389,41 @@ pub fn mask_pins(log: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Alles unkenntlich machen, was nicht in einen Fehlerbericht gehört: PIN, Gerätekennungen (MAC-Adressen, die
+/// hintere Hälfte) und der Benutzername in Pfaden. Berichte hängen Nutzer auch an öffentliche Meldungen an.
+pub fn mask_private(log: &[u8]) -> Vec<u8> {
+    let mut out = mask_pins(log);
+    let hex = |b: &[u8]| b.iter().all(u8::is_ascii_hexdigit);
+    let mut i = 0;
+    while i + 17 <= out.len() {
+        let w = &out[i..i + 17];
+        let sep = w[2];
+        let edge = |b: Option<&u8>| b.is_none_or(|b| !b.is_ascii_hexdigit() && *b != sep);
+        let mac = matches!(sep, b':' | b'-')
+            && (0..6).all(|k| hex(&w[k * 3..k * 3 + 2]) && (k == 5 || w[k * 3 + 2] == sep))
+            && edge(i.checked_sub(1).and_then(|j| out.get(j)))
+            && edge(out.get(i + 17));
+        if mac {
+            for k in 3..6 {
+                out[i + k * 3..i + k * 3 + 2].fill(b'*');
+            }
+            i += 17;
+        } else {
+            i += 1;
+        }
+    }
+    for start in [&b"\\Users\\"[..], b"/Users/", b"/home/"] {
+        let mut i = 0;
+        while let Some(at) = out[i..].windows(start.len()).position(|w| w.eq_ignore_ascii_case(start)) {
+            let from = i + at + start.len();
+            let len = out[from..].iter().position(|b| matches!(b, b'\\' | b'/' | b'\r' | b'\n' | b'"')).unwrap_or(out.len() - from);
+            out[from..from + len].fill(b'*');
+            i = from + len;
+        }
+    }
+    out
+}
+
 /// Sprache der Oberfläche (Deutsch oder Englisch), für alle Teile der App
 pub mod lang {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -460,6 +495,19 @@ mod tests {
         assert_eq!(m, "[bridge 12:34:56.789] PIN: ****\nBild 1170x2532, Port 7000\nENTER PIN = \"****\"\nPIN an, H.265 an");
         assert_eq!(mask_pins(b""), b"");
         assert_eq!(mask_pins(b"pin\n\n"), b"pin\n\n");
+    }
+
+    #[test]
+    fn privates_wird_unkenntlich() {
+        let m = |s: &str| String::from_utf8(mask_private(s.as_bytes())).unwrap();
+        assert_eq!(m("Gerät AA:bb:0C:11:22:33, PIN: 4711"), "Gerät AA:bb:0C:**:**:**, PIN: ****");
+        assert_eq!(m("12-34-56-78-9a-bc"), "12-34-56-**-**-**");
+        // Uhrzeiten, IPv6-Adressen und längere Kennungen bleiben lesbar
+        assert_eq!(m("12:34:56.789 fe80::1"), "12:34:56.789 fe80::1");
+        assert_eq!(m("00:11:22:33:44:55:66:77"), "00:11:22:33:44:55:66:77");
+        assert_eq!(m(r"--data C:\Users\Jo Li\AppData\x.txt"), r"--data C:\Users\*****\AppData\x.txt");
+        assert_eq!(m("/home/jo/.config\n/home/li"), "/home/**/.config\n/home/**");
+        assert_eq!(m(""), "");
     }
 
     #[test]

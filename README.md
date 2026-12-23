@@ -54,7 +54,7 @@ floating window that looks exactly like your device. View only – no remote con
   Android 11, sound.
 - **iPhone and iPad via USB cable** – AirPlay runs over the cable instead of Wi-Fi, with Personal Hotspot or, on
   Windows 11, without it. That way Wi-Fi-only iPads can use the cable too.
-- **Secure by default** – PIN on first connection, paired devices are remembered, only works in private networks.
+- **Secure by default** – PIN on first connection (with protection against guessing), paired devices are remembered, only works in private networks.
 - **Polished, minimal UI** in an Apple-like style with smooth spring animations, full screen, pause,
   tray icon and keyboard shortcuts.
 - **Mini mode** – a small borderless window in a corner that shows only the picture, e.g. for a video on the side
@@ -143,7 +143,7 @@ Do both and SynqX switches by itself: cable unplugged → Wi-Fi, plugged in → 
 | Ctrl + mouse wheel | Bigger / smaller |
 | Ctrl + F | Fit to screen (as big as possible, centered) |
 | Ctrl + 0 | Reset window size |
-| Ctrl + , | Settings |
+| Ctrl + , | Settings (then Tab, arrow keys and Enter work too) |
 | Ctrl + M | Mini mode on / off (double-click or Esc to return) |
 | Ctrl + P | Presentation mode on / off (Esc to exit) |
 | Ctrl + I | Performance overlay on / off (frame rate, gaps, buffer, decoder) |
@@ -245,7 +245,7 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
 - **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
 - **iPhone und iPad per USB-Kabel:** AirPlay läuft über das Kabel statt übers WLAN, mit persönlichem Hotspot oder unter
   Windows 11 auch ohne. So können auch iPads ohne Mobilfunk das Kabel nutzen.
-- **Sicher:** PIN beim ersten Verbinden, gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
+- **Sicher:** PIN beim ersten Verbinden (mit Schutz gegen Raten), gekoppelte Geräte werden gemerkt, nur in privaten Netzwerken.
 - **Schlichte Oberfläche im Apple-Stil** mit weichen Animationen, Vollbild, Pause, Tray-Symbol und Tastenkürzeln.
 - **Mini-Modus:** kleines randloses Fenster in einer Ecke, das nur das Bild zeigt, z. B. für ein Video nebenbei
   (Strg + M, Kürzel änderbar).
@@ -335,7 +335,7 @@ Mit beidem wechselt SynqX von selbst: Kabel ab → WLAN, Kabel dran → USB.
 | Strg + Mausrad | größer / kleiner |
 | Strg + F | An Bildschirm anpassen (so groß wie möglich, mittig) |
 | Strg + 0 | Fenstergröße zurücksetzen |
-| Strg + , | Einstellungen |
+| Strg + , | Einstellungen (danach gehen auch Tab, Pfeiltasten und Eingabe) |
 | Strg + M | Mini-Modus an / aus (zurück per Doppelklick oder Esc) |
 | Strg + P | Präsentationsmodus an / aus (Esc beendet) |
 | Strg + I | Leistungsanzeige an / aus (Bildrate, Lücken, Puffer, Decoder) |

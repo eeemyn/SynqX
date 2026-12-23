@@ -488,6 +488,13 @@ static int mdns_query_type_matches(uint16_t query_type, uint16_t record_type)
     return query_type == record_type || query_type == DNS_TYPE_ANY;
 }
 
+#ifdef _WIN32
+static int mdns_is_virtual(const wchar_t *desc)
+{
+    return wcsstr(desc, L"Hyper-V") || wcsstr(desc, L"Virtual") || wcsstr(desc, L"WSL") || wcsstr(desc, L"vEthernet");
+}
+#endif
+
 static uint32_t mdns_get_default_ipv4(void)
 {
     uint32_t addr = 0;
@@ -511,16 +518,13 @@ static uint32_t mdns_get_default_ipv4(void)
     }
     
     if (dwRetVal == NO_ERROR) {
-        PIP_ADAPTER_ADDRESSES pCurr = pAddresses;
-        while (pCurr) {
-            // Precise target filters to bypass the Hyper-V virtual adapter loopback capture
+        /* echte Karten zuerst, virtuelle nur, wenn es keine andere gibt (siehe mdns_scan_ipv4) */
+        for (int pass = 0; pass < 2 && !addr; pass++)
+        for (PIP_ADAPTER_ADDRESSES pCurr = pAddresses; pCurr; pCurr = pCurr->Next) {
             if (pCurr->OperStatus == IfOperStatusUp && 
                 pCurr->IfType != IF_TYPE_SOFTWARE_LOOPBACK &&
                 pCurr->FirstGatewayAddress != NULL && 
-                wcsstr(pCurr->Description, L"Hyper-V") == NULL &&
-                wcsstr(pCurr->Description, L"Virtual") == NULL &&
-                wcsstr(pCurr->Description, L"WSL") == NULL &&
-                wcsstr(pCurr->Description, L"vEthernet") == NULL) {
+                mdns_is_virtual(pCurr->Description) == pass) {
                 
                 if (pCurr->FirstUnicastAddress != NULL) {
                     struct sockaddr_in *sockaddr_ipv4 = (struct sockaddr_in *)pCurr->FirstUnicastAddress->Address.lpSockaddr;
@@ -528,7 +532,6 @@ static uint32_t mdns_get_default_ipv4(void)
                     break; 
                 }
             }
-            pCurr = pCurr->Next;
         }
     }
     free(pAddresses);
@@ -592,7 +595,7 @@ static int mdns_linux_usb(const char *name, uint32_t addr)
 }
 #endif
 
-/* Alle aktiven IPv4-Netzwerkkarten (ohne virtuelle Adapter) */
+/* Alle aktiven IPv4-Netzwerkkarten (virtuelle nur, wenn es keine echte mit Router gibt) */
 static int mdns_scan_ipv4(mdns_iface_t *out, int max)
 {
     int n = 0;
@@ -609,16 +612,22 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
         ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS,
                                    NULL, list, &buflen);
     }
+    /* Virtuelle Karten mit Router nur, wenn keine echte einen hat: Mit einem externen Hyper-V-Switch liegt die
+     * Adresse des PCs auf „vEthernet“ statt auf der echten Karte, und in einer virtuellen Maschine gibt es nur sie. */
+    int real = 0;
     if (ret == NO_ERROR) {
+        for (PIP_ADAPTER_ADDRESSES a = list; a; a = a->Next) {
+            real |= a->OperStatus == IfOperStatusUp && a->IfType != IF_TYPE_SOFTWARE_LOOPBACK &&
+                    a->FirstGatewayAddress != NULL && !mdns_is_virtual(a->Description);
+        }
         for (PIP_ADAPTER_ADDRESSES a = list; a && n < max; a = a->Next) {
             if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
                 continue;
             }
             int apple = wcsstr(a->Description, L"Apple Mobile Device") != NULL;
             int cable = a->IfType == IF_TYPE_ETHERNET_CSMACD && !wcsstr(a->Description, L"Bluetooth");
-            int virt = wcsstr(a->Description, L"Hyper-V") || wcsstr(a->Description, L"Virtual") ||
-                       wcsstr(a->Description, L"WSL") || wcsstr(a->Description, L"vEthernet");
-            int skip = virt || a->FirstGatewayAddress == NULL;
+            int virt = mdns_is_virtual(a->Description);
+            int skip = (virt && real) || a->FirstGatewayAddress == NULL;
             for (PIP_ADAPTER_UNICAST_ADDRESS u = a->FirstUnicastAddress; u && n < max; u = u->Next) {
                 struct sockaddr_in *sin = (struct sockaddr_in *) u->Address.lpSockaddr;
                 uint32_t host = ntohl(sin->sin_addr.s_addr);
@@ -630,7 +639,7 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
                     continue;
                 }
                 /* USB: Apples Treiber, sonst (anderer Treiber, z. B. NCM) am Hotspot-Netz erkannt */
-                int usb = apple || (cable && !skip && mdns_is_hotspot(sin->sin_addr.s_addr)) ||
+                int usb = apple || (cable && !virt && !skip && mdns_is_hotspot(sin->sin_addr.s_addr)) ||
                           /* ohne Hotspot: hat absichtlich kein Gateway */
                           (cable && !virt && mdns_is_kabel(sin->sin_addr.s_addr));
                 if (skip && !usb) {

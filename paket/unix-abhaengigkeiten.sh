@@ -9,7 +9,7 @@
 # Alles wird fest eingebaut: Auf dem Zielrechner muss nichts zusätzlich installiert sein.
 set -euo pipefail
 
-FFMPEG_VER=n7.1.1
+FFMPEG_VER=n7.1.6
 PLIST_VER=2.6.0
 # Build id: change it when the options below change (forces a rebuild)
 BUILD="ffmpeg-$FFMPEG_VER+plist-$PLIST_VER-1"

@@ -4,7 +4,7 @@
 # Vorher brachte das FFmpeg-Paket von MSYS2 rund 70 DLLs (über 100 MB) mit ins Setup.
 # Lizenz der schlanken Version: LGPL-2.1 (ohne GPL-Teile), Quelle: github.com/FFmpeg/FFmpeg, Tag unten.
 set -e
-VER=n7.1.1
+VER=n7.1.6
 # Bau-Kennung: ändern, wenn sich die Optionen unten ändern (erzwingt Neubau)
 BUILD="$VER-2"
 ziel="$HOME/ffmpeg-mini"

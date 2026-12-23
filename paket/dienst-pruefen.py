@@ -10,6 +10,10 @@ import time
 from pathlib import Path
 
 
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
+
 def run_once(exe, data):
     log = data / "log.txt"
     with open(log, "wb") as err:
@@ -84,6 +88,8 @@ def check_names(exe, folder):
     for p in pair:
         p.stop()
     if last != ["Zwilling", "Zwilling (2)"]:
+        for i in range(2):
+            print((folder / f"pc{i}" / "log.txt").read_text("utf-8", "replace"))
         sys.exit(f"Zwei PCs mit demselben Namen heißen am Ende {last}")
     print("Namen: lange, mit Punkt und doppelte in Ordnung")
 
