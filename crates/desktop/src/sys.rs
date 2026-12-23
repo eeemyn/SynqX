@@ -197,13 +197,13 @@ pub fn cable_state() -> Cable {
     }
 }
 
-/// Prüft jede Sekunde das USB-Kabel. Bei einer Änderung wird `wake()` aufgerufen.
+/// Prüft zweimal je Sekunde das USB-Kabel. Bei einer Änderung wird `wake()` aufgerufen.
 pub fn watch_usb(usb: Arc<cable::Shared>, wake: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("netz".into()).spawn(move || loop {
         if usb.set(cable_state()) {
             wake();
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(500));
     });
 }
 

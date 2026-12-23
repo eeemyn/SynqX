@@ -3343,7 +3343,9 @@ impl App {
     /// verbunden ist (iOS 27 schickt dort nur H.265) oder wenn das iPhone es schon einmal verlangt hat –
     /// aber nur, wenn dieser PC H.265 abspielen kann.
     fn offer_h265(&self) -> bool {
-        let wanted = self.settings.h265 || self.want_h265 || self.usb.get() == Cable::Ready;
+        // schon während das Kabel ohne Hotspot aufgebaut wird: Dann ist der Dienst fertig, bevor das Gerät fragt
+        let cable = matches!(self.usb.get(), Cable::Ready | Cable::Helper { failed: false, .. });
+        let wanted = self.settings.h265 || self.want_h265 || cable;
         wanted && !self.hevc_broken && decoder::hevc_available()
     }
 
@@ -3437,11 +3439,11 @@ impl App {
     }
 
     /// AirPlay-Dienst abgestürzt, hängend beendet oder Start fehlgeschlagen: mit wachsender
-    /// Wartezeit neu starten (2, 4, 8 … höchstens 30 s), damit keine schnelle Schleife entsteht.
+    /// Wartezeit neu starten (0,5, 2, 4 … höchstens 30 s), damit keine schnelle Schleife entsteht.
     fn schedule_bridge_restart(&mut self) {
         let wait = self.restarts.failed(Instant::now());
         self.restart_at = Some(Instant::now() + wait);
-        self.settings.log(&format!("AirPlay-Dienst: neuer Versuch in {} s ({}. Fehlschlag in Folge)", wait.as_secs(), self.restarts.fails()));
+        self.settings.log(&format!("AirPlay-Dienst: neuer Versuch in {} s ({}. Fehlschlag in Folge)", wait.as_secs_f32(), self.restarts.fails()));
     }
 
     /// Der AirPlay-Dienst hat sich beendet (Lese-Thread meldet Exited)
