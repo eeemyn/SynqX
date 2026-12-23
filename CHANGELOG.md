@@ -1,5 +1,27 @@
 # Changelog / Änderungen
 
+## 2.0.1
+**English**
+- **Device frames closer to the real thing:** buttons, Dynamic Island, notch, camera and corner shape now follow Apple's
+  own dimensional drawings for each model (iPhone 12 and later, SE, iPhone Duo and current iPads). Before, all models
+  shared the same button positions. The corners have Apple's continuous curve instead of plain quarter circles.
+- **Thinner colored edge:** the metal rim is about a third slimmer and has a contour and a light edge like real metal.
+- **Sharper frames:** all straight edges of frame and picture sit exactly on whole screen pixels and no longer look soft.
+- New details: camera lens, earpiece, antenna lines, flush Camera Control, Home button in real size.
+- **Fit to screen (Ctrl + F) makes the device larger:** its bottom edge now ends just above the taskbar. Resizing with
+  Ctrl + mouse wheel goes up to the same size.
+
+**Deutsch**
+- **Geräterahmen näher am Original:** Tasten, Dynamic Island, Notch, Kamera und Eckform folgen jetzt je Modell Apples
+  eigenen Maßzeichnungen (iPhone 12 und neuer, SE, iPhone Duo und aktuelle iPads). Vorher hatten alle Modelle dieselben
+  Tastenpositionen. Die Ecken haben Apples stetige Rundung statt einfacher Viertelkreise.
+- **Dünnerer farbiger Rand:** Die Metallkante ist rund ein Drittel schmaler und hat Kontur und Lichtkante wie echtes Metall.
+- **Schärfere Rahmen:** Alle geraden Kanten von Rahmen und Bild liegen genau auf ganzen Bildschirmpixeln und wirken
+  nicht mehr weich.
+- Neue Details: Kameralinse, Hörer, Antennenstreifen, bündige Kamerasteuerung, Home-Taste in echter Größe.
+- **An Bildschirm anpassen (Strg + F) macht das Gerät größer:** Der untere Rand endet jetzt knapp über der Taskleiste.
+  Mit Strg + Mausrad geht es bis zur gleichen Größe.
+
 ## 2.0.0
 **English**
 - **New look:** the settings are split into clear pages (picture, window & modes, general, connection, shortcuts, help)

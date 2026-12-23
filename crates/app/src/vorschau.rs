@@ -255,6 +255,22 @@ fn vorschau() {
         };
         let bild = f.dc.CreateBitmap(D2D_SIZE_U { width: bw, height: bh }, Some(grau.as_ptr() as *const _), bw * 4, &format).unwrap();
         sichern("duo-bild", &duo, &DrawState { video: Some((&bild, bw, bh)), ..zustand(None, false) }, DUNKEL);
+        // Geräterahmen je Bauform mit Bild darin, auch quer und klein
+        for (name, id, pw, quer) in [
+            ("rahmen-17pro", "iPhone18,1", 370.0, false),
+            ("rahmen-17pro-quer", "iPhone18,1", 370.0, true),
+            ("rahmen-17pro-klein", "iPhone18,1", 170.0, false),
+            ("rahmen-15", "iPhone15,4", 370.0, false),
+            ("rahmen-13", "iPhone14,5", 370.0, false),
+            ("rahmen-x", "iPhone10,3", 370.0, false),
+            ("rahmen-se", "iPhone14,6", 370.0, false),
+            ("rahmen-ipad", "iPad13,18", 440.0, false),
+            ("rahmen-ipad-home", "iPad7,5", 440.0, false),
+        ] {
+            let l = layout(1.5, pw, form(id), quer, None);
+            sichern(name, &l, &zustand(None, quer), DUNKEL);
+            sichern(&format!("{name}-bild"), &l, &DrawState { video: Some((&bild, bw, bh)), crop: (!quer).then(|| [0.0, 0.0, bh as f32 / l.shape.aspect, bh as f32]), ..zustand(None, quer) }, HELL);
+        }
         let klein = layout(1.0, 170.0, handy, false, None);
         sichern("klein", &klein, &zustand(None, false), DUNKEL);
         sichern("warten-quer", &layout(1.5, 370.0, handy, true, None), &zustand(None, true), DUNKEL);
