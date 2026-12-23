@@ -11,9 +11,12 @@ use windows_numerics::Matrix3x2;
 use airplay::lang::{english, tr};
 
 use crate::kabel::Switch;
-use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell};
+use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell, Seite};
+use crate::rahmen::{self, Umriss};
 
 const MARGIN: f32 = 28.0; // Platz für den Schatten (DIP)
+/// So wenig Abstand lässt „An Bildschirm anpassen“ zwischen Handy und Bildschirmrand bzw. Taskleiste (DIP)
+const FIT_GAP: f32 = 8.0;
 const GAP: f32 = 12.0; // Abstand Handy <-> Leiste
 const BAR_W: f32 = 44.0; // Breite der Seitenleiste
 /// Deckkraft der Seitenleiste: dunkel genug, dass die weißen Symbole auch vor hellem Hintergrund lesbar sind
@@ -70,11 +73,11 @@ impl Style {
     /// Maße ohne bekanntes Modell (Anteile der Gehäusebreite)
     fn fallback_geo(self) -> Geo {
         match self {
-            Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.008),
-            Style::Android => Geo::even(0.028, 0.0, 0.12, (0.12 - 0.028) / 0.944, 0.012),
-            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0062),
-            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0062),
-            _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0144),
+            Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.0074),
+            Style::Android => Geo::even(0.028, 0.0, 0.12, (0.12 - 0.028) / 0.944, 0.0095),
+            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0039),
+            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0039),
+            _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0098),
         }
     }
 }
@@ -207,11 +210,18 @@ impl Layout {
         }
     }
 
+    /// Fenstergröße auf einer Arbeitsfläche der Höhe `wh`: Bei einem sehr großen Handy wird der (durchsichtige)
+    /// Platz für den Schatten oben und unten schmaler, damit das Fenster nicht unsichtbar über die Taskleiste ragt.
+    pub fn window_size_on(scale: f32, phone_w: f32, ratio: f32, landscape: bool, wh: f32) -> (f32, f32) {
+        let (w, h) = Self::window_size(scale, phone_w, ratio, landscape);
+        (w, h.min(wh.max(h - 2.0 * (MARGIN - FIT_GAP) * scale)))
+    }
+
+    /// Handybreite aus der Fenstergröße. Maßgeblich ist die Breite; die Höhe begrenzt nur, denn der Rand oben und
+    /// unten darf zwischen `FIT_GAP` und `MARGIN` liegen (siehe `window_size_on`).
     pub fn phone_w_from_window(scale: f32, w: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
-        let m = MARGIN * scale;
-        let bar = (GAP + BAR_W) * scale;
-        let avail_w = w - 2.0 * m - bar;
-        let avail_h = h - 2.0 * m;
+        let avail_w = w - (2.0 * MARGIN + GAP + BAR_W) * scale;
+        let avail_h = h - 2.0 * FIT_GAP * scale;
         let pw = if landscape {
             (avail_w / ratio).min(avail_h)
         } else {
@@ -220,9 +230,19 @@ impl Layout {
         pw.max(60.0 * scale)
     }
 
+    /// Handybreite aus der Höhe eines Fensters mit vollem Rand (Ziehen an der oberen oder unteren Kante)
+    pub fn phone_w_from_height(scale: f32, h: f32, ratio: f32, landscape: bool) -> f32 {
+        Self::phone_w_from_window(scale, f32::MAX, h - 2.0 * (MARGIN - FIT_GAP) * scale, ratio, landscape)
+    }
+
+    /// Größte Handyhöhe (Ausdehnung von oben nach unten) auf einer Arbeitsfläche der Höhe `wh`
+    pub fn max_height(scale: f32, wh: f32) -> f32 {
+        wh - 2.0 * FIT_GAP * scale
+    }
+
     /// Handybreite für „An Bildschirm anpassen“ auf einer Arbeitsfläche von `ww` × `wh`: so groß wie
-    /// möglich, aber so, dass das Handy genau in der Mitte stehen kann und die Leiste rechts daneben
-    /// trotzdem noch auf die Fläche passt (links bleibt dafür gleich viel Platz frei)
+    /// möglich, der untere Rand endet knapp über der Taskleiste. Das Handy kann genau in der Mitte stehen und
+    /// die Leiste rechts daneben passt noch auf die Fläche (links bleibt dafür gleich viel Platz frei).
     pub fn fit_phone_w(scale: f32, ww: f32, wh: f32, ratio: f32, landscape: bool) -> f32 {
         Self::phone_w_from_window(scale, ww - (GAP + BAR_W) * scale, wh, ratio, landscape)
     }
@@ -709,41 +729,45 @@ fn rrect(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT { rect: rect(l, t, r, b), radiusX: radius, radiusY: radius }
 }
 
-/// Abgerundetes Rechteck mit eigenem Eckradius links (`rl`) und rechts (`rr`)
-unsafe fn rr_geometry(fac: &ID2D1Factory, (l, t, r, b): (f32, f32, f32, f32), rl: f32, rr: f32) -> Result<ID2D1Geometry> {
-    let half = ((r - l) / 2.0).min((b - t) / 2.0).max(0.0);
-    let (rl, rr) = (rl.clamp(0.0, half), rr.clamp(0.0, half));
+/// Umriss mit stetigen Ecken als Pfad
+unsafe fn umriss_geometry(fac: &ID2D1Factory, u: &Umriss) -> Result<ID2D1Geometry> {
+    let p = |(x, y): rahmen::P| pt(x, y);
     let geo = fac.CreatePathGeometry()?;
     let sink = geo.Open()?;
-    let arc = |x: f32, y: f32, rad: f32| D2D1_ARC_SEGMENT {
-        point: pt(x, y),
-        size: D2D_SIZE_F { width: rad, height: rad },
-        rotationAngle: 0.0,
-        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-        arcSize: D2D1_ARC_SIZE_SMALL,
-    };
-    sink.BeginFigure(pt(l + rl, t), D2D1_FIGURE_BEGIN_FILLED);
-    sink.AddLine(pt(r - rr, t));
-    sink.AddArc(&arc(r, t + rr, rr));
-    sink.AddLine(pt(r, b - rr));
-    sink.AddArc(&arc(r - rr, b, rr));
-    sink.AddLine(pt(l + rl, b));
-    sink.AddArc(&arc(l, b - rl, rl));
-    sink.AddLine(pt(l, t + rl));
-    sink.AddArc(&arc(l + rl, t, rl));
+    sink.BeginFigure(p(u.ecken[0].0), D2D1_FIGURE_BEGIN_FILLED);
+    for (i, (start, kurven)) in u.ecken.iter().enumerate() {
+        if i > 0 {
+            sink.AddLine(p(*start));
+        }
+        for [a, b, c] in kurven {
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(*a), point2: p(*b), point3: p(*c) });
+        }
+    }
     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
     sink.Close()?;
     geo.cast()
 }
 
-/// Abgerundetes Rechteck füllen; bei gleichen Radien wie bisher, sonst als Pfad
-unsafe fn fill_rr(dc: &ID2D1DeviceContext, fac: &ID2D1Factory, brush: &ID2D1SolidColorBrush, r: (f32, f32, f32, f32), rl: f32, rr: f32) -> Result<()> {
-    if (rl - rr).abs() < 0.01 {
-        dc.FillRoundedRectangle(&rrect(r.0, r.1, r.2, r.3, rr), brush);
-    } else {
-        dc.FillGeometry(&rr_geometry(fac, r, rl, rr)?, brush, None);
-    }
+/// Rechteck mit stetigen Ecken füllen (Eckradius links `rl`, rechts `rr`)
+unsafe fn fill_umriss<P: Param<ID2D1Brush>>(dc: &ID2D1DeviceContext, fac: &ID2D1Factory, brush: P, (r, rl, rr): (rahmen::R, f32, f32)) -> Result<()> {
+    dc.FillGeometry(&umriss_geometry(fac, &rahmen::umriss(r, rl, rr))?, brush, None);
     Ok(())
+}
+
+/// Senkrechter Farbverlauf zwischen `y0` und `y1`
+unsafe fn verlauf(dc: &ID2D1DeviceContext, y0: f32, y1: f32, farben: &[D2D1_COLOR_F]) -> Result<ID2D1LinearGradientBrush> {
+    let n = (farben.len().max(2) - 1) as f32;
+    let stops: Vec<_> = farben.iter().enumerate().map(|(i, c)| D2D1_GRADIENT_STOP { position: i as f32 / n, color: *c }).collect();
+    let sc = (**dc).CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+    dc.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, y0), endPoint: pt(0.0, y1) }, None, &sc)
+}
+
+/// Kameralinse: dunkler Ring, bläuliches Glas, kleiner Lichtpunkt
+unsafe fn linse(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, x: f32, y: f32, r: f32) {
+    for (dx, k, c) in [(0.0, 1.0, hex(0x10131b, 1.0)), (0.0, 0.62, hex(0x1b2440, 1.0)), (-0.2, 0.2, hex(0x6f86c9, 0.75))] {
+        brush.SetColor(&c);
+        dc.FillEllipse(&D2D1_ELLIPSE { point: pt(x + dx * r, y + dx * r), radiusX: r * k, radiusY: r * k }, brush);
+    }
 }
 
 /// Bildschirmfläche füllen: mit eigener Form (Scharnierseite) oder als abgerundetes Rechteck
@@ -807,6 +831,163 @@ unsafe fn round_stroke(dc: &ID2D1DeviceContext) -> Option<ID2D1StrokeStyle> {
     Some(st)
 }
 
+/// Gerät ohne Bildschirminhalt: Schatten, Tasten, Metallkante, Glasfront. Die Transformation (Drehung) steht schon.
+unsafe fn draw_rahmen(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32) -> Result<()> {
+    let s = l.scale;
+    let style = l.shape.style;
+    let (x0, y0, x1, y1) = k.body;
+    let fac = dc.GetFactory()?;
+    let anzeige = l.shape.display();
+    let mm = l.phone_w / anzeige.map(|d| d.w).unwrap_or(if style.is_ipad() { 178.5 } else { 71.5 });
+    // eine Pixelbreite für feine Linien, auf großen Monitoren mit hoher Skalierung entsprechend mehr
+    let fein = s.floor().max(1.0);
+
+    // Weicher Schatten
+    for i in 0..14 {
+        let e = i as f32 * 1.7 * s;
+        let a = 0.05 * (1.0 - i as f32 / 14.0).powi(2);
+        brush.SetColor(&color(0.0, 0.0, 0.0, a));
+        let ((sl, st, sr, sb), rl, rr) = k.innen(-e);
+        let (st, sb) = (st + 6.0 * s, sb + 6.0 * s);
+        if (rl - rr).abs() < 0.01 {
+            // im weichen Schatten fällt die einfachere Eckform nicht auf und spart je Bild 14 Pfade
+            dc.FillRoundedRectangle(&rrect(sl, st, sr, sb, rr), brush);
+        } else {
+            fill_umriss(dc, &fac, brush, ((sl, st, sr, sb), rl, rr))?;
+        }
+    }
+
+    // Tasten an ihren echten Stellen. Aufgeklapptes iPhone Duo: liegen am anderen Teil, hier nicht gezeichnet.
+    let duo_innen = l.shape.inner && l.shape.model.is_some_and(|m| m.innen.is_some());
+    let tasten = match l.shape.model {
+        _ if duo_innen => vec![],
+        Some(m) => m.tasten(),
+        None => crate::modelle::tasten_ohne_modell(style, l.phone_w / mm, l.phone_h / mm),
+    };
+    for t in tasten.iter().filter(|t| !t.buendig) {
+        let (tl, to, tr, tb) = k.taste(t, mm, 1.0);
+        let r = (mm * 0.3).min(tr - tl).min(tb - to);
+        brush.SetColor(&shade(rim_c, 0.66));
+        dc.FillRoundedRectangle(&rrect(tl, to, tr, tb, r), brush);
+        // helle Oberseite innerhalb der dunklen Kontur
+        brush.SetColor(&shade(rim_c, 1.06));
+        let (il, io, ir, ib) = match t.seite {
+            Seite::Links => (tl + fein, to + fein, tr, tb - fein),
+            Seite::Rechts => (tl, to + fein, tr - fein, tb - fein),
+            Seite::Oben => (tl + fein, to + fein, tr - fein, tb),
+        };
+        dc.FillRoundedRectangle(&rrect(il, io, ir, ib, (r - fein).max(0.0)), brush);
+    }
+
+    // Metallkante mit Rundung: außen eine dunkle Kontur, daneben die Lichtkante, dann die Gehäusefarbe bis zum Glas.
+    // Von oben nach unten leicht unterschiedlich hell, wie unter einer Deckenlampe.
+    let e = k.rim;
+    let metall = |h: f32| verlauf(dc, y0, y1, &[shade(rim_c, h * 1.08), shade(rim_c, h), shade(rim_c, h * 0.94), shade(rim_c, h)]);
+    brush.SetColor(&shade(rim_c, 0.66));
+    fill_umriss(dc, &fac, brush, k.innen(0.0))?;
+    let kontur = fein.min((e * 0.34).round().max(1.0));
+    if e >= 3.0 {
+        fill_umriss(dc, &fac, &metall(1.22)?, k.innen(kontur))?;
+        fill_umriss(dc, &fac, &metall(1.0)?, k.innen((kontur + fein).min(e - 1.0)))?;
+    } else {
+        fill_umriss(dc, &fac, &metall(1.06)?, k.innen(kontur))?;
+    }
+
+    // Antennenstreifen: feine Unterbrechungen der Metallkante links und rechts, oben und unten
+    if let (Some(m), Style::DynamicIsland | Style::Notch) = (l.shape.model, style) {
+        if m.innen.is_none() {
+            brush.SetColor(&shade(rim_c, 0.66));
+            let (a, b) = ((mm * 16.0).round(), (mm * 1.2).round().max(1.0));
+            for y in [y0 + a, y1 - a - b] {
+                dc.FillRectangle(&rect(x0, y, x0 + e, y + b), brush);
+                dc.FillRectangle(&rect(x1 - e, y, x1, y + b), brush);
+            }
+        }
+    }
+    // Bündige Taste (Kamerasteuerung): schmale Vertiefung in der Kante
+    for t in tasten.iter().filter(|t| t.buendig) {
+        let (tl, to, tr, tb) = k.taste(t, mm, 1.0);
+        brush.SetColor(&shade(rim_c, 0.55));
+        dc.FillRoundedRectangle(&rrect(tl, to, tr, tb, (tr - tl) / 2.0), brush);
+    }
+
+    // Glasfront. Scharnier: Metallleiste links sichtbar lassen, das Glas beginnt erst rechts davon.
+    let spine = (k.hinge * 0.8).round();
+    let glas = |d: f32| {
+        let ((gl, gt, gr, gb), rl, rr) = k.innen(e + d);
+        ((gl + spine, gt, gr, gb), rl, rr)
+    };
+    let hell = front_c != 0x000000;
+    // feiner Lichtsaum am Glasrand, darin die Front
+    let saum = if hell { 0x9a9a98 } else { 0x3c3e44 };
+    fill_umriss(dc, &fac, &verlauf(dc, y0, y1, &[hex(saum, 1.0), shade(saum, 0.62), shade(saum, 0.8)])?, glas(0.0))?;
+    brush.SetColor(&hex(front_c, 1.0));
+    fill_umriss(dc, &fac, brush, glas(fein))?;
+
+    if k.hinge > 0.0 {
+        // Fuge zwischen Scharnierleiste und Gehäuse
+        brush.SetColor(&shade(rim_c, 0.62));
+        let fx = (x0 + e + spine * 0.45).round();
+        dc.FillRectangle(&rect(fx, y0 + k.body_rh.max(e), fx + fein, y1 - k.body_rh.max(e)), brush);
+    }
+    if l.shape.inner {
+        // Scharnier des faltbaren iPhones: kleine Kerben links und rechts in der Mitte
+        brush.SetColor(&shade(rim_c, 0.6));
+        dc.FillRectangle(&rect(x0, l.cy - fein, x0 + e, l.cy + fein), brush);
+        dc.FillRectangle(&rect(x1 - e, l.cy - fein, x1, l.cy + fein), brush);
+    }
+
+    let grau = hex(if hell { 0xc4c4c2 } else { 0x2b2d31 }, 1.0);
+    let knopf = |r: f32, y: f32| {
+        // Home-Taste: Ring mit leicht abgesetzter Mulde
+        brush.SetColor(&grau);
+        dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y), radiusX: r, radiusY: r }, brush);
+        brush.SetColor(&hex(if hell { 0xf7f7f5 } else { 0x08090a }, 1.0));
+        let i = r - (mm * 0.35).max(fein);
+        dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y), radiusX: i, radiusY: i }, brush);
+    };
+    let mitte_rand = (k.side + k.chin) / 2.0;
+    match style {
+        Style::IPadHome => {
+            // Home-Taste (ca. 11 mm) unten, Kamera oben in der Mitte
+            knopf(mm * 5.5, y1 - mitte_rand);
+            linse(dc, brush, l.cx, y0 + mitte_rand, mm * 1.3);
+        }
+        Style::HomeButton => {
+            // Home-Taste (ca. 11 mm), Hörer, Kamera links daneben
+            knopf((mm * 5.45).min(mitte_rand * 0.8), y1 - mitte_rand);
+            let ty = y0 + mitte_rand;
+            brush.SetColor(&grau);
+            let (hw, hh) = (mm * 4.9, mm * 0.6);
+            dc.FillRoundedRectangle(&rrect(l.cx - hw, ty - hh, l.cx + hw, ty + hh, hh), brush);
+            linse(dc, brush, l.cx - mm * 9.6, ty, mm * 1.1);
+        }
+        Style::DynamicIsland | Style::Notch if anzeige.is_some() && !l.shape.inner => {
+            // Hörer: schmaler Schlitz zwischen Metall und Glas, ab iPhone 13 mit Notch etwas höher.
+            // Bei den älteren Notch-Modellen sitzt er in der Notch (siehe draw_notch).
+            let notch_neu = l.shape.model.is_some_and(|m| m.schmale_notch());
+            if style == Style::DynamicIsland || notch_neu {
+                let (w, h) = if notch_neu { (mm * 11.7, mm * 1.0) } else { (mm * 14.0, mm * 0.45) };
+                let t = y0 + e + fein;
+                let h = h.round().max(1.0).min(k.side - e - fein);
+                brush.SetColor(&hex(0x1d1e21, 1.0));
+                dc.FillRoundedRectangle(&rrect(l.cx - w / 2.0, t, l.cx + w / 2.0, t + h, h / 2.0), brush);
+            }
+        }
+        _ => {}
+    }
+    if let (Some(Kamera::Rahmen { laengs }), false) = (anzeige.map(|d| d.kamera), style == Style::IPadHome) {
+        // Linse im Rand. An der langen Seite liegt sie quer immer oben, egal wie herum gedreht wird.
+        let (x, y) = match (laengs, st.turn > 0.0) {
+            (false, _) => (l.cx, y0 + k.side / 2.0),
+            (true, true) => (x0 + k.side / 2.0, l.cy),
+            (true, false) => (x1 - k.side / 2.0, l.cy),
+        };
+        linse(dc, brush, x, y, mm * 1.3);
+    }
+    Ok(())
+}
+
 pub unsafe fn draw(
     dc: &ID2D1DeviceContext,
     dw: &IDWriteFactory,
@@ -814,6 +995,14 @@ pub unsafe fn draw(
     st: &DrawState,
 ) -> Result<()> {
     let s = l.scale;
+    let g = l.shape.geo();
+    // Rahmen auf ganze Pixel legen: Seine Kanten sind dann scharf. Alles andere richtet sich nach derselben Mitte.
+    let ma = rahmen::masse((l.cx, l.cy), l.phone_w, l.phone_h, &g, 1.0);
+    let mut l = *l;
+    if !l.fullscreen && !l.mini {
+        (l.cx, l.cy) = ma.mitte;
+    }
+    let l = &l;
     // Start: Handy wächst leicht federnd auf und blendet ein
     let intro = st.fx.intro;
     let k = 0.94 + 0.06 * intro;
@@ -838,157 +1027,36 @@ pub unsafe fn draw(
     let style = l.shape.style;
 
     // ---- Maße ----
-    let (pw, ph) = (l.phone_w, l.phone_h);
-    let g = l.shape.geo();
-    let side = pw * g.side;
-    let chin = pw * g.chin;
-    let body_r = pw * g.body_r;
+    let pw = l.phone_w;
     // Gehäusefarbe (gewählt oder neutral dunkel)
     let farbe = l.shape.color;
     let rim_c = farbe.map(|f| f.rand).unwrap_or(if style == Style::Generic { 0x2a2c30 } else { 0x1c1d20 });
     let front_c = farbe.map(|f| f.front).unwrap_or(0x000000);
-    // Faltbares iPhone zugeklappt: Scharnier links (breiterer Rand, fast eckige Ecken)
-    let hinge = if l.fullscreen || l.mini { 0.0 } else { pw * g.hinge };
-    let body_rh = pw * g.body_r_hinge;
-    let (sw, sh, screen_r) = if l.fullscreen || l.mini {
+    let (sw, sh, screen_r, screen_rh) = if l.fullscreen || l.mini {
         // Bildschirm füllt den Monitor bzw. das Mini-Fenster (Seitenverhältnis bleibt)
         let (aw, ah) = if st.landscape { (l.shape.aspect, 1.0) } else { (1.0, l.shape.aspect) };
         let k = (l.w / aw).min(l.h / ah);
         let (cw, ch) = (aw * k, ah * k);
         // Mini-Fenster mit runden Ecken wie ein iOS-Bild-im-Bild
         let r = if l.mini { cw.min(ch) * 0.06 } else { 0.0 };
-        if st.landscape { (ch, cw, r) } else { (cw, ch, r) }
+        if st.landscape { (ch, cw, r, r) } else { (cw, ch, r, r) }
     } else {
-        let sw = pw * g.screen_w();
-        (sw, ph - 2.0 * side - 2.0 * chin, sw * g.screen_r)
+        (ma.sw, ma.sh, ma.screen_r, ma.screen_rh)
     };
-    let screen_rh = if hinge > 0.0 { sw * g.screen_r_hinge } else { screen_r };
 
     if !l.fullscreen && !l.mini {
         dc.SetTransform(&rotation(st.angle, l.cx, l.cy));
-        // Bildschirm bleibt in der Mitte; das Gehäuse ragt auf der Scharnierseite etwas weiter hinaus
-        let dx = hinge / 2.0;
-        let (x0, y0, x1, y1) = (l.cx - pw / 2.0 - dx, l.cy - ph / 2.0, l.cx + pw / 2.0 - dx, l.cy + ph / 2.0);
-        let fac = dc.GetFactory()?;
-
-        // Weicher Schatten
-        for i in 0..14 {
-            let e = i as f32 * 1.7 * s;
-            let a = 0.05 * (1.0 - i as f32 / 14.0).powi(2);
-            brush.SetColor(&color(0.0, 0.0, 0.0, a));
-            fill_rr(dc, &fac, &brush, (x0 - e, y0 - e + 6.0 * s, x1 + e, y1 + e + 6.0 * s), body_rh + e, body_r + e)?;
-        }
-        let duo_innen = l.shape.inner && l.shape.model.is_some_and(|m| m.innen.is_some());
-
-        // Seitentasten (in Gehäusefarbe, etwas dunkler)
-        if style == Style::Android {
-            // Lautstärkewippe und Ein/Aus-Taste rechts
-            brush.SetColor(&shade(rim_c, 0.82));
-            let kw = 3.2 * s;
-            dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.20, x1 + kw, y0 + ph * 0.26, kw / 2.0), &brush);
-            dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.30, x1 + kw, y0 + ph * 0.42, kw / 2.0), &brush);
-        } else if hinge > 0.0 {
-            // iPhone Duo zugeklappt: Tasten am rechten Rand (gegenüber dem Scharnier), wie auf den Pressebildern
-            brush.SetColor(&shade(rim_c, 0.82));
-            let kw = 3.2 * s;
-            for (yy, hh) in [(0.27, 0.15), (0.65, 0.13)] {
-                dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * yy, x1 + kw, y0 + ph * (yy + hh), kw / 2.0), &brush);
-            }
-        } else if duo_innen {
-            // aufgeklappt: Tasten liegen außen am Rand des anderen Teils, hier nicht gezeichnet
-        } else if style.is_ipad() {
-            // Taste oben rechts, Lautstärke rechts oben (iPad mini ohne Home-Taste: oben links)
-            brush.SetColor(&shade(rim_c, 0.82));
-            let kw = 3.2 * s;
-            let oben = |a: f32, b: f32| rrect(x0 + pw * a, y0 - kw, x0 + pw * b, y0 + 1.0, kw / 2.0);
-            let rechts = |a: f32, b: f32| rrect(x1 - 1.0, y0 + pw * a, x1 + kw, y0 + pw * b, kw / 2.0);
-            dc.FillRoundedRectangle(&oben(0.84, 0.92), &brush);
-            let mini = l.shape.model.is_some_and(|m| m.lautstaerke_oben());
-            for (a, b) in [(0.10, 0.17), (0.18, 0.25)] {
-                dc.FillRoundedRectangle(&if mini { oben(a, b) } else { rechts(a, b) }, &brush);
-            }
-        } else if style != Style::Generic {
-            brush.SetColor(&shade(rim_c, 0.82));
-            let kw = 3.2 * s;
-            for (yy, hh) in [(0.17, 0.045), (0.25, 0.075), (0.34, 0.075)] {
-                dc.FillRoundedRectangle(&rrect(x0 - kw, y0 + ph * yy, x0 + 1.0, y0 + ph * (yy + hh), kw / 2.0), &brush);
-            }
-            dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.27, x1 + kw, y0 + ph * 0.38, kw / 2.0), &brush);
-            let kamera = l.shape.model.map(|m| m.kamera_taste).unwrap_or(style == Style::DynamicIsland);
-            if kamera {
-                dc.FillRoundedRectangle(&rrect(x1 - 1.0, y0 + ph * 0.58, x1 + kw, y0 + ph * 0.64, kw / 2.0), &brush);
-            }
-        }
-
-        // Gehäuse: Metallkante in Gehäusefarbe, Glasfront darüber
-        brush.SetColor(&hex(rim_c, 1.0));
-        fill_rr(dc, &fac, &brush, (x0, y0, x1, y1), body_rh, body_r)?;
-        brush.SetColor(&shade(rim_c, 1.35));
-        let k = 0.6 * s;
-        if hinge > 0.0 {
-            let geo = rr_geometry(&fac, (x0 + k, y0 + k, x1 - k, y1 - k), body_rh, body_r)?;
-            dc.DrawGeometry(&geo, &brush, 1.2 * s, None);
-        } else {
-            dc.DrawRoundedRectangle(&rrect(x0 + k, y0 + k, x1 - k, y1 - k, body_r), &brush, 1.2 * s, None);
-        }
-        let e = (pw * g.rim).max(1.5 * s).min(side * 0.6);
-        // Scharnier: Metallleiste links sichtbar lassen, Glasfront beginnt erst rechts davon
-        let spine = hinge * 0.8;
-        brush.SetColor(&hex(front_c, 1.0));
-        fill_rr(dc, &fac, &brush, (x0 + e + spine, y0 + e, x1 - e, y1 - e), (body_rh - e).max(0.0), body_r - e)?;
-        if hinge > 0.0 {
-            // Fuge zwischen Scharnierleiste und Gehäuse
-            brush.SetColor(&shade(rim_c, 0.62));
-            let fx = x0 + e + spine * 0.45;
-            dc.FillRectangle(&rect(fx - 0.4 * s, y0 + body_rh.max(e), fx + 0.4 * s, y1 - body_rh.max(e)), &brush);
-        }
-        if l.shape.inner {
-            // Scharnier des faltbaren iPhones: kleine Kerben links und rechts in der Mitte
-            brush.SetColor(&shade(rim_c, 0.6));
-            let my = l.cy;
-            dc.FillRectangle(&rect(x0, my - 0.6 * s, x0 + e, my + 0.6 * s), &brush);
-            dc.FillRectangle(&rect(x1 - e, my - 0.6 * s, x1, my + 0.6 * s), &brush);
-        }
-        if style == Style::IPadHome {
-            // Home-Taste (ca. 11 mm) unten, Kamera oben in der Mitte
-            let hell = front_c != 0x000000;
-            brush.SetColor(&hex(if hell { 0xc9c9c7 } else { 0x3a3c40 }, 1.0));
-            let mm = pw / l.shape.display().map(|d| d.w).unwrap_or(170.0);
-            let (r, off) = (mm * 5.5, (side + chin) / 2.0);
-            dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y1 - off), radiusX: r, radiusY: r }, &brush, 1.6 * s, None);
-            dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y0 + off), radiusX: mm * 1.3, radiusY: mm * 1.3 }, &brush);
-        } else if let Some(Kamera::Rahmen { laengs }) = l.shape.display().map(|d| d.kamera) {
-            // Linse im Rand. An der langen Seite liegt sie quer immer oben, egal wie herum gedreht wird.
-            brush.SetColor(&hex(0x23262e, 1.0));
-            let r = (pw / l.shape.display().map(|d| d.w).unwrap_or(170.0)) * 1.3;
-            let p = match (laengs, st.turn > 0.0) {
-                (false, _) => pt(l.cx, y0 + side / 2.0),
-                (true, true) => pt(x0 + side / 2.0, l.cy),
-                (true, false) => pt(x1 - side / 2.0, l.cy),
-            };
-            dc.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: r, radiusY: r }, &brush);
-        }
-        if style == Style::HomeButton {
-            // Home-Button, Lautsprecher, Kamera
-            let hell = front_c != 0x000000;
-            brush.SetColor(&hex(if hell { 0xc9c9c7 } else { 0x3a3c40 }, 1.0));
-            let r = chin * 0.33;
-            let cy = y1 - chin / 2.0 - side * 0.5;
-            dc.DrawEllipse(&D2D1_ELLIPSE { point: pt(l.cx, cy), radiusX: r, radiusY: r }, &brush, 1.6 * s, None);
-            let ty = y0 + chin / 2.0 + side * 0.5;
-            dc.FillRoundedRectangle(&rrect(l.cx - pw * 0.08, ty - 1.6 * s, l.cx + pw * 0.08, ty + 1.6 * s, 1.6 * s), &brush);
-            dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx - pw * 0.15, ty), radiusX: 2.6 * s, radiusY: 2.6 * s }, &brush);
-        }
+        draw_rahmen(dc, &brush, l, st, &ma, rim_c, front_c)?;
     }
 
     // Inhalt: in Ziel-Lage zeichnen, um (angle - target) gedreht → immer deckungsgleich mit dem Rahmen.
     let (cw, ch) = if st.landscape { (sh, sw) } else { (sw, sh) };
     dc.SetTransform(&rotation(st.angle - target, l.cx, l.cy));
     let content = rrect(l.cx - cw / 2.0, l.cy - ch / 2.0, l.cx + cw / 2.0, l.cy + ch / 2.0, screen_r);
-    // Bildschirm mit unterschiedlichen Ecken (Scharnierseite): im Rahmen hochkant bauen und in die Ziel-Lage drehen
-    let screen_geo: Option<ID2D1Geometry> = if (screen_rh - screen_r).abs() > 0.01 {
+    // Bildschirm mit stetigen Ecken (auf der Scharnierseite andere): im Rahmen hochkant bauen, in die Ziel-Lage drehen
+    let screen_geo: Option<ID2D1Geometry> = if !l.fullscreen && !l.mini && screen_r > 0.0 {
         let fac = dc.GetFactory()?;
-        let g0 = rr_geometry(&fac, (l.cx - sw / 2.0, l.cy - sh / 2.0, l.cx + sw / 2.0, l.cy + sh / 2.0), screen_rh, screen_r)?;
+        let g0 = umriss_geometry(&fac, &rahmen::umriss((l.cx - sw / 2.0, l.cy - sh / 2.0, l.cx + sw / 2.0, l.cy + sh / 2.0), screen_rh, screen_r))?;
         Some(fac.CreateTransformedGeometry(&g0, &rotation_only(target, l.cx, l.cy))?.cast()?)
     } else {
         None
@@ -1196,28 +1264,38 @@ pub unsafe fn draw(
             (Kamera::Loch { x, y, d }, _) if st.video.is_none() => {
                 // wie die Dynamic Island nur im Warte-Bildschirm, sonst verdeckt es das Bild
                 let r = d * mm / 2.0;
-                let p = pt(l.cx - sw / 2.0 + x * sw, top + y * sh);
-                dc.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: r, radiusY: r }, &brush);
-                brush.SetColor(&color(0.16, 0.18, 0.24, 1.0));
-                let r2 = r * 0.38;
-                dc.FillEllipse(&D2D1_ELLIPSE { point: p, radiusX: r2, radiusY: r2 }, &brush);
+                let (x, y) = (l.cx - sw / 2.0 + x * sw, top + y * sh);
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(x, y), radiusX: r, radiusY: r }, &brush);
+                linse(dc, &brush, x, y, r * 0.55);
             }
             (_, Style::DynamicIsland) if st.video.is_none() => {
-                // echte Größe (ca. 20,5 × 6 mm), unabhängig von der Gehäusebreite
-                let iw = mm * 20.5;
-                let ih = mm * 6.2;
-                let t = top + mm * 2.4;
-                dc.FillRoundedRectangle(&rrect(l.cx - iw / 2.0, t, l.cx + iw / 2.0, t + ih, ih / 2.0), &brush);
+                // echte Größe und Lage, unabhängig von der Gehäusebreite
+                let (iw, ih, im) = l.shape.model.map(|m| m.insel_mm()).unwrap_or((20.75, 6.07, 8.0));
+                let (iw, ih, y) = (mm * iw, mm * ih, ma.body.1 + mm * im);
+                dc.FillRoundedRectangle(&rrect(l.cx - iw / 2.0, y - ih / 2.0, l.cx + iw / 2.0, y + ih / 2.0, ih / 2.0), &brush);
+                linse(dc, &brush, l.cx + iw / 2.0 - ih / 2.0, y, ih * 0.27);
             }
             (_, Style::Android) if st.video.is_none() => {
                 // Kamera-Loch oben in der Mitte
-                let r = sw * 0.022;
-                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, top + sw * 0.045), radiusX: r, radiusY: r }, &brush);
+                let r = sw * 0.024;
+                let y = top + sw * 0.045;
+                dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y), radiusX: r, radiusY: r }, &brush);
+                linse(dc, &brush, l.cx, y, r * 0.6);
             }
             (_, Style::Notch) => {
                 // echte Größe je Modell (mm), wie bei der Dynamic Island
                 let (w_mm, h_mm) = l.shape.model.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
                 draw_notch(dc, &brush, l.cx, top, w_mm * mm, h_mm * mm)?;
+                let y = top + h_mm * mm * 0.42;
+                if l.shape.model.is_some_and(|m| m.schmale_notch()) {
+                    linse(dc, &brush, l.cx - mm * 8.0, y, mm * 1.3);
+                } else {
+                    // Hörer in der Notch, Kamera rechts daneben
+                    brush.SetColor(&hex(0x1d1e21, 1.0));
+                    let (hw, hh) = (mm * 4.6, mm * 0.6);
+                    dc.FillRoundedRectangle(&rrect(l.cx - hw, y - hh, l.cx + hw, y + hh, hh), &brush);
+                    linse(dc, &brush, l.cx + mm * 8.6, y, mm * 1.3);
+                }
             }
             _ => {}
         }
@@ -2325,8 +2403,8 @@ unsafe fn draw_notch(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, cx: 
     let geo = dc.GetFactory()?.CreatePathGeometry()?;
     let sink = geo.Open()?;
     let (x0, x1) = (cx - w / 2.0, cx + w / 2.0);
-    let r = h * 0.55; // Rundung unten
-    let e = h * 0.22; // Übergang oben
+    let r = h * 0.66; // Rundung unten
+    let e = h * 0.15; // Übergang oben
     let arc = |x: f32, y: f32, rad: f32, dir: D2D1_SWEEP_DIRECTION| D2D1_ARC_SEGMENT {
         point: pt(x, y),
         size: D2D_SIZE_F { width: rad, height: rad },
@@ -3305,8 +3383,8 @@ mod tests {
                 for landscape in [false, true] {
                     let ratio = Shape::DEFAULT.ratio();
                     let pw = Layout::fit_phone_w(s, ww as f32, wh as f32, ratio, landscape);
-                    let (w, h) = Layout::window_size(s, pw, ratio, landscape);
-                    let (w, h) = ((w.round() as i32).min(ww), (h.round() as i32).min(wh));
+                    let (w, h) = Layout::window_size_on(s, pw, ratio, landscape, wh as f32);
+                    let (w, h) = (w.round() as i32, h.round() as i32);
                     let (x, y) = Layout::centered_pos(s, work, w, h);
                     // Fenster ganz auf der Arbeitsfläche
                     assert!(x >= work.0 && y >= work.1 && x + w <= work.2 && y + h <= work.3, "{work:?} @ {s} quer={landscape}");
@@ -3315,6 +3393,16 @@ mod tests {
                     let (pcx, pcy) = (x as f32 + l.cx, y as f32 + l.cy);
                     assert!((pcx - (work.0 + work.2) as f32 / 2.0).abs() <= 1.5, "{work:?} @ {s} quer={landscape}: x {pcx}");
                     assert!((pcy - (work.1 + work.3) as f32 / 2.0).abs() <= 1.5, "{work:?} @ {s} quer={landscape}: y {pcy}");
+                    // hochkant, von der Höhe begrenzt: unterer Rand knapp über der Taskleiste, oben genauso
+                    let b = l.phone_box();
+                    let (oben, unten) = (y as f32 + b.top - work.1 as f32, work.3 as f32 - y as f32 - b.bottom);
+                    if !landscape && ww > wh {
+                        assert!((unten - FIT_GAP * s).abs() <= 1.5 && (oben - FIT_GAP * s).abs() <= 1.5, "{work:?} @ {s}: {oben} / {unten}");
+                    }
+                    assert!(unten >= FIT_GAP * s - 1.5);
+                    // aus dem Fenster ergibt sich wieder dieselbe Handygröße
+                    let zurueck = Layout::phone_w_from_window(s, w as f32, h as f32, ratio, landscape);
+                    assert!((zurueck - pw).abs() <= 1.5, "{work:?} @ {s} quer={landscape}: {zurueck} statt {pw}");
                     // Leiste bleibt auf der Fläche
                     assert!(x as f32 + l.bar_open.right <= work.2 as f32 + 0.5);
                 }

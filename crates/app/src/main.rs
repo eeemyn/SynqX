@@ -22,6 +22,7 @@ mod kabel;
 mod leistung;
 mod modelle;
 mod netz;
+mod rahmen;
 mod settings;
 mod ui;
 mod update;
@@ -269,7 +270,7 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
         Layout::mini_size(short.max(48.0), a, l.landscape)
     } else {
         let pw = if use_h {
-            Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
+            Layout::phone_w_from_height(l.scale, h, ratio, l.landscape)
         } else {
             Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
         };
@@ -1192,7 +1193,17 @@ impl App {
 
     /// Fenstergröße für ein Format (ohne Animation).
     fn window_size_for(&self, landscape: bool) -> (i32, i32) {
-        let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), landscape);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let wh = unsafe {
+            let ok = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
+            if ok { (mi.rcWork.bottom - mi.rcWork.top) as f32 } else { f32::MAX }
+        };
+        self.window_size_on(landscape, wh)
+    }
+
+    /// Fenstergröße auf einem Monitor mit der Arbeitsflächen-Höhe `wh`
+    fn window_size_on(&self, landscape: bool, wh: f32) -> (i32, i32) {
+        let (w, h) = Layout::window_size_on(self.scale, self.phone_w, self.shape.ratio(), landscape, wh);
         (w.round() as i32, h.round() as i32)
     }
 
@@ -1223,7 +1234,7 @@ impl App {
         Ok(())
     }
 
-    /// An Bildschirm anpassen: Handy so groß wie möglich, ganz auf dem aktuellen Monitor, Handy genau mittig
+    /// An Bildschirm anpassen: Handy so groß wie möglich, bis knapp über die Taskleiste, genau mittig auf dem aktuellen Monitor
     unsafe fn fit_screen(&mut self) -> Result<()> {
         if self.mini {
             self.exit_mini()?;
@@ -1242,7 +1253,7 @@ impl App {
         // Handy genau in die Mitte der Arbeitsfläche (ohne Taskleiste), die Leiste rechts daneben
         self.phone_w = Layout::fit_phone_w(self.scale, ww, wh, self.shape.ratio(), self.landscape);
         let (w, h) = self.window_size_for(self.landscape);
-        let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
+        let w = w.min(work.right - work.left);
         let (x, y) = Layout::centered_pos(self.scale, (work.left, work.top, work.right, work.bottom), w, h);
         SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
         self.apply_pending_resize()?;
@@ -1268,7 +1279,7 @@ impl App {
             let phone_w = pw.clamp(120.0, 2000.0);
             let old = self.phone_w;
             self.phone_w = phone_w;
-            let (nw, nh) = self.window_size_for(false);
+            let (nw, mut nh) = self.window_size_for(false);
             let center = POINT { x: sx + nw / 2, y: sy + nh / 2 };
             let m = MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
             if !m.is_invalid() {
@@ -1277,6 +1288,8 @@ impl App {
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(m, &mut mi).as_bool() {
                     let wh = (mi.rcWork.bottom - mi.rcWork.top) as f32;
+                    nh = self.window_size_on(false, wh).1;
+                    (x, y, w, h) = (sx, center.y - nh / 2, nw, nh);
                     if nh as f32 > wh {
                         self.phone_w *= wh * 0.9 / nh as f32;
                         let (fw, fh) = self.window_size_for(false);
@@ -1917,7 +1930,7 @@ impl App {
                 let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 let _ = GetMonitorInfoW(mon, &mut mi);
-                let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32 - 56.0 * self.scale;
+                let max_h = Layout::max_height(self.scale, (mi.rcWork.bottom - mi.rcWork.top) as f32);
                 let max_pw = if self.landscape { max_h } else { max_h / self.shape.ratio() };
                 self.phone_w = (self.phone_w * k).clamp(90.0 * self.scale, max_pw.max(90.0 * self.scale));
                 let (w, h) = self.window_size_for(self.landscape);
@@ -4047,10 +4060,9 @@ impl App {
         }
         let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32;
         let max_w = (mi.rcWork.right - mi.rcWork.left) as f32;
-        let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), self.landscape);
-        let k = (max_h / h).min(max_w / w).min(1.0);
-        if k < 1.0 {
-            self.phone_w = (self.phone_w * k).max(90.0 * self.scale);
+        let max = Layout::phone_w_from_window(self.scale, max_w, max_h, self.shape.ratio(), self.landscape);
+        if self.phone_w > max {
+            self.phone_w = max.max(90.0 * self.scale);
         }
     }
 
@@ -4240,6 +4252,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         let mut r = RECT::default();
                         let mut p = POINT::default();
                         if GetWindowRect(hwnd, &mut r).is_ok() && GetCursorPos(&mut p).is_ok() {
+                            if !l.mini {
+                                // sehr großes Handy: Fenster hat oben/unten weniger Rand, gerechnet wird mit dem vollen
+                                let voll = Layout::window_size(l.scale, l.phone_w, l.shape.ratio(), l.landscape).1.round() as i32;
+                                let fehlt = (voll - (r.bottom - r.top)).max(0);
+                                r.top -= fehlt / 2;
+                                r.bottom += fehlt - fehlt / 2;
+                            }
                             RESIZE.with(|c| c.set(Some((e, p, r))));
                             SetCapture(hwnd);
                             return LRESULT(0);
