@@ -1,6 +1,7 @@
 //! Windows-Dienst: einrichten, entfernen, laufen lassen
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -9,10 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Services::*;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW};
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND};
 
 use crate::reg::{self, Value};
 use crate::{dhcp, geraet, netz};
@@ -29,7 +32,12 @@ enum State {
     Failed = 3,
 }
 
+/// So oft wird nachgesehen, ob ein Schritt fertig ist
+const STEP: Duration = Duration::from_millis(100);
+
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Der PC ist aus dem Standby aufgewacht (noch nicht behandelt)
+static RESUMED: AtomicBool = AtomicBool::new(false);
 static HANDLE_: AtomicIsize = AtomicIsize::new(0);
 
 pub fn stopped() -> bool {
@@ -46,7 +54,7 @@ pub fn wait_for(secs: u32, mut done: impl FnMut() -> bool) -> bool {
         if stopped() || Instant::now() >= end {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(STEP);
     }
 }
 
@@ -81,7 +89,7 @@ pub fn log(text: &str) {
     }
     let t = unsafe { GetLocalTime() };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-        let _ = writeln!(f, "[{:02}.{:02}. {:02}:{:02}:{:02}] {text}", t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond);
+        let _ = writeln!(f, "[{:02}.{:02}. {:02}:{:02}:{:02}.{:03}] {text}", t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     }
 }
 
@@ -259,7 +267,7 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
     let s = SERVICE_STATUS {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
-        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN } else { 0 },
+        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT } else { 0 },
         dwWaitHint: if state == SERVICE_STOP_PENDING { 45_000 } else { 0 },
         ..Default::default()
     };
@@ -268,15 +276,26 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
     }
 }
 
-unsafe extern "system" fn control(code: u32) {
-    if code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN {
-        STOP.store(true, Ordering::Relaxed);
-        report(SERVICE_STOP_PENDING);
+unsafe extern "system" fn control(code: u32, event: u32, _: *mut c_void, _: *mut c_void) -> u32 {
+    match code {
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            STOP.store(true, Ordering::Relaxed);
+            report(SERVICE_STOP_PENDING);
+        }
+        SERVICE_CONTROL_POWEREVENT if event == PBT_APMSUSPEND => {
+            // Im Standby verliert das Gerät meist den Strom und meldet sich danach wie frisch angesteckt
+            geraet::reset_configs();
+            log("PC geht in den Standby");
+        }
+        SERVICE_CONTROL_POWEREVENT if event == PBT_APMRESUMEAUTOMATIC => RESUMED.store(true, Ordering::Relaxed),
+        SERVICE_CONTROL_POWEREVENT | SERVICE_CONTROL_INTERROGATE => {}
+        _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
     }
+    NO_ERROR.0
 }
 
 unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
-    let Ok(h) = RegisterServiceCtrlHandlerW(NAME, Some(control)) else { return };
+    let Ok(h) = RegisterServiceCtrlHandlerExW(NAME, Some(control), None) else { return };
     HANDLE_.store(h.0 as isize, Ordering::Relaxed);
     report(SERVICE_RUNNING);
     run();
@@ -294,8 +313,16 @@ struct Active {
 fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
     geraet::switch(id, tries)?;
     let mut card = None;
+    let mut prepared = None;
     geraet::wait_card(id, |guids| {
-        card = netz::cards().into_iter().find(|c| c.up && guids.contains(&c.guid));
+        let found = netz::cards().into_iter().find(|c| guids.contains(&c.guid));
+        if let Some(c) = found.as_ref().filter(|c| c.index != 0 && prepared != Some(c.index)) {
+            // so früh wie möglich, damit die Adresse gleich nach dem Setzen gilt
+            if netz::skip_address_check(c.index) {
+                prepared = Some(c.index);
+            }
+        }
+        card = found.filter(|c| c.up);
         card.is_some()
     });
     let Some(card) = card else {
@@ -304,8 +331,11 @@ fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
         }
         return Err("Die USB-Netzwerkkarte des Geräts bekommt keine Verbindung".into());
     };
+    if prepared != Some(card.index) {
+        netz::skip_address_check(card.index);
+    }
     netz::set_address(&card)?;
-    // Windows prüft eine neue Adresse kurz auf Doppelte, so lange lässt sie sich noch nicht benutzen (10049)
+    // Falls Windows die neue Adresse doch erst auf Doppelte prüft, lässt sie sich so lange noch nicht benutzen (10049)
     let mut server = Err("nicht gestartet".to_string());
     wait_for(12, || {
         server = dhcp::Server::start(netz::PC, netz::DEVICE, card.mac.clone(), log).map_err(|e| format!("DHCP-Dienst: {e}"));
@@ -318,6 +348,9 @@ fn connect(id: &str, tries: u32) -> std::result::Result<Active, String> {
 fn alive(a: &Active) -> bool {
     netz::cards().iter().any(|c| c.guid == a.card && c.up && c.ips.contains(&netz::PC))
 }
+
+/// So oft wird nachgesehen, ob ein Gerät an- oder abgesteckt wurde
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Läuft über das Gerät schon der Persönliche Hotspot? Dann nichts umstellen, der Weg ist gleich gut.
 fn has_hotspot(id: &str) -> bool {
@@ -333,19 +366,47 @@ fn run() {
     let mut hotspot: HashSet<String> = HashSet::new();
     let mut state = State::Idle;
     set_state(state);
+    // Angesteckte Geräte: seit wann da (für die Zeitangabe im Protokoll)
+    let mut since: Vec<(String, Instant)> = Vec::new();
+    let mut checked = Instant::now();
     if geraet::present().is_empty() {
         geraet::reset_configs();
     }
     while !stopped() {
+        if RESUMED.swap(false, Ordering::Relaxed) {
+            log("PC ist aus dem Standby aufgewacht");
+            // was vorher nicht klappte, bekommt neue Versuche
+            failed.clear();
+            since.clear();
+            if let Some(a) = &active {
+                // Hat das Gerät den Standby mit Strom überstanden, ist die Karte gleich wieder da
+                if wait_for(3, || !geraet::present().contains(&a.id) || alive(a)) && alive(a) {
+                    log("Verbindung übers Kabel hat den Standby überstanden");
+                    geraet::keep_config(&a.id);
+                } else {
+                    log("Verbindung übers Kabel hat den Standby nicht überstanden, stelle sie neu her");
+                    active = None;
+                }
+            }
+        }
         let present = geraet::present();
         if let Some(a) = &active {
             if !present.contains(&a.id) {
                 log("Kabel abgezogen");
                 active = None;
                 geraet::reset_configs();
-            } else if !alive(a) {
-                log("Verbindung übers Kabel weg, stelle sie neu her");
-                active = None;
+            } else if checked.elapsed() >= Duration::from_secs(1) {
+                checked = Instant::now();
+                if !alive(a) {
+                    log("Verbindung übers Kabel weg, stelle sie neu her");
+                    active = None;
+                }
+            }
+        }
+        since.retain(|(id, _)| present.contains(id));
+        for id in &present {
+            if !since.iter().any(|(s, _)| s == id) {
+                since.push((id.clone(), Instant::now()));
             }
         }
         failed.retain(|(id, _)| present.contains(id));
@@ -370,12 +431,15 @@ fn run() {
                 }
                 if tries == 0 {
                     log(&format!("{} am Kabel, stelle Verbindung her", geraet::name(id)));
-                    // frisch angesteckt: Windows erst fertig einrichten lassen
-                    geraet::pause(Duration::from_secs(2));
+                    // frisch angesteckt: Windows erst fertig einrichten lassen. Ein schon umgestelltes Gerät
+                    // ist meist viel früher so weit, ein neues bekommt die volle Zeit
+                    geraet::wait_settled(id, Duration::from_secs(2));
                 }
                 match connect(id, tries) {
                     Ok(a) => {
-                        log("Netzwerk übers Kabel steht");
+                        let secs = since.iter().find(|(s, _)| s == id).map_or(0.0, |(_, t)| t.elapsed().as_secs_f32());
+                        log(&format!("Netzwerk übers Kabel steht ({secs:.1} s nach dem Anstecken)"));
+                        checked = Instant::now();
                         failed.retain(|(f, _)| f != id);
                         active = Some(a);
                         now = State::Ready;
@@ -389,7 +453,7 @@ fn run() {
                             Some((_, n)) => *n += 1,
                             None => failed.push((id.clone(), 1)),
                         }
-                        geraet::pause(Duration::from_secs(3));
+                        geraet::pause(Duration::from_secs(if tries == 0 { 1 } else { 3 }));
                         // meldet sich nach einem Neustart eventuell erst wieder an, das ist kein Abziehen
                         wait_for(8, || geraet::present().contains(id));
                     }
@@ -400,7 +464,7 @@ fn run() {
             state = now;
             set_state(state);
         }
-        geraet::pause(Duration::from_secs(1));
+        geraet::pause(LOOK);
     }
     drop(active);
     // das nächste Anstecken soll auch ohne diesen Dienst normal klappen

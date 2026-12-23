@@ -26,6 +26,9 @@ mod menu;
 #[path = "../../app/src/modelle.rs"]
 mod modelle;
 #[cfg(unix)]
+#[path = "../../app/src/rahmen.rs"]
+mod rahmen;
+#[cfg(unix)]
 #[path = "../../app/src/settings.rs"]
 mod settings;
 #[cfg(unix)]

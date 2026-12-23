@@ -95,10 +95,20 @@ jobs:
         shell: cmd
         run: call paket\paket-bauen.bat
 
+      # The finished service must start, keep its port after a restart and quit quickly
+      - name: Test (AirPlay service)
+        shell: cmd
+        run: python paket\dienst-pruefen.py paket\dist\airplay-bridge.exe
+
       # Unit tests of the Windows app (window logic, settings, updater, sound)
       - name: Tests (Windows parts)
         shell: cmd
         run: cargo test --no-fail-fast -p app -p airplay -p android -p audio -p decoder -p kabel
+
+      # Cable without hotspot: a new address must be usable at once (changes the network card of this machine for a moment)
+      - name: Test (address usable at once)
+        shell: cmd
+        run: cargo test -p kabel -- --ignored --nocapture adresse_gilt_sofort
 
       # Draws every screen with the real drawing code, to compare the design before a release
       - name: Preview images of the interface

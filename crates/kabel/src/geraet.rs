@@ -283,6 +283,11 @@ pub fn reset_configs() {
     }
 }
 
+/// Gerät ist umgeschaltet: Liest Windows es neu ein, soll es die Netzwerkkarte wiederfinden
+pub fn keep_config(id: &str) {
+    let _ = set_config(id, CONFIG_NET);
+}
+
 fn config(id: &str) -> Option<(u32, u32)> {
     let n = |name| reg::get(&params_key(id), name).and_then(|v| Some(u32::from_le_bytes(v.data.get(..4)?.try_into().ok()?)));
     Some((n("OriginalConfigurationValue")?, n("AltConfigurationValue")?))
@@ -463,6 +468,33 @@ fn mode(id: &str, secs: u32) -> Result<u8, String> {
     last
 }
 
+/// Warten, bis Windows ein frisch angestecktes Gerät fertig eingerichtet hat, höchstens `max`.
+/// Früher weiter geht es nur bei einem schon umgestellten Gerät: Alles läuft, es antwortet auf Anfragen und
+/// seit 300 ms kommt kein Teil mehr dazu.
+pub fn wait_settled(id: &str, max: Duration) {
+    let end = Instant::now() + max;
+    let mut last: Vec<String> = Vec::new();
+    let mut since = Instant::now();
+    while !stopped() && Instant::now() < end {
+        let now = parts(id);
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+        let ready = since.elapsed() >= Duration::from_millis(300)
+            && config(id) == Some(CONFIG_PLAIN)
+            && driver_key(id).is_some()
+            && running(id)
+            // fertig heißt: läuft oder hat endgültig keinen Treiber (stört nicht)
+            && last.iter().all(|p| status(p).is_some_and(|(on, problem)| on || problem != 0))
+            && photo_part(id).is_some_and(|p| is_winusb(&p) && running(&p));
+        if ready && ask(id, 0x45, 0, 4).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn is_ncm(part: &str) -> bool {
     part.to_ascii_uppercase().contains("CDC_0D")
 }
@@ -551,7 +583,16 @@ pub fn switch(id: &str, tries: u32) -> Result<(), String> {
         }
         return Ok(());
     }
-    match ask(id, 0x52, 3, 1)?.as_slice() {
+    // Kurz nach dem Anstecken geht eine einzelne Anfrage schon mal verloren: gleich noch einmal fragen, statt
+    // den ganzen Versuch zu verwerfen. Hat das Gerät schon umgeschaltet, ist der Zugang weg, dann nicht mehr.
+    let mut answer = ask(id, 0x52, 3, 1);
+    if answer.is_err() {
+        pause(Duration::from_millis(300));
+        if mode(id, 1) == Ok(3) {
+            answer = ask(id, 0x52, 3, 1);
+        }
+    }
+    match answer?.as_slice() {
         [0] => {
             log("Umgeschaltet, Gerät meldet sich mit Netzwerkkarte neu an");
             Ok(())

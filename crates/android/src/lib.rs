@@ -403,6 +403,7 @@ fn watch(ctx: Arc<Ctx>) {
     let mut adb_down = 0u32;
     let mut adb_up = false;
     let mut adb_retry = Instant::now();
+    let mut tracker = adb::Tracker::default();
     // Fehlversuche je Handy: (Kennung des Handys, Anzahl, nächster Versuch)
     let mut fails: Vec<(String, u32, Instant)> = vec![];
     while !ctx.stopped() {
@@ -467,7 +468,8 @@ fn watch(ctx: Arc<Ctx>) {
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
+        // neues Handy oder „USB-Debugging“ gerade bestätigt: gleich weiter
+        tracker.wait(Duration::from_millis(500));
     }
 }
 

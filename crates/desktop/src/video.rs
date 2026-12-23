@@ -4,6 +4,7 @@
 //! mit FFmpeg, wandelt nach RGBA und legt immer nur das neueste Bild ab.
 //! So bremst das Dekodieren nie das Zeichnen, und bei Rucklern stauen sich keine alten Bilder.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -42,15 +43,23 @@ pub struct Slot {
 pub struct Worker {
     tx: Sender<Cmd>,
     pub slot: Arc<Mutex<Slot>>,
+    vivid: Arc<AtomicBool>,
 }
 
 impl Worker {
-    pub fn start(wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(vivid: bool, wake: impl Fn() + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let slot: Arc<Mutex<Slot>> = Default::default();
         let s = slot.clone();
-        let _ = std::thread::Builder::new().name("video".into()).spawn(move || run(rx, s, wake));
-        Worker { tx, slot }
+        let vivid = Arc::new(AtomicBool::new(vivid));
+        let v = vivid.clone();
+        let _ = std::thread::Builder::new().name("video".into()).spawn(move || run(rx, s, v, wake));
+        Worker { tx, slot, vivid }
+    }
+
+    /// kräftige Farben an/aus (ab dem nächsten Bild)
+    pub fn set_vivid(&self, on: bool) {
+        self.vivid.store(on, Ordering::Relaxed);
     }
 
     pub fn send(&self, c: Cmd) {
@@ -64,7 +73,8 @@ impl Worker {
     }
 }
 
-fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, wake: impl Fn()) {
+fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: impl Fn()) {
+    let mut colors: Option<(decoder::Look, decoder::Table)> = None;
     let mut dec: Option<decoder::Decoder> = None;
     let mut epoch = 0u32;
     let mut crop: Option<[f32; 4]> = None;
@@ -111,9 +121,18 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, wake: impl Fn()) {
         }
         let Some(d) = dec.as_mut().filter(|_| fresh) else { continue };
         let scan = crop_at.is_none_or(|t| t.elapsed().as_millis() >= 100);
+        let look = decoder::Look { vivid: vivid.load(Ordering::Relaxed), p3: d.p3() };
+        if look.is_neutral() {
+            colors = None;
+        } else if colors.as_ref().is_none_or(|(l, _)| *l != look) {
+            colors = Some((look, decoder::Table::new(look)));
+        }
         let r = d.with_rgba(|rgba, w, h| {
             let found = if scan { scan_content(rgba, w, h) } else { None };
-            let pixels: Vec<Color32> = rgba.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], 255)).collect();
+            let pixels: Vec<Color32> = match &colors {
+                Some((_, t)) => rgba.chunks_exact(4).map(|p| t.apply(p[0], p[1], p[2])).map(|[r, g, b]| Color32::from_rgb(r, g, b)).collect(),
+                None => rgba.chunks_exact(4).map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect(),
+            };
             (ColorImage::new([w as usize, h as usize], pixels), w, h, found)
         });
         match r {

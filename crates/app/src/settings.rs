@@ -22,6 +22,7 @@
 //!   praesentation_hintergrund=dunkel   Hintergrund im Präsentationsmodus: dunkel, synqx oder schwarz
 //!   leistungsanzeige=aus      kleine Statistik oben links im Bild (Bildrate, Lücken, Puffer …), an/aus (Strg + I)
 //!   vordergrund=aus           Fenster immer im Vordergrund, an/aus (Strg + T)
+//!   farben=kraeftig           kraeftig = sattere Farben, natuerlich = genau wie vom Gerät gesendet
 //!   einrichtung=fertig        Einrichtungshilfe wurde schon gezeigt
 
 use std::fs;
@@ -69,6 +70,8 @@ pub struct Settings {
     pub perf_overlay: bool,
     /// Fenster immer im Vordergrund (Strg + T)
     pub topmost: bool,
+    /// kräftigere Farben im gespiegelten Bild
+    pub vivid: bool,
     /// Einrichtungshilfe schon gezeigt (bzw. bestehende Installation)
     pub setup_done: bool,
 }
@@ -188,7 +191,7 @@ impl Settings {
 
     /// Inhalt von `einstellungen.txt` auswerten (fehlende oder unbekannte Schlüssel = Standardwerte)
     fn parse(dir: PathBuf, text: &str, fresh: bool) -> Self {
-        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, setup_done: false };
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, vivid: true, setup_done: false };
         // Bestehende Installation (Datei schon von einer älteren Version gespeichert, die „einrichtung“ noch
         // nicht kannte): keine Einrichtungshilfe mehr. Neue Versionen schreiben immer einrichtung=fertig/offen.
         let mut setup_seen = !fresh && text.contains("lautstaerke=");
@@ -257,6 +260,7 @@ impl Settings {
                 }
                 "leistungsanzeige" => s.perf_overlay = is_on(v),
                 "vordergrund" => s.topmost = is_on(v),
+                "farben" => s.vivid = !v.to_lowercase().starts_with("nat"),
                 "mini_fenster" => {
                     let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if p.len() == 3 && p[2] > 40.0 {
@@ -338,6 +342,7 @@ impl Settings {
         text += &format!("praesentation_hintergrund={}\n", PRESENT_BG_NAMES[self.present_bg.min(2) as usize]);
         text += if self.perf_overlay { "leistungsanzeige=an\n" } else { "leistungsanzeige=aus\n" };
         text += if self.topmost { "vordergrund=an\n" } else { "vordergrund=aus\n" };
+        text += if self.vivid { "farben=kraeftig\n" } else { "farben=natuerlich\n" };
         text += if self.setup_done { "einrichtung=fertig\n" } else { "einrichtung=offen\n" };
         for (id, name) in &self.colors {
             text += &format!("farbe_{id}={name}\n");
@@ -530,6 +535,20 @@ mod tests {
         // unbekannte Werte = aus
         let s = parse("leistungsanzeige=vielleicht\nvordergrund=\n");
         assert!(!s.perf_overlay && !s.topmost);
+    }
+
+    #[test]
+    fn farben_kraeftig_oder_natuerlich() {
+        // ältere Datei ohne den Schlüssel: kräftig
+        let mut s = parse(DEFAULT);
+        assert!(s.vivid);
+        s.vivid = false;
+        assert!(!parse(&s.to_text()).vivid);
+        s.vivid = true;
+        assert!(parse(&s.to_text()).vivid);
+        assert!(!parse("farben=Natürlich\n").vivid);
+        // Gehäusefarben (farbe_…) werden nicht verwechselt
+        assert!(parse("farbe_iphone18,1=Natur\n").vivid);
     }
 
     #[test]

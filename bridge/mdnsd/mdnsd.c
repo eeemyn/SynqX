@@ -65,7 +65,13 @@ typedef enum {
 } mdns_family_t;
 
 #define MDNS_MAX_IFACES 16
-#define MDNS_REFRESH_MS 1000    /* so oft werden die Netzwerkkarten neu eingelesen */
+#ifdef _WIN32
+#define MDNS_REFRESH_MS 1000    /* so oft werden die Netzwerkkarten neu eingelesen (Änderungen meldet Windows sofort) */
+#else
+#define MDNS_REFRESH_MS 250     /* hier meldet sie niemand, das Einlesen ist dafür billig */
+#endif
+#define MDNS_TICK_MS 100        /* so lange wartet der Dienst höchstens auf ein Paket, dann schaut er nach dem Rest */
+#define MDNS_WAKE_MS 5000       /* so lange nicht gelaufen: Der PC war im Standby */
 #define MDNS_ASK_WAIT_MS 700    /* so lange warten, ob dieselbe Frage auch über das Kabel kommt */
 #define MDNS_USB_ASKED_MS 5000  /* Frage übers Kabel so lange her: das WLAN-Gerät ist ein anderes */
 #define MDNS_SERVED_MS 60000    /* direkt beantwortete Geräte so lange nicht zusätzlich per Multicast beantworten */
@@ -101,6 +107,15 @@ struct mdnsd_s {
     uint64_t next_refresh;
     uint64_t next_announce;   /* Ankündigung wiederholen (0 = nicht nötig) */
     int announces_left;
+    unsigned int announce_gap; /* Abstand zur nächsten Wiederholung, verdoppelt sich */
+    uint64_t last_run;        /* letzter Durchlauf, um einen Standby zu erkennen */
+    uint64_t woke_at;         /* aufgewacht um (0 = nichts mehr zu tun) */
+    int wake_step;            /* so oft seitdem schon neu angemeldet */
+    uint64_t slept;           /* Dauer des letzten Standbys in ms, für mdnsd_slept() */
+#ifdef _WIN32
+    HANDLE net_watch;         /* Meldung von Windows, wenn sich eine Adresse ändert */
+    HANDLE power_watch;       /* Meldung von Windows beim Einschlafen und Aufwachen */
+#endif
     uint64_t usb_asked;       /* letzte AirPlay-Frage über das USB-Kabel (0 = noch keine) */
     int hold;                 /* es wird gerade gespiegelt: im WLAN noch nicht abmelden */
     mdns_ask_t asks[MDNS_MAX_SERVED];
@@ -117,12 +132,65 @@ struct mdnsd_s {
 /* der eine Dienst dieses Programms, für mdnsd_peer_usb() und mdnsd_hold() */
 static mdnsd_t *the_mdnsd = NULL;
 
+#ifdef _WIN32
+/* von Windows gemeldet: Eine Netzwerkkarte hat eine Adresse bekommen oder verloren */
+static volatile LONG mdns_net_changed = 0;
+
+static VOID NETIOAPI_API_ mdns_on_net_change(PVOID ctx, PMIB_UNICASTIPADDRESS_ROW row, MIB_NOTIFICATION_TYPE type)
+{
+    (void) ctx;
+    (void) row;
+    (void) type;
+    InterlockedExchange(&mdns_net_changed, 1);
+}
+
+/* von Windows gemeldet: Der PC ist aufgewacht. Erkennt auch einen kurzen Standby, den die Uhr nicht verrät. */
+static volatile LONG mdns_resumed = 0;
+
+static ULONG CALLBACK mdns_on_power(PVOID ctx, ULONG type, PVOID setting)
+{
+    (void) ctx;
+    (void) setting;
+    if (type == PBT_APMRESUMEAUTOMATIC) {
+        InterlockedExchange(&mdns_resumed, 1);
+    }
+    return ERROR_SUCCESS;
+}
+
+/* Zur Laufzeit gesucht, damit keine weitere Bibliothek nötig ist. Fehlt die Funktion, bleibt die Uhr. */
+static HANDLE mdns_watch_power(void)
+{
+    typedef DWORD (WINAPI *register_fn)(DWORD, HANDLE, HANDLE *);
+    static struct {
+        ULONG (CALLBACK *callback)(PVOID, ULONG, PVOID);
+        PVOID context;
+    } params = { mdns_on_power, NULL };
+    HMODULE lib = LoadLibraryExA("powrprof.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    register_fn reg = lib ? (register_fn) (void *) GetProcAddress(lib, "PowerRegisterSuspendResumeNotification") : NULL;
+    HANDLE watch = NULL;
+
+    if (!reg || reg(2 /* DEVICE_NOTIFY_CALLBACK */, (HANDLE) &params, &watch) != ERROR_SUCCESS) {
+        return NULL;
+    }
+    return watch; /* gilt bis zum Ende des Programms */
+}
+#endif
+
+/* Nach dem Aufwachen (sofort und so viele ms danach) neu anmelden. Bis das Netzwerk wieder ganz da ist, vergehen
+ * je nach PC und Router einige Sekunden, und was vorher gesendet wird, geht verloren. */
+static const unsigned int mdns_wake_steps[] = { 0, 1000, 3000, 6000, 10000, 15000, 20000, 30000, 45000, 60000 };
+#define MDNS_WAKE_STEPS ((int) (sizeof(mdns_wake_steps) / sizeof(mdns_wake_steps[0])))
+
+/* Uhr, die im Standby weiterläuft */
 static uint64_t mdns_now_ms(void)
 {
 #ifdef _WIN32
     return GetTickCount64();
 #else
     struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+    if (clock_gettime(CLOCK_BOOTTIME, &ts))
+#endif
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
 #endif
@@ -551,6 +619,10 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
                 struct sockaddr_in *sin = (struct sockaddr_in *) u->Address.lpSockaddr;
                 uint32_t host = ntohl(sin->sin_addr.s_addr);
                 if (sin->sin_family != AF_INET || (host >> 16) == 0xa9fe) { /* 169.254.x.x */
+                    continue;
+                }
+                if (u->DadState != IpDadStatePreferred && u->DadState != IpDadStateDeprecated) {
+                    /* Windows prüft die neue Adresse noch, Senden ginge ins Leere. Sobald sie gilt, meldet es sich. */
                     continue;
                 }
                 /* USB: Apples Treiber, sonst (anderer Treiber, z. B. NCM) am Hotspot-Netz erkannt */
@@ -1159,12 +1231,50 @@ static int mdns_refresh_ifaces_locked(mdnsd_t *mdnsd)
     return changed;
 }
 
-/* Ankündigung noch zweimal wiederholen (nach 1 s und 3 s): Direkt nach dem Einstecken
- * leitet das iPhone die erste oft noch nicht weiter. */
+/* Wie frisch gestartet: neue Sockets, der Gruppe auf allen Karten neu beitreten. Nach dem Standby halten sich die
+ * alten evtl. noch für Mitglieder, während Router und Netzwerkkarte davon nichts mehr wissen. */
+static void mdns_reopen_locked(mdnsd_t *mdnsd)
+{
+    int fd4 = mdns_open_socket4(0);
+    int fd6;
+
+    if (fd4 >= 0) {
+        if (mdnsd->sock_fd4 != -1) {
+            CLOSESOCKET(mdnsd->sock_fd4);
+        }
+        mdnsd->sock_fd4 = fd4;
+    } /* sonst mit dem alten weiter */
+    for (int i = 0; i < mdnsd->n_ifaces && mdnsd->sock_fd4 != -1; i++) {
+        struct ip_mreq mreq;
+        memset(&mreq, 0, sizeof(mreq));
+        inet_pton(AF_INET, MDNS_ADDR4, &mreq.imr_multiaddr);
+        mreq.imr_interface.s_addr = mdnsd->ifaces[i].addr;
+        if (fd4 < 0) {
+            setsockopt(mdnsd->sock_fd4, IPPROTO_IP, IP_DROP_MEMBERSHIP, (const char *) &mreq, sizeof(mreq));
+        }
+        setsockopt(mdnsd->sock_fd4, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *) &mreq, sizeof(mreq));
+    }
+
+    /* IPv6 (nur Linux) hat dabei evtl. eine andere Adresse bekommen */
+    if (mdns_get_default_ipv6(mdnsd->ipv6_addr, &mdnsd->ipv6_scope_id)) {
+        fd6 = mdns_open_socket6(mdnsd->ipv6_scope_id);
+        if (fd6 >= 0) {
+            if (mdnsd->sock_fd6 != -1) {
+                CLOSESOCKET(mdnsd->sock_fd6);
+            }
+            mdnsd->sock_fd6 = fd6;
+        }
+    }
+}
+
+/* Ankündigung noch fünfmal wiederholen (nach 0,25 / 0,75 / 1,75 / 3,75 / 7,75 s): Direkt nach dem Einstecken
+ * leitet das iPhone die erste oft noch nicht weiter, am Kabel ohne Hotspot hat es dann noch keine Adresse,
+ * und im WLAN geht ein Rundruf leicht verloren. */
 static void mdns_schedule_announce(mdnsd_t *mdnsd)
 {
-    mdnsd->announces_left = 2;
-    mdnsd->next_announce = mdns_now_ms() + 1000;
+    mdnsd->announces_left = 5;
+    mdnsd->announce_gap = 250;
+    mdnsd->next_announce = mdns_now_ms() + mdnsd->announce_gap;
 }
 
 /* Im WLAN abmelden, sobald USB übernommen hat und gerade nicht gespiegelt wird */
@@ -1414,17 +1524,49 @@ static THREAD_RETVAL mdns_thread(void *arg)
         MUTEX_LOCK(mdnsd->mutex);
         if (mdnsd->running) {
             uint64_t now = mdns_now_ms();
+            uint64_t gap = mdnsd->last_run ? now - mdnsd->last_run : 0;
+            int woke = gap > MDNS_WAKE_MS;
+            int step = 0;
+#ifdef _WIN32
+            if (InterlockedExchange(&mdns_resumed, 0)) {
+                woke = 1;
+            }
+#endif
+            mdnsd->last_run = now;
+            if (woke) {
+                fprintf(stderr, "[mdns] PC war im Standby (%.0f s), melde mich neu an\n", (double) gap / 1000);
+                fflush(stderr);
+                mdnsd->woke_at = now;
+                mdnsd->wake_step = 0;
+                if (gap > mdnsd->slept) {
+                    mdnsd->slept = gap;
+                }
+            }
+            if (mdnsd->woke_at && now - mdnsd->woke_at >= mdns_wake_steps[mdnsd->wake_step]) {
+                step = 1;
+                if (++mdnsd->wake_step == MDNS_WAKE_STEPS) {
+                    mdnsd->woke_at = 0;
+                }
+                mdns_reopen_locked(mdnsd);
+                mdnsd->next_refresh = now;
+            }
+#ifdef _WIN32
+            if (InterlockedExchange(&mdns_net_changed, 0)) {
+                mdnsd->next_refresh = now;
+            }
+#endif
             /* neue Netzwerkkarte (z. B. iPhone per USB eingesteckt)? Dann sofort ankündigen */
             if (now >= mdnsd->next_refresh) {
                 mdnsd->next_refresh = now + MDNS_REFRESH_MS;
-                if (mdns_refresh_ifaces_locked(mdnsd)) {
+                if (mdns_refresh_ifaces_locked(mdnsd) || step) {
                     mdns_announce_locked(mdnsd, MDNSD_TTL_SERVICE);
                     mdns_schedule_announce(mdnsd);
                 }
             }
             if (mdnsd->announces_left > 0 && now >= mdnsd->next_announce) {
                 mdnsd->announces_left--;
-                mdnsd->next_announce = now + 2000;
+                mdnsd->announce_gap *= 2;
+                mdnsd->next_announce = now + mdnsd->announce_gap;
                 mdns_announce_locked(mdnsd, MDNSD_TTL_SERVICE);
             }
             mdns_send_byes_locked(mdnsd);
@@ -1451,7 +1593,7 @@ static THREAD_RETVAL mdns_thread(void *arg)
             }
         }
         tv.tv_sec = 0;
-        tv.tv_usec = 250000;
+        tv.tv_usec = MDNS_TICK_MS * 1000;
 
         ret = select(max_fd + 1, &rfds, NULL, NULL, &tv);
         if (ret > 0 && fd4 != -1 && FD_ISSET(fd4, &rfds)) {
@@ -1573,6 +1715,20 @@ int mdnsd_start(mdnsd_t *mdnsd)
     }
 
     mdnsd->running = 1;
+    mdnsd->last_run = 0;
+    mdnsd->woke_at = 0;
+#ifdef _WIN32
+    if (!mdnsd->power_watch) {
+        mdnsd->power_watch = mdns_watch_power();
+        if (!mdnsd->power_watch) {
+            fprintf(stderr, "[mdns] Windows meldet das Aufwachen nicht, erkenne es nur an der Uhr\n");
+        }
+    }
+    if (!mdnsd->net_watch &&
+        NotifyUnicastIpAddressChange(AF_INET, mdns_on_net_change, NULL, FALSE, &mdnsd->net_watch) != NO_ERROR) {
+        mdnsd->net_watch = NULL; /* dann eben nur der Sekundentakt */
+    }
+#endif
     mdns_schedule_announce(mdnsd);
     THREAD_CREATE(mdnsd->thread, mdns_thread, mdnsd);
     if (!mdnsd->thread) {
@@ -1624,6 +1780,12 @@ void mdnsd_stop(mdnsd_t *mdnsd)
     if (thread) {
         THREAD_JOIN(thread);
     }
+#ifdef _WIN32
+    if (mdnsd->net_watch) {
+        CancelMibChangeNotify2(mdnsd->net_watch);
+        mdnsd->net_watch = NULL;
+    }
+#endif
 }
 
 void mdnsd_set_services(mdnsd_t *mdnsd, const mdnsd_service_t *airplay,
@@ -1668,6 +1830,19 @@ void mdnsd_goodbye(mdnsd_t *mdnsd, const mdnsd_service_t *service)
     mdns_send_service_locked(mdnsd, service, 0, 0, MDNS_FAMILY_IPV4, NULL);
     mdns_send_service_locked(mdnsd, service, 0, 0, MDNS_FAMILY_IPV6, NULL);
     MUTEX_UNLOCK(mdnsd->mutex);
+}
+
+uint64_t mdnsd_slept(void)
+{
+    uint64_t ms = 0;
+
+    if (the_mdnsd) {
+        MUTEX_LOCK(the_mdnsd->mutex);
+        ms = the_mdnsd->slept;
+        the_mdnsd->slept = 0;
+        MUTEX_UNLOCK(the_mdnsd->mutex);
+    }
+    return ms;
 }
 
 int mdnsd_peer_usb(const char *ip)

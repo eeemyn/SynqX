@@ -12,18 +12,20 @@ use crate::{adb, is_wireless, list_devices, lock, Ctx, Pairing};
 
 pub(crate) fn run(ctx: Arc<Ctx>) {
     // zuletzt versuchte Adressen, damit fremde Handys im WLAN nicht ständig angefragt werden
-    let mut tried: Vec<(String, Instant)> = vec![];
-    // kabellose Verbindungen, die ADB als „offline“ führt
-    let mut offline: Vec<String> = vec![];
+    let mut tried: Vec<Tried> = vec![];
+    // kabellose Verbindungen, die ADB als „offline“ führt, und seit wann
+    let mut offline: Vec<(String, Instant)> = vec![];
     let mut next = Instant::now();
     let mut checked = false;
     while !ctx.stopped() {
         std::thread::sleep(Duration::from_millis(250));
         let pairing = matches!(*lock(&ctx.pairing), Pairing::Waiting { .. });
         let urgent = ctx.urgent.load(Ordering::SeqCst);
-        // beim Koppeln und Wiederverbinden jede Sekunde, sonst alle 4 s
+        // Solange nichts gespiegelt wird, beim Koppeln und beim Wiederverbinden jede Sekunde, sonst alle 4 s.
+        // Das fragt nur den ADB-Dienst auf diesem PC, nicht das WLAN.
+        let idle = lock(&ctx.active).is_none() && !ctx.hold.load(Ordering::SeqCst);
         let soon = Instant::now() + Duration::from_secs(1);
-        if (pairing || urgent) && next > soon {
+        if (pairing || urgent || idle) && next > soon {
             next = soon;
         }
         if Instant::now() < next {
@@ -40,18 +42,27 @@ pub(crate) fn run(ctx: Arc<Ctx>) {
         }
         // Tote WLAN-Verbindungen abmelden, sonst sagt ADB beim Verbinden nur „already connected“
         let dead: Vec<String> = devices.iter().filter(|(d, st)| is_wireless(d) && st == "offline").map(|(d, _)| d.clone()).collect();
-        for d in dead.iter().filter(|d| offline.contains(d)) {
-            (ctx.log)(&format!("Android: {d} ist offline, wird abgemeldet"));
-            let _ = adb::host(&format!("host:disconnect:{d}"), Duration::from_secs(3));
+        offline.retain(|(d, _)| dead.contains(d));
+        // beim Verbinden ist „offline“ kurz normal
+        let grace = Duration::from_secs(if urgent || pairing { 1 } else { 4 });
+        for d in dead {
+            match offline.iter().position(|(o, _)| *o == d) {
+                None => offline.push((d, Instant::now())),
+                Some(i) if offline[i].1.elapsed() >= grace => {
+                    offline.remove(i);
+                    (ctx.log)(&format!("Android: {d} ist offline, wird abgemeldet"));
+                    let _ = adb::host(&format!("host:disconnect:{d}"), Duration::from_secs(3));
+                }
+                Some(_) => {}
+            }
         }
-        offline = dead;
 
         let services = parse_mdns(&adb::host("host:mdns:services", Duration::from_secs(4)).unwrap_or_default());
         if pairing && pair(&ctx, &services) {
             tried.clear();
             next = Instant::now() + Duration::from_secs(1);
         }
-        connect(&ctx, &services, &devices, &mut tried, Duration::from_secs(if urgent { 3 } else { 20 }));
+        connect(&ctx, &services, &devices, &mut tried, urgent);
     }
 }
 
@@ -105,15 +116,26 @@ fn pair(ctx: &Ctx, services: &[Service]) -> bool {
     ok
 }
 
+/// Versuchte Adresse, wann zuletzt und wie oft schon
+type Tried = (String, Instant, u32);
+
+/// Wartezeit nach dem n-ten Versuch (n ab 1): 2, 4, 8, 16, dann 20 s. Ein eigenes Handy, das gerade erst aufwacht,
+/// ist so schnell wieder da, ein fremdes wird bald nur noch selten gefragt.
+fn again(n: u32, urgent: bool) -> Duration {
+    Duration::from_secs((1u64 << n.min(5)).min(if urgent { 3 } else { 20 }))
+}
+
 /// Handys verbinden, die ADB im WLAN sieht, die aber noch nicht verbunden sind
-fn connect(ctx: &Ctx, services: &[Service], devices: &[(String, String)], tried: &mut Vec<(String, Instant)>, again: Duration) {
-    tried.retain(|(_, t)| t.elapsed() < again);
+fn connect(ctx: &Ctx, services: &[Service], devices: &[(String, String)], tried: &mut Vec<Tried>, urgent: bool) {
+    // nicht mehr im WLAN oder verbunden: beim nächsten Mal wieder sofort
+    tried.retain(|(a, _, _)| services.iter().any(|(_, _, s)| s == a) && !devices.iter().any(|(d, st)| d == a && st == "device"));
     for (name, kind, addr) in services {
         if !kind.starts_with("_adb-tls-connect") || ctx.stopped() {
             continue;
         }
         let connected = devices.iter().any(|(d, _)| d == addr || d.starts_with(name.as_str()));
-        if connected || tried.iter().any(|(a, _)| a == addr) {
+        let before = tried.iter().position(|(a, _, _)| a == addr);
+        if connected || before.is_some_and(|i| tried[i].1.elapsed() < again(tried[i].2, urgent)) {
             continue;
         }
         if let Ok(text) = adb::host(&format!("host:connect:{addr}"), Duration::from_secs(8)) {
@@ -121,13 +143,23 @@ fn connect(ctx: &Ctx, services: &[Service], devices: &[(String, String)], tried:
                 (ctx.log)(&format!("Android kabellos: {}", text.trim()));
             }
         }
-        tried.push((addr.clone(), Instant::now()));
+        match before {
+            Some(i) => tried[i] = (addr.clone(), Instant::now(), tried[i].2 + 1),
+            None => tried.push((addr.clone(), Instant::now(), 1)),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versuche_werden_seltener() {
+        let w: Vec<u64> = (1..=6).map(|n| again(n, false).as_secs()).collect();
+        assert_eq!(w, [2, 4, 8, 16, 20, 20]);
+        assert_eq!(again(9, true).as_secs(), 3);
+    }
 
     #[test]
     fn mdns_liste() {
