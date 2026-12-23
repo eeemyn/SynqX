@@ -95,6 +95,11 @@ jobs:
         shell: cmd
         run: call paket\paket-bauen.bat
 
+      # The finished service must start, keep its port after a restart and quit quickly
+      - name: Test (AirPlay service)
+        shell: cmd
+        run: python paket\dienst-pruefen.py paket\dist\airplay-bridge.exe
+
       # Unit tests of the Windows app (window logic, settings, updater, sound)
       - name: Tests (Windows parts)
         shell: cmd
