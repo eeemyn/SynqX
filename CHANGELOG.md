@@ -10,6 +10,12 @@
 - New details: camera lens, earpiece, antenna lines, flush Camera Control, Home button in real size.
 - **Fit to screen (Ctrl + F) makes the device larger:** its bottom edge now ends just above the taskbar. Resizing with
   Ctrl + mouse wheel goes up to the same size.
+- **New: vivid colors (on by default).** The mirrored picture looks less dull on normal monitors: pale colors become
+  stronger with slightly more contrast, while gray, white, already strong colors and skin tones stay natural. Turn it off
+  under Settings → Picture to see exactly what the device sends.
+- Android phones that do not state their brightness range no longer look gray and washed out; the older BT.601 color
+  format is converted correctly.
+- H.265 in Display P3 is converted to the monitor's colors instead of looking pale.
 
 **Deutsch**
 - **Geräterahmen näher am Original:** Tasten, Dynamic Island, Notch, Kamera und Eckform folgen jetzt je Modell Apples
@@ -21,6 +27,12 @@
 - Neue Details: Kameralinse, Hörer, Antennenstreifen, bündige Kamerasteuerung, Home-Taste in echter Größe.
 - **An Bildschirm anpassen (Strg + F) macht das Gerät größer:** Der untere Rand endet jetzt knapp über der Taskleiste.
   Mit Strg + Mausrad geht es bis zur gleichen Größe.
+- **Neu: Kräftige Farben (standardmäßig an).** Das gespiegelte Bild wirkt auf normalen Monitoren weniger trüb: Blasse
+  Farben werden kräftiger, dazu etwas mehr Kontrast. Grau, Weiß, schon kräftige Farben und Hauttöne bleiben natürlich.
+  Unter Einstellungen → Bild abschaltbar, dann siehst du genau das, was das Gerät sendet.
+- Android-Handys, die ihren Helligkeitsbereich nicht angeben, wirken nicht mehr grau und ausgewaschen; das ältere
+  Farbformat BT.601 wird richtig umgerechnet.
+- H.265 in Display P3 wird in die Farben des Monitors umgerechnet und wirkt nicht mehr blass.
 
 ## 2.0.0
 **English**
