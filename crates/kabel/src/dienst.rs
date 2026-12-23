@@ -1,6 +1,7 @@
 //! Windows-Dienst: einrichten, entfernen, laufen lassen
 
 use std::collections::HashSet;
+use std::ffi::c_void;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -9,10 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Services::*;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemDirectoryW};
 use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND};
 
 use crate::reg::{self, Value};
 use crate::{dhcp, geraet, netz};
@@ -33,6 +36,8 @@ enum State {
 const STEP: Duration = Duration::from_millis(100);
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Der PC ist aus dem Standby aufgewacht (noch nicht behandelt)
+static RESUMED: AtomicBool = AtomicBool::new(false);
 static HANDLE_: AtomicIsize = AtomicIsize::new(0);
 
 pub fn stopped() -> bool {
@@ -262,7 +267,7 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
     let s = SERVICE_STATUS {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
-        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN } else { 0 },
+        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT } else { 0 },
         dwWaitHint: if state == SERVICE_STOP_PENDING { 45_000 } else { 0 },
         ..Default::default()
     };
@@ -271,15 +276,26 @@ fn report(state: SERVICE_STATUS_CURRENT_STATE) {
     }
 }
 
-unsafe extern "system" fn control(code: u32) {
-    if code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN {
-        STOP.store(true, Ordering::Relaxed);
-        report(SERVICE_STOP_PENDING);
+unsafe extern "system" fn control(code: u32, event: u32, _: *mut c_void, _: *mut c_void) -> u32 {
+    match code {
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            STOP.store(true, Ordering::Relaxed);
+            report(SERVICE_STOP_PENDING);
+        }
+        SERVICE_CONTROL_POWEREVENT if event == PBT_APMSUSPEND => {
+            // Im Standby verliert das Gerät meist den Strom und meldet sich danach wie frisch angesteckt
+            geraet::reset_configs();
+            log("PC geht in den Standby");
+        }
+        SERVICE_CONTROL_POWEREVENT if event == PBT_APMRESUMEAUTOMATIC => RESUMED.store(true, Ordering::Relaxed),
+        SERVICE_CONTROL_POWEREVENT | SERVICE_CONTROL_INTERROGATE => {}
+        _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
     }
+    NO_ERROR.0
 }
 
 unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
-    let Ok(h) = RegisterServiceCtrlHandlerW(NAME, Some(control)) else { return };
+    let Ok(h) = RegisterServiceCtrlHandlerExW(NAME, Some(control), None) else { return };
     HANDLE_.store(h.0 as isize, Ordering::Relaxed);
     report(SERVICE_RUNNING);
     run();
@@ -357,6 +373,22 @@ fn run() {
         geraet::reset_configs();
     }
     while !stopped() {
+        if RESUMED.swap(false, Ordering::Relaxed) {
+            log("PC ist aus dem Standby aufgewacht");
+            // was vorher nicht klappte, bekommt neue Versuche
+            failed.clear();
+            since.clear();
+            if let Some(a) = &active {
+                // Hat das Gerät den Standby mit Strom überstanden, ist die Karte gleich wieder da
+                if wait_for(3, || !geraet::present().contains(&a.id) || alive(a)) && alive(a) {
+                    log("Verbindung übers Kabel hat den Standby überstanden");
+                    geraet::keep_config(&a.id);
+                } else {
+                    log("Verbindung übers Kabel hat den Standby nicht überstanden, stelle sie neu her");
+                    active = None;
+                }
+            }
+        }
         let present = geraet::present();
         if let Some(a) = &active {
             if !present.contains(&a.id) {

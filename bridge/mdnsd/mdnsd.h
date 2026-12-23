@@ -54,5 +54,7 @@ void mdnsd_goodbye(mdnsd_t *mdnsd, const mdnsd_service_t *service);
 int mdnsd_peer_usb(const char *ip);
 /* SynqX: Es wird gespiegelt (1) → beim Einstecken eines Kabels im WLAN erst danach abmelden. */
 void mdnsd_hold(int on);
+/* SynqX: War der PC seit dem letzten Aufruf im Standby? Dauer in ms, sonst 0. */
+uint64_t mdnsd_slept(void);
 
 #endif

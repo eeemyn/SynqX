@@ -283,6 +283,11 @@ pub fn reset_configs() {
     }
 }
 
+/// Gerät ist umgeschaltet: Liest Windows es neu ein, soll es die Netzwerkkarte wiederfinden
+pub fn keep_config(id: &str) {
+    let _ = set_config(id, CONFIG_NET);
+}
+
 fn config(id: &str) -> Option<(u32, u32)> {
     let n = |name| reg::get(&params_key(id), name).and_then(|v| Some(u32::from_le_bytes(v.data.get(..4)?.try_into().ok()?)));
     Some((n("OriginalConfigurationValue")?, n("AltConfigurationValue")?))

@@ -687,6 +687,12 @@ int main(int argc, char *argv[]) {
         if (tick % 20 == 0) send_msg(MSG_ALIVE, NULL, 0);
         if (++tick % 10 == 0) {
             mdnsd_hold(open_connections > 0);
+            /* So lange im Standby, dass das iPhone längst aufgegeben hat: die tote Verbindung gleich beenden,
+             * statt noch 15 s auf Rückmeldungen zu warten */
+            if (mdnsd_slept() > 15000 && open_connections > 0) {
+                logf_("PC war im Standby, alte Verbindung wird beendet");
+                reset_httpd = true;
+            }
             /* Kabel abgezogen? Dann nicht erst 15 s auf Rückmeldungen warten. Ein Wackler (Netz nach
              * wenigen Sekunden wieder da) darf die Verbindung aber nicht kosten. */
             if (open_connections > 0 && link_usb && mdnsd_peer_usb(client_remote) != 1) {

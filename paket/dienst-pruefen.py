@@ -34,6 +34,8 @@ def run_once(exe, data):
     port = re.search(r"auf Port (\d+)", text)
     if not ready or code != 0 or not port:
         sys.exit(f"Dienst startet nicht (Code {code}):\n{text}")
+    if "meldet das Aufwachen nicht" in text:
+        sys.exit("Die Meldung nach dem Standby lässt sich nicht einrichten")
     return int(port[1]), up, time.time() - begin
 
 
