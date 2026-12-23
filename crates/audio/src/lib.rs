@@ -3,10 +3,11 @@
 //! Eigener Thread, anpassender Puffer: klein bei gutem WLAN, größer wenn der Ton abreißt.
 //! Das Ausgabegerät ist nur offen, solange Ton kommt: Ein laufender (auch stiller) Tonstrom hält den
 //! Computer sonst wach, obwohl SynqX nur im Hintergrund auf ein Handy wartet.
-//! Läuft zu viel Ton auf, wird das Älteste verworfen, damit der Ton nie hinter dem Bild herläuft.
+//! Läuft nach einem Stau zu viel Ton auf, holt er unhörbar auf, damit er nicht hinter dem Bild herläuft (`puffer`).
 //! Lautstärke als 0..1 (wird mit einer Hörkurve angewendet), stumm = 0.
 
-use std::collections::VecDeque;
+mod puffer;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -56,9 +57,7 @@ impl Player {
     }
 }
 
-/// Linux: Ausgabe über cpal (ALSA/PulseAudio/PipeWire).
-/// Gleiche Pufferlogik wie unter Windows: anfangs 40 ms sammeln, bei Aussetzern bis 300 ms,
-/// nach 20 s ohne Aussetzer langsam zurück. Zu viel Aufgelaufenes wird verworfen.
+/// Linux: Ausgabe über cpal (ALSA/PulseAudio/PipeWire)
 #[cfg(not(windows))]
 fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
     use std::sync::Mutex;
@@ -68,7 +67,7 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
     loop {
         if sleeping {
             let Some(s) = wait_for_sound(&rx) else { return };
-            shared.lock().unwrap_or_else(|e| e.into_inner()).push(&s);
+            shared.lock().unwrap_or_else(|e| e.into_inner()).buf.push(&s);
             sleeping = false;
         }
         let Some(out) = unix::open(shared.clone(), gain.clone()) else {
@@ -77,7 +76,7 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
                 return;
             }
             if let Ok(mut q) = shared.lock() {
-                q.clear();
+                q.buf.clear();
             }
             sleeping = true;
             continue;
@@ -95,14 +94,14 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
             }
             let mut q = shared.lock().unwrap_or_else(|e| e.into_inner());
             match cmd {
-                Some(Cmd::Pcm(s)) => q.push(&s),
-                Some(Cmd::Flush) => q.clear(),
+                Some(Cmd::Pcm(s)) => q.buf.push(&s),
+                Some(Cmd::Flush) => q.buf.clear(),
                 None => {}
             }
             while let Ok(c) = rx.try_recv() {
                 match c {
-                    Cmd::Pcm(s) => q.push(&s),
-                    Cmd::Flush => q.clear(),
+                    Cmd::Pcm(s) => q.buf.push(&s),
+                    Cmd::Flush => q.buf.clear(),
                 }
             }
             if q.failed {
@@ -111,7 +110,7 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
                 break;
             }
             if heard.elapsed() > IDLE_CLOSE {
-                q.clear();
+                q.buf.clear();
                 sleeping = true;
                 break;
             }
@@ -200,74 +199,30 @@ mod unix {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::sync::Mutex;
 
-    const MS: usize = RATE / 1000 * 2; // Werte pro Millisekunde (Stereo)
-    const BASE: usize = 40 * MS;
-    const MAX: usize = 300 * MS;
+    use crate::puffer::Buffer;
 
     pub struct Queue {
-        data: VecDeque<i16>,
-        target: usize,
-        playing: bool,
-        calm: std::time::Instant,
+        pub buf: Buffer,
+        out: Vec<[f32; 2]>,
         pub failed: bool,
     }
 
     impl Queue {
         pub fn new() -> Self {
-            Self { data: VecDeque::with_capacity(RATE), target: BASE, playing: false, calm: std::time::Instant::now(), failed: false }
+            Self { buf: Buffer::new(), out: vec![], failed: false }
         }
 
-        pub fn clear(&mut self) {
-            self.data.clear();
-            self.playing = false;
-            self.target = BASE;
-        }
-
-        pub fn push(&mut self, s: &[i16]) {
-            self.data.extend(s.iter().copied());
-            // viel zu viel aufgelaufen: auf den Zielwert kürzen, damit der Ton nicht hinter dem Bild herläuft
-            if self.data.len() > self.target + 150 * MS {
-                let n = self.data.len() - self.target;
-                self.data.drain(..n - n % 2);
-            }
-        }
-
-        /// Gerätepuffer füllen: `out` hat `channels` Kanäle, Quelle ist immer Stereo
+        /// Gerätepuffer füllen: `out` hat `channels` Kanäle, Quelle ist immer Stereo. Fehlt Ton, kommt Stille.
         pub fn fill(&mut self, out: &mut [f32], channels: usize, gain: f32) {
-            let frames = out.len() / channels.max(1);
-            if !self.playing && self.data.len() >= self.target {
-                self.playing = true;
-            }
-            let mut i = 0;
-            if self.playing {
-                while i < frames && self.data.len() >= 2 {
-                    let l = self.data.pop_front().unwrap_or(0) as f32 / 32768.0 * gain;
-                    let r = self.data.pop_front().unwrap_or(0) as f32 / 32768.0 * gain;
-                    let o = &mut out[i * channels..(i + 1) * channels];
-                    match channels {
-                        1 => o[0] = (l + r) * 0.5,
-                        _ => {
-                            o[0] = l;
-                            o[1] = r;
-                            for x in o.iter_mut().skip(2) {
-                                *x = 0.0;
-                            }
-                        }
-                    }
-                    i += 1;
+            self.buf.pull(out.len() / channels, 0, &mut self.out);
+            out.fill(0.0);
+            for (o, [l, r]) in out.chunks_exact_mut(channels).zip(&self.out) {
+                if channels == 1 {
+                    o[0] = (l + r) * 0.5 * gain;
+                } else {
+                    o[0] = l * gain;
+                    o[1] = r * gain;
                 }
-                if i < frames {
-                    // Aussetzer: Puffer vergrößern und neu sammeln
-                    self.playing = false;
-                    self.target = (self.target + 40 * MS).min(MAX);
-                    self.calm = std::time::Instant::now();
-                } else if self.target > BASE && self.calm.elapsed() > Duration::from_secs(20) {
-                    self.target -= 10 * MS;
-                    self.calm = std::time::Instant::now();
-                }
-            }
-            for x in out[i * channels..].iter_mut() {
-                *x = 0.0;
             }
         }
     }
@@ -286,41 +241,13 @@ mod unix {
         let rate = if can_44 { RATE as u32 } else { def.sample_rate() };
         let config = cpal::StreamConfig { channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
         let q2 = q.clone();
-        let step = RATE as f64 / rate as f64;
-        let mut tmp: Vec<f32> = Vec::new();
-        let mut pos = 0.0f64;
+        q.lock().unwrap_or_else(|e| e.into_inner()).buf.set_rate(rate);
         let stream = dev
             .build_output_stream(
                 config,
                 move |out: &mut [f32], _| {
                     let g = f32::from_bits(gain.load(Ordering::Relaxed));
-                    let ch = channels as usize;
-                    let mut q = q.lock().unwrap_or_else(|e| e.into_inner());
-                    if (step - 1.0).abs() < 1e-9 {
-                        q.fill(out, ch, g);
-                        return;
-                    }
-                    // andere Geräterate: lineare Umrechnung aus einem Zwischenpuffer (Stereo, 44,1 kHz)
-                    let frames = out.len() / ch;
-                    let need = ((frames as f64) * step).ceil() as usize + 2;
-                    tmp.resize(need * 2, 0.0);
-                    q.fill(&mut tmp, 2, g);
-                    for f in 0..frames {
-                        let x = pos + f as f64 * step;
-                        let i = x as usize;
-                        let t = (x - i as f64) as f32;
-                        let j = (i + 1).min(need - 1);
-                        let l = tmp[i * 2] * (1.0 - t) + tmp[j * 2] * t;
-                        let r = tmp[i * 2 + 1] * (1.0 - t) + tmp[j * 2 + 1] * t;
-                        let o = &mut out[f * ch..(f + 1) * ch];
-                        if ch == 1 {
-                            o[0] = (l + r) * 0.5;
-                        } else {
-                            o[0] = l;
-                            o[1] = r;
-                        }
-                    }
-                    pos = 0.0;
+                    q.lock().unwrap_or_else(|e| e.into_inner()).fill(out, channels as usize, g);
                 },
                 move |_e| {
                     if let Ok(mut q) = q2.lock() {
@@ -339,25 +266,17 @@ mod unix {
         use super::*;
 
         #[test]
-        fn puffer_sammelt_erst_und_spielt_dann() {
+        fn kanaele_und_stille() {
             let mut q = Queue::new();
             let mut out = vec![1.0f32; 64];
-            q.push(&[1000; 100]);
             q.fill(&mut out, 2, 1.0);
-            assert!(out.iter().all(|x| *x == 0.0), "unter 40 ms: Stille");
-            q.push(&vec![16384; BASE]);
-            q.fill(&mut out, 2, 1.0);
-            assert!(out.iter().all(|x| *x > 0.0));
-            // Aussetzer vergrößert den Puffer
-            q.clear();
-            q.push(&vec![16384; BASE]);
-            let mut big = vec![0.0f32; BASE * 2];
-            q.fill(&mut big, 2, 1.0);
-            assert!(q.target > BASE);
-            // zu viel aufgelaufen: wird gekürzt
-            q.clear();
-            q.push(&vec![1; BASE + 200 * MS]);
-            assert!(q.data.len() <= BASE + 150 * MS + 2 * MS);
+            assert!(out.iter().all(|x| *x == 0.0));
+            q.buf.push(&[16384, 0].repeat(RATE / 10));
+            let mut six = vec![1.0f32; 60];
+            q.fill(&mut six, 6, 0.5);
+            assert_eq!(&six[..6], &[0.25, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            q.fill(&mut out, 1, 1.0);
+            assert!(out.iter().all(|x| *x == 0.25));
         }
     }
 }
@@ -368,13 +287,13 @@ fn run(rx: Receiver<Cmd>, gain: Arc<AtomicU32>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let mut queue: VecDeque<i16> = VecDeque::with_capacity(RATE);
+    let mut queue = puffer::Buffer::new();
     let mut quick = 0u32;
     let mut sleeping = true;
     loop {
         if sleeping {
             let Some(s) = wait_for_sound(&rx) else { return };
-            queue.extend(s);
+            queue.push(&s);
             sleeping = false;
         }
         match wasapi::Out::open() {
@@ -423,19 +342,10 @@ enum End {
     Idle,
 }
 
-/// Ton abspielen, bis einer der Gründe in `End` eintritt.
-///
-/// Anpassender Puffer: Bei gutem WLAN bleibt er klein (geringe Verzögerung). Reißt der Ton ab,
-/// weil Pakete stoßweise kommen, wird er größer (bis 300 ms) und erst wieder abgespielt, wenn
-/// genug da ist – statt ständig zu knacken. Nach 20 s ohne Aussetzer schrumpft er langsam zurück.
+/// Ton abspielen, bis einer der Gründe in `End` eintritt (Größe und Tempo des Puffers: siehe `puffer`)
 #[cfg(windows)]
-fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut VecDeque<i16>) -> End {
-    const MS: usize = RATE / 1000 * 2; // Werte pro Millisekunde (Stereo)
-    const BASE: usize = 40 * MS;
-    const MAX: usize = 300 * MS;
-    let mut target = BASE;
-    let mut playing = false;
-    let mut calm = std::time::Instant::now();
+fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut puffer::Buffer) -> End {
+    let mut frames = vec![];
     let mut checked = std::time::Instant::now();
     let mut heard = std::time::Instant::now();
     loop {
@@ -449,55 +359,23 @@ fn pump(out: &wasapi::Out, rx: &Receiver<Cmd>, gain: &AtomicU32, queue: &mut Vec
         if heard.elapsed() > IDLE_CLOSE {
             return End::Idle;
         }
-        let mut flushed = false;
-        match rx.recv_timeout(Duration::from_millis(5)) {
-            Ok(Cmd::Pcm(s)) => {
-                queue.extend(s);
-                heard = std::time::Instant::now();
-            }
-            Ok(Cmd::Flush) => flushed = true,
-            Err(RecvTimeoutError::Timeout) => {}
+        let first = match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(c) => Some(c),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return End::Quit,
-        }
-        while let Ok(c) = rx.try_recv() {
+        };
+        for c in first.into_iter().chain(rx.try_iter()) {
             match c {
-                Cmd::Pcm(s) => queue.extend(s),
-                Cmd::Flush => {
-                    queue.clear();
-                    flushed = true;
+                Cmd::Pcm(s) => {
+                    queue.push(&s);
+                    heard = std::time::Instant::now();
                 }
+                Cmd::Flush => queue.clear(),
             }
-        }
-        if flushed {
-            queue.clear();
-            playing = false;
-            target = BASE;
-        }
-        // Viel zu viel aufgelaufen (z. B. nach einem Stau): auf den Zielwert kürzen,
-        // damit der Ton nicht hinter dem Bild herläuft
-        if queue.len() > target + 150 * MS {
-            let n = queue.len() - target;
-            queue.drain(..n - n % 2);
-        }
-        if !playing {
-            if queue.len() < target {
-                continue; // erst genug sammeln, dann gleichmäßig abspielen
-            }
-            playing = true;
         }
         let g = f32::from_bits(gain.load(Ordering::Relaxed));
-        let left = match out.write(queue, g) {
-            Ok(l) => l,
-            Err(_) => return End::Reopen,
-        };
-        if queue.is_empty() && left < 5 {
-            // Aussetzer: Puffer vergrößern und neu sammeln
-            playing = false;
-            target = (target + 40 * MS).min(MAX);
-            calm = std::time::Instant::now();
-        } else if target > BASE && calm.elapsed() > Duration::from_secs(20) {
-            target -= 10 * MS;
-            calm = std::time::Instant::now();
+        if out.write(queue, &mut frames, g).is_err() {
+            return End::Reopen;
         }
     }
 }
@@ -564,24 +442,22 @@ mod wasapi {
             }
         }
 
-        /// Schreibt so viel wie Platz ist. Gibt zurück, wie viele Millisekunden danach noch im
-        /// Gerätepuffer liegen (0 = gleich ist Stille).
-        pub fn write(&self, queue: &mut VecDeque<i16>, gain: f32) -> Result<u32> {
+        /// Schreibt so viel wie Platz ist (`tmp`: Zwischenspeicher)
+        pub fn write(&self, queue: &mut puffer::Buffer, tmp: &mut Vec<[f32; 2]>, gain: f32) -> Result<()> {
             unsafe {
                 let padding = self.client.GetCurrentPadding()?;
-                let free = self.frames.saturating_sub(padding);
-                let n = free.min((queue.len() / 2) as u32);
-                let left_ms = (padding + n) * 1000 / RATE as u32;
-                if n == 0 {
-                    return Ok(left_ms);
+                // mindestens 1: ein leer gelaufenes Gerät ist nicht „unbekannt“
+                queue.pull(self.frames.saturating_sub(padding) as usize, padding.max(1) as usize, tmp);
+                if tmp.is_empty() {
+                    return Ok(());
                 }
+                let n = tmp.len() as u32;
                 let p = self.render.GetBuffer(n)? as *mut i16;
                 let out = std::slice::from_raw_parts_mut(p, n as usize * 2);
-                for (o, s) in out.iter_mut().zip(queue.drain(..n as usize * 2)) {
-                    *o = (s as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+                for (o, s) in out.iter_mut().zip(tmp.iter().flatten()) {
+                    *o = (s * gain * 32768.0).clamp(-32768.0, 32767.0) as i16;
                 }
-                self.render.ReleaseBuffer(n, 0)?;
-                Ok(left_ms)
+                self.render.ReleaseBuffer(n, 0)
             }
         }
     }

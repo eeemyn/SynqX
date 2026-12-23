@@ -300,6 +300,9 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
     }
 }
 
+/// So lange wartet ein neuer Nutzer, bis der Warte-Bildschirm die häufigsten Gründe nennt
+const FIRST_HINT: Duration = Duration::from_secs(45);
+
 /// Nach so vielen Zeichenfehlern in Folge wird die Grafik neu aufgebaut
 const RENDER_FAILS: u32 = 8;
 
@@ -578,14 +581,18 @@ struct Gfx {
     farbe: farbe::Farbe,
     width: u32,
     height: u32,
+    /// ohne Grafikkarte (nur wenn es beim Start nicht anders ging)
+    software: bool,
 }
 
 impl Gfx {
-    unsafe fn new(hwnd: HWND, width: u32, height: u32) -> Result<Self> {
+    /// `software`: ohne Grafikkarte zeichnen (virtuelle Maschine, fehlender Treiber). Nur als Ausweg beim Start:
+    /// Nach einem Treiber-Neustart würde die App sonst dauerhaft langsam bleiben.
+    unsafe fn new(hwnd: HWND, width: u32, height: u32, software: bool) -> Result<Self> {
         let mut d3d: Option<ID3D11Device> = None;
         D3D11CreateDevice(
             None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            if software { D3D_DRIVER_TYPE_WARP } else { D3D_DRIVER_TYPE_HARDWARE },
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             None,
@@ -594,7 +601,7 @@ impl Gfx {
             None,
             None,
         )?;
-        let d3d = d3d.unwrap();
+        let d3d = d3d.ok_or_else(|| Error::from(E_FAIL))?;
         let dxgi_device: IDXGIDevice = d3d.cast()?;
         if let Ok(d1) = d3d.cast::<IDXGIDevice1>() {
             // höchstens 1 Bild in der Warteschlange → geringe Verzögerung
@@ -642,6 +649,7 @@ impl Gfx {
             farbe: Default::default(),
             width: width.max(1),
             height: height.max(1),
+            software,
         };
         gfx.bind_target()?;
         Ok(gfx)
@@ -832,6 +840,8 @@ pub struct App {
     fx: FxSprings,
     /// Startzeit (Takt der Wellen auf dem Warte-Bildschirm)
     started: Instant,
+    /// noch nie ein iPhone/iPad verbunden und schon eine Weile gewartet: Tipp anzeigen
+    first_hint: bool,
     /// Windows erlaubt Animationen (Einstellungen → Bedienungshilfen)
     animate: bool,
     /// in dieser Verbindung kam schon Ton ohne Bild
@@ -910,6 +920,12 @@ pub struct App {
     client_name: Option<String>,
     connected: bool,
     problem: Option<String>,
+    /// Name, unter dem der Dienst sich zuletzt gemeldet hat (leer = noch nie)
+    shown_name: String,
+    /// nächstes Zeichen nicht ins Namensfeld übernehmen
+    skip_char: bool,
+    /// erste Hälfte eines Zeichens, das Windows in zwei Teilen schickt (Emoji)
+    half_char: Option<u16>,
     dirty: bool,
     /// sucht im Hintergrund nach Updates und installiert sie auf Wunsch
     update: update::Updater,
@@ -1034,10 +1050,16 @@ fn apply_language(settings: &Settings) {
 impl App {
     unsafe fn new(hwnd: HWND) -> Result<Self> {
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-        let gfx = Gfx::new(hwnd, 400, 800)?;
         let settings = Settings::load();
         apply_language(&settings);
         settings.log("Start");
+        let gfx = match Gfx::new(hwnd, 400, 800, false) {
+            Ok(g) => g,
+            Err(e) => {
+                settings.log(&format!("Keine nutzbare Grafikkarte ({e}), zeichne ohne sie"));
+                Gfx::new(hwnd, 400, 800, true)?
+            }
+        };
         {
             // Bildwiederholrate des Hauptmonitors (wichtig für gleichmäßiges Scrollen)
             let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
@@ -1089,6 +1111,7 @@ impl App {
             menu_was_open: false,
             fx: FxSprings::new(),
             started: Instant::now(),
+            first_hint: false,
             animate: window_animations(),
             audio_session: false,
             staging: None,
@@ -1142,6 +1165,9 @@ impl App {
             client_name: None,
             connected: false,
             problem: None,
+            shown_name: String::new(),
+            half_char: None,
+            skip_char: false,
             dirty: true,
             update: updater,
             public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1338,7 +1364,7 @@ impl App {
         self.settings.log("Grafik wird neu aufgebaut");
         self.gfx._target = None; // Fenster für die neue Darstellung freigeben
         let (w, h) = (self.gfx.width, self.gfx.height);
-        match Gfx::new(self.hwnd, w, h) {
+        match Gfx::new(self.hwnd, w, h, self.gfx.software) {
             Ok(g) => {
                 self.gfx = g;
                 self.color_failed = false;
@@ -1414,8 +1440,7 @@ impl App {
             let flags = if want_awake { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
             SetThreadExecutionState(flags);
         }
-        // Update-Setup läuft: App beenden, damit es die Dateien ersetzen kann
-        if self.update.installing() {
+        if self.update.done() {
             self.running = false;
             return Ok(());
         }
@@ -1479,6 +1504,8 @@ impl App {
                 250
             } else if self.pin.is_some() || self.pair_note.is_some() || self.banner.is_some() || (self.connected && self.video.is_none()) {
                 1000 // Warte-Bildschirm regelmäßig auffrischen (PIN, „nur Ton“)
+            } else if !self.first_hint && self.settings.last_model.is_none() {
+                FIRST_HINT.saturating_sub(self.started.elapsed()).as_millis() as u32 + 1
             } else {
                 INFINITE
             };
@@ -1540,6 +1567,11 @@ impl App {
         }
         if self.lost.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(if self.lost_android { 60 } else { 600 })) {
             self.lost = None;
+            self.dirty = true;
+        }
+        // Neuling, und nach einer Weile ist noch nichts verbunden: Tipp auf dem Warte-Bildschirm
+        if !self.first_hint && self.settings.last_model.is_none() && self.started.elapsed() >= FIRST_HINT {
+            self.first_hint = true;
             self.dirty = true;
         }
         let cable = kabel::switch();
@@ -1824,6 +1856,8 @@ impl App {
             let (w, h) = self.window_size_for(self.landscape);
             let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
             SetWindowPos(self.hwnd, None, cx - w / 2, cy - h / 2, w, h, SWP_NOZORDER)?;
+            self.apply_pending_resize()?;
+            return self.keep_reachable(); // der Monitor von vorher kann inzwischen abgesteckt sein
         } else {
             GetWindowRect(self.hwnd, &mut self.saved_rect)?;
             self.saved_pw = self.phone_w;
@@ -1840,14 +1874,19 @@ impl App {
     unsafe fn handle(&mut self, input: Input) -> Result<()> {
         match input {
             Input::MouseMove(x, y) => {
-                if (x, y) != self.mouse {
+                let moved = (x, y) != self.mouse;
+                if moved {
                     self.present_mouse_at = Instant::now();
                 }
                 self.mouse = (x, y);
                 self.hover = true;
                 let l = self.layout();
                 if let Some(m) = self.menu.as_mut() {
-                    m.hovered = l.menu_at(x, y);
+                    // Windows meldet die Maus auch, ohne dass sie sich bewegt: Tastatur-Auswahl dann behalten
+                    if moved || !m.focus {
+                        m.hovered = l.menu_at(x, y);
+                        m.focus = false;
+                    }
                 }
                 let b = l.button_at(x, y);
                 if b != self.tip.map(|(b, _)| b) {
@@ -1891,6 +1930,8 @@ impl App {
                     }
                 }
             }
+            // Eingabe-/Leertaste hat das Namensfeld gerade erst geöffnet: gehört nicht zum Namen
+            Input::Char(_) if std::mem::take(&mut self.skip_char) => {}
             Input::Char(c) => {
                 if let Some(m) = self.menu.as_mut().filter(|m| m.editing) {
                     match c {
@@ -1900,10 +1941,14 @@ impl App {
                         13 => self.finish_name_edit(true),
                         27 => self.finish_name_edit(false),
                         c if c >= 32 => {
-                            if let Some(ch) = char::from_u32(c as u32) {
-                                if m.name.chars().count() < 40 && ch != ',' {
-                                    m.name.push(ch);
-                                }
+                            // Emojis kommen in zwei Hälften: erst mit der zweiten ist das Zeichen vollständig
+                            let first = self.half_char.take();
+                            let whole = first.map_or([c, 0], |f| [f, c]);
+                            let units = &whole[..if first.is_some() { 2 } else { 1 }];
+                            match char::decode_utf16(units.iter().copied()).next() {
+                                Some(Ok(ch)) if ch != ',' && m.name.len() + ch.len_utf8() <= airplay::NAME_BYTES => m.name.push(ch),
+                                Some(Err(_)) if (0xD800..0xDC00).contains(&c) => self.half_char = Some(c),
+                                _ => {}
                             }
                         }
                         _ => {}
@@ -1919,12 +1964,17 @@ impl App {
             Input::Key(vk, mods, true) if (mods, vk) == self.settings.mini_key || (mods, vk) == self.settings.present_key => {}
             // Unterseite: Esc geht zurück zur Übersicht
             Input::Key(vk, _, _) if self.menu.as_ref().is_some_and(|m| m.page != 0 && m.page != ui::PAGE_SETUP) && VIRTUAL_KEY(vk) == VK_ESCAPE => {
-                self.menu_page(0)
+                let from = self.menu.as_ref().filter(|m| m.focus).map(|m| m.page);
+                self.menu_page(0);
+                if let Some(p) = from {
+                    self.focus_menu(Some(ui::MenuHit::Page(p)));
+                }
             }
             Input::Key(vk, _, _) if self.menu.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.close_menu(),
             Input::Key(vk, _, _) if self.pair_qr.is_some() && VIRTUAL_KEY(vk) == VK_ESCAPE => self.cancel_pairing(),
             Input::Key(vk, _, _) if self.mini && VIRTUAL_KEY(vk) == VK_ESCAPE => self.exit_mini()?,
             Input::Key(vk, _, _) if self.present && VIRTUAL_KEY(vk) == VK_ESCAPE => self.exit_present()?,
+            Input::Key(vk, mods, repeat) if self.menu.is_some() && self.menu_key(vk, mods, repeat)? => {}
             // eigenes Tastenkürzel für den Mini-Modus (in den Einstellungen änderbar)
             Input::Key(vk, mods, _) if (mods, vk) == self.settings.mini_key => self.toggle_mini()?,
             // eigenes Tastenkürzel für den Präsentationsmodus (in den Einstellungen änderbar)
@@ -1965,7 +2015,11 @@ impl App {
                 VK_0 | VK_NUMPAD0 => self.reset_size()?,
                 VK_F => self.fit_screen()?,
                 // öffnet/schließt das Menü: gehalten nur einmal
-                VK_OEM_COMMA if !repeat => self.press(Button::Settings)?,
+                VK_OEM_COMMA if !repeat => {
+                    self.press(Button::Settings)?;
+                    // mit der Tastatur geöffnet: gleich mit ihr weiter
+                    self.focus_menu(None);
+                }
                 // Strg + I: Leistungsanzeige, Strg + T: immer im Vordergrund (Umschalter: gehalten nur einmal)
                 VK_I if !repeat => self.toggle_perf_overlay(),
                 VK_T if !repeat => self.toggle_topmost(),
@@ -2195,10 +2249,15 @@ impl App {
             }
             Back => self.menu_page(0),
             Forget => {
-                let _ = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
-                self.settings.log("gekoppelte Geräte vergessen");
+                let gone = std::fs::remove_file(self.settings.dir.join("gekoppelte_iphones.txt"));
+                let ok = gone.as_ref().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |_| true);
+                self.settings.log(&format!("gekoppelte Geräte vergessen: {}", if ok { "ok".into() } else { format!("{gone:?}") }));
                 if let Some(m) = self.menu.as_mut() {
-                    m.note = tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection").into();
+                    m.note = if ok {
+                        tr("Erledigt: beim nächsten Verbinden wieder PIN", "Done: PIN will be asked again on next connection").into()
+                    } else {
+                        tr("Hat nicht geklappt, bitte noch einmal versuchen", "That did not work, please try again").into()
+                    };
                 }
             }
             OpenFile => {
@@ -2260,6 +2319,55 @@ impl App {
         Ok(())
     }
 
+    /// Tastatur auf eine Stelle im offenen Menü setzen (None = erste Zeile)
+    fn focus_menu(&mut self, hit: Option<ui::MenuHit>) {
+        let l = self.layout();
+        if let Some(m) = self.menu.as_mut() {
+            m.hovered = hit.or_else(|| l.menu_step_focus(None, &m.chosen, false));
+            m.focus = true;
+        }
+    }
+
+    /// Menü mit der Tastatur bedienen: Tab wählt, danach Pfeile, Eingabe und Leertaste. Ohne Tab behalten die
+    /// Tasten ihre übliche Bedeutung (Lautstärke, Pause). Gibt zurück, ob die Taste hier verbraucht wurde.
+    unsafe fn menu_key(&mut self, vk: u16, mods: u8, repeat: bool) -> Result<bool> {
+        let k = VIRTUAL_KEY(vk);
+        let Some(m) = self.menu.as_ref() else { return Ok(false) };
+        let (focus, now, page) = (m.focus, m.hovered, m.page);
+        if mods & (settings::MOD_CTRL | settings::MOD_ALT) != 0 || !(focus || k == VK_TAB) {
+            return Ok(false);
+        }
+        let l = self.layout();
+        match k {
+            VK_TAB | VK_UP | VK_DOWN => {
+                let back = k == VK_UP || k == VK_TAB && mods & settings::MOD_SHIFT != 0;
+                let next = l.menu_step_focus(now, &m.chosen, back);
+                self.focus_menu(next);
+            }
+            VK_LEFT | VK_RIGHT => {
+                if let Some(next) = now.and_then(|h| l.menu_side(h, k == VK_RIGHT)) {
+                    self.menu_press(next)?;
+                    self.focus_menu(Some(next));
+                }
+            }
+            VK_RETURN | VK_SPACE if !repeat => {
+                let Some(h) = now else { return Ok(true) };
+                self.menu_press(h)?;
+                self.skip_char = self.menu.as_ref().is_some_and(|m| m.editing);
+                // neue Seite oder neuer Schritt: oben weiter, beim Zurückgehen auf der Zeile, von der man kam
+                match self.menu.as_ref().map(|m| (m.page, m.hovered)) {
+                    Some((0, _)) if page != 0 => self.focus_menu(Some(ui::MenuHit::Page(page))),
+                    Some((ui::PAGE_SETUP, None)) => self.focus_menu(Some(ui::MenuHit::SetupNext)),
+                    Some((p, None)) if p != page => self.focus_menu(None),
+                    _ => {}
+                }
+            }
+            VK_RETURN | VK_SPACE => {}
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Im offenen Menü auf eine andere Seite blättern (mit Übergang)
     fn menu_page(&mut self, page: u8) {
         if let Some(m) = self.menu.as_mut().filter(|m| m.page != page) {
@@ -2290,6 +2398,7 @@ impl App {
             chosen: self.menu_chosen(),
             note: String::new(),
             hovered: None,
+            focus: false,
             page: 0,
             from: 0,
             mini_key: key_name(self.settings.mini_key),
@@ -2300,7 +2409,7 @@ impl App {
             net_ok: None,
             net_name: String::new(),
             fw_ok: None,
-            airplay_name: self.settings.name.clone(),
+            airplay_name: self.shown_name().into(),
             cable: kabel::switch(),
             android_paused: self.android.as_ref().is_some_and(|a| a.paused()),
         }
@@ -2530,6 +2639,7 @@ impl App {
         };
         SetWindowPos(self.hwnd, None, cx - w / 2, cy - h / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
         self.apply_pending_resize()?;
+        self.keep_reachable()?; // der Monitor von vorher kann inzwischen abgesteckt sein
         self.settings.log("Mini-Modus aus");
         self.dirty = true;
         Ok(())
@@ -2641,6 +2751,7 @@ impl App {
         };
         SetWindowPos(self.hwnd, None, cx - w / 2, cy - h / 2, w, h, SWP_NOZORDER)?;
         self.apply_pending_resize()?;
+        self.keep_reachable()?; // der Monitor von vorher kann inzwischen abgesteckt sein
         self.settings.log("Präsentationsmodus aus");
         self.dirty = true;
         Ok(())
@@ -3107,10 +3218,15 @@ impl App {
         Ok(())
     }
 
+    /// Name, unter dem der PC am iPhone steht: „SynqX (2)“, wenn ein anderer PC im Netz schon „SynqX“ heißt
+    fn shown_name(&self) -> &str {
+        if self.shown_name.is_empty() { &self.settings.name } else { &self.shown_name }
+    }
+
     /// Was der Warte-Bildschirm gerade zeigt (`audio_now`: es kommt gerade Ton an)
     fn wait_screen(&self, audio_now: bool) -> ui::Wait {
         use ui::{Wait, WaitIcon::*};
-        let name = &self.settings.name;
+        let name = self.shown_name();
         let en = english();
         let steps = vec![
             tr("Kontrollzentrum öffnen", "Open Control Center").to_string(),
@@ -3192,6 +3308,12 @@ impl App {
             );
         }
         match self.usb.get() {
+            // noch nie verbunden und es dauert: die zwei häufigsten Gründe nennen
+            Cable::None if self.first_hint && self.settings.last_model.is_none() => Wait::new(
+                Mirror,
+                tr("Warte auf Gerät …", "Waiting for device …"),
+                tr("Nicht in der Liste? Gerät und PC ins selbe Netz bringen und VPN ausschalten.", "Not in the list? Put device and PC on the same network and turn off any VPN."),
+            ),
             Cable::None => Wait::new(Mirror, tr("Warte auf Gerät …", "Waiting for device …"), ""),
             Cable::Ready => Wait::new(Usb, tr("USB-Kabel bereit", "USB cable ready"), tr("Das Bild kommt übers Kabel", "The picture comes over the cable")),
             // am Kabel, aber noch ohne Netzwerk darüber: sagen, was fehlt (WLAN geht trotzdem)
@@ -3747,7 +3869,14 @@ impl App {
                         }
                     }
                 }
-                airplay::Event::Ready(_) => self.problem = None,
+                airplay::Event::Ready(n) => {
+                    self.problem = None;
+                    self.shown_name = n;
+                    let shown = self.shown_name().to_string();
+                    if let Some(m) = self.menu.as_mut() {
+                        m.airplay_name = shown;
+                    }
+                }
                 airplay::Event::NeedH265 => {
                     // Das iPhone schickt kein H.264 (z. B. per USB-Kabel ab iOS 27), der Dienst bot H.265 nicht an:
                     // ohne Bild bricht das iPhone nach ~30 s ab. Gleich trennen und mit H.265 neu starten.

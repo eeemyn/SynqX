@@ -203,7 +203,7 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else { continue };
             let v = v.trim();
             match k.trim().to_lowercase().as_str() {
-                "name" if !v.is_empty() => s.name = v.chars().take(40).collect(),
+                "name" if !v.is_empty() => s.name = airplay::fit_name(v).into(),
                 "aufloesung" if v.eq_ignore_ascii_case("auto") => s.size = AUTO_SIZE,
                 "aufloesung" if v.eq_ignore_ascii_case("max") || v.eq_ignore_ascii_case("maximal") => s.size = AUTO_SIZE, // „Maximal“ gab es kurz in 1.2.0, iOS sendet trotzdem höchstens 2160 Zeilen
                 "aufloesung" => {

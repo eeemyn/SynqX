@@ -238,7 +238,7 @@ fn read_loop<R: Read>(r: R, on_event: &dyn Fn(Event), on_pcm: &dyn Fn(Vec<i16>),
         r.read_exact(&mut buf)?;
         match hdr[0] {
             1 => {
-                let mut parts = buf.split(|b| *b == 0).map(|s| String::from_utf8_lossy(s).into_owned());
+                let mut parts = buf.split(|b| *b == 0).map(clean_text);
                 let model = parts.next().unwrap_or_default();
                 let name = parts.next().unwrap_or_default();
                 let device_id = parts.next().unwrap_or_default();
@@ -338,6 +338,25 @@ pub fn backoff(n: u32) -> Duration {
     Duration::from_secs(secs.min(30))
 }
 
+/// So lang darf der Name in der Liste am iPhone sein (Bytes in UTF-8, wie in bridge.c). Mit einem längeren
+/// taucht der PC dort gar nicht auf; Umlaute zählen doppelt, Emojis vierfach.
+pub const NAME_BYTES: usize = 50;
+
+/// Name auf die erlaubte Länge kürzen, ohne ein Zeichen zu zerteilen
+pub fn fit_name(name: &str) -> &str {
+    let mut end = name.len().min(NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].trim_end()
+}
+
+/// Angabe eines Geräts über sich selbst (Name, Modell) in eine Zeile bringen: ohne Zeilenumbrüche und andere
+/// Steuerzeichen. Das Modell landet in `einstellungen.txt`, dort würde ein Umbruch eine weitere Einstellung ergeben.
+fn clean_text(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).chars().filter(|c| !c.is_control()).take(100).collect()
+}
+
 /// Sucht `airplay-bridge(.exe)`: neben der App, oder im Projektordner `bridge/build`
 /// (Linux: `bridge/build-unix` aus `paket/unix-bauen.sh`).
 pub fn find_bridge(exe_dir: &Path) -> Option<PathBuf> {
@@ -376,6 +395,41 @@ pub fn mask_pins(log: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Alles unkenntlich machen, was nicht in einen Fehlerbericht gehört: PIN, Gerätekennungen (MAC-Adressen, die
+/// hintere Hälfte) und der Benutzername in Pfaden. Berichte hängen Nutzer auch an öffentliche Meldungen an.
+pub fn mask_private(log: &[u8]) -> Vec<u8> {
+    let mut out = mask_pins(log);
+    let hex = |b: &[u8]| b.iter().all(u8::is_ascii_hexdigit);
+    let mut i = 0;
+    while i + 17 <= out.len() {
+        let w = &out[i..i + 17];
+        let sep = w[2];
+        let edge = |b: Option<&u8>| b.is_none_or(|b| !b.is_ascii_hexdigit() && *b != sep);
+        let mac = matches!(sep, b':' | b'-')
+            && (0..6).all(|k| hex(&w[k * 3..k * 3 + 2]) && (k == 5 || w[k * 3 + 2] == sep))
+            && edge(i.checked_sub(1).and_then(|j| out.get(j)))
+            && edge(out.get(i + 17));
+        if mac {
+            for k in 3..6 {
+                out[i + k * 3..i + k * 3 + 2].fill(b'*');
+            }
+            i += 17;
+        } else {
+            i += 1;
+        }
+    }
+    for start in [&b"\\Users\\"[..], b"/Users/", b"/home/"] {
+        let mut i = 0;
+        while let Some(at) = out[i..].windows(start.len()).position(|w| w.eq_ignore_ascii_case(start)) {
+            let from = i + at + start.len();
+            let len = out[from..].iter().position(|b| matches!(b, b'\\' | b'/' | b'\r' | b'\n' | b'"')).unwrap_or(out.len() - from);
+            out[from..from + len].fill(b'*');
+            i = from + len;
+        }
+    }
+    out
+}
+
 /// Sprache der Oberfläche (Deutsch oder Englisch), für alle Teile der App
 pub mod lang {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -403,6 +457,13 @@ pub mod lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geraetename_bleibt_eine_zeile() {
+        assert_eq!(clean_text("Emins iPhone 🎮".as_bytes()), "Emins iPhone 🎮");
+        assert_eq!(clean_text(b"iPhone18,1\r\npin=aus"), "iPhone18,1pin=aus");
+        assert_eq!(clean_text(&[b'a'; 500]).len(), 100);
+    }
 
     #[test]
     fn wartezeit_waechst() {
@@ -433,12 +494,33 @@ mod tests {
     }
 
     #[test]
+    fn name_passt_in_die_liste_am_iphone() {
+        assert_eq!(fit_name("SynqX"), "SynqX");
+        assert_eq!(fit_name(&"ü".repeat(40)), "ü".repeat(25));
+        assert_eq!(fit_name(&format!("{} 🎮", "a".repeat(46))), "a".repeat(46));
+        assert_eq!(fit_name(""), "");
+    }
+
+    #[test]
     fn pin_wird_unkenntlich() {
         let log = "[bridge 12:34:56.789] PIN: 4711\nBild 1170x2532, Port 7000\nENTER PIN = \"0815\"\nPIN an, H.265 an".as_bytes();
         let m = String::from_utf8(mask_pins(log)).unwrap();
         assert_eq!(m, "[bridge 12:34:56.789] PIN: ****\nBild 1170x2532, Port 7000\nENTER PIN = \"****\"\nPIN an, H.265 an");
         assert_eq!(mask_pins(b""), b"");
         assert_eq!(mask_pins(b"pin\n\n"), b"pin\n\n");
+    }
+
+    #[test]
+    fn privates_wird_unkenntlich() {
+        let m = |s: &str| String::from_utf8(mask_private(s.as_bytes())).unwrap();
+        assert_eq!(m("Gerät AA:bb:0C:11:22:33, PIN: 4711"), "Gerät AA:bb:0C:**:**:**, PIN: ****");
+        assert_eq!(m("12-34-56-78-9a-bc"), "12-34-56-**-**-**");
+        // Uhrzeiten, IPv6-Adressen und längere Kennungen bleiben lesbar
+        assert_eq!(m("12:34:56.789 fe80::1"), "12:34:56.789 fe80::1");
+        assert_eq!(m("00:11:22:33:44:55:66:77"), "00:11:22:33:44:55:66:77");
+        assert_eq!(m(r"--data C:\Users\Jo Li\AppData\x.txt"), r"--data C:\Users\*****\AppData\x.txt");
+        assert_eq!(m("/home/jo/.config\n/home/li"), "/home/**/.config\n/home/**");
+        assert_eq!(m(""), "");
     }
 
     #[test]

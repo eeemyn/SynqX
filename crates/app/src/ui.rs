@@ -1933,6 +1933,8 @@ pub struct MenuState {
     pub chosen: [u8; MENU_N],
     pub note: String,
     pub hovered: Option<MenuHit>,
+    /// `hovered` wurde mit der Tastatur gewählt (Rahmen zeigen, Pfeiltasten blättern im Menü)
+    pub focus: bool,
     /// 0 = Übersicht, 1 = Tastenkürzel, 2 = Einrichtungshilfe, 3..7 = Unterseiten (`PAGE_*`)
     pub page: u8,
     /// vorherige Seite (für den Übergang)
@@ -2395,6 +2397,58 @@ impl Layout {
 
     pub fn menu_at(&self, x: f32, y: f32) -> Option<MenuHit> {
         self.menu_items().into_iter().find(|(_, r)| inside(r, x, y)).map(|(h, _)| h)
+    }
+
+    /// Haltepunkte für die Tastatur von oben nach unten: jede Auswahl zählt einmal (bei der gewählten Option),
+    /// Zurück und Schließen kommen zuletzt
+    fn menu_stops(&self, chosen: &[u8; MENU_N]) -> Vec<MenuHit> {
+        let color = self.shape.model.and_then(|m| m.farben.iter().position(|f| self.shape.color.is_some_and(|c| c == *f))).unwrap_or(0) as u8;
+        let mut stops: Vec<MenuHit> = self
+            .menu_items()
+            .into_iter()
+            .map(|(h, _)| h)
+            .filter(|h| match *h {
+                MenuHit::Choice(row, opt) => opt == if chosen[row as usize] == 255 { 0 } else { chosen[row as usize] },
+                MenuHit::Color(c) => c == color,
+                _ => true,
+            })
+            .collect();
+        stops.sort_by_key(|h| match h {
+            MenuHit::SetupNext => 1,
+            MenuHit::SetupBack => 2,
+            MenuHit::Back => 3,
+            MenuHit::Close => 4,
+            _ => 0,
+        });
+        stops
+    }
+
+    /// Tab, Pfeil hoch/runter: nächster bzw. voriger Haltepunkt (am Ende wieder von vorn)
+    pub fn menu_step_focus(&self, now: Option<MenuHit>, chosen: &[u8; MENU_N], back: bool) -> Option<MenuHit> {
+        let stops = self.menu_stops(chosen);
+        // die Maus kann auf einer nicht gewählten Option stehen: dann zählt deren Zeile
+        let same = |a: MenuHit, b: MenuHit| match (a, b) {
+            (MenuHit::Choice(x, _), MenuHit::Choice(y, _)) => x == y,
+            (MenuHit::Color(_), MenuHit::Color(_)) => true,
+            _ => a == b,
+        };
+        let n = stops.len();
+        match now.and_then(|h| stops.iter().position(|s| same(*s, h))) {
+            Some(i) => stops.get(if back { (i + n - 1) % n } else { (i + 1) % n }).copied(),
+            None if back => stops.last().copied(),
+            None => stops.first().copied(),
+        }
+    }
+
+    /// Pfeil links/rechts: Nachbar in derselben Auswahl (None = am Rand oder keine Auswahl)
+    pub fn menu_side(&self, now: MenuHit, right: bool) -> Option<MenuHit> {
+        let step = |i: u8| if right { i.checked_add(1) } else { i.checked_sub(1) };
+        let next = match now {
+            MenuHit::Choice(row, opt) => MenuHit::Choice(row, step(opt)?),
+            MenuHit::Color(c) => MenuHit::Color(step(c)?),
+            _ => return None,
+        };
+        self.menu_items().iter().any(|(h, _)| *h == next).then_some(next)
     }
 }
 
@@ -2937,6 +2991,17 @@ unsafe fn draw_menu_inner(
                 text(dc, &body, t, rect(tl, r.top, tr_x, r.bottom), brush);
             }
         }
+    }
+    // mit der Tastatur gewählt: deutlicher Rahmen
+    if let Some((hit, r)) = geo.hits.iter().find(|(h, _)| m.focus && !m.editing && m.hovered == Some(*h)) {
+        let (o, rad) = match hit {
+            MenuHit::Close | MenuHit::Color(_) | MenuHit::SetupNext => (2.5 * u, (r.bottom - r.top) / 2.0 + 2.5 * u),
+            MenuHit::Choice(..) => (0.0, 7.0 * u),
+            MenuHit::Back | MenuHit::SetupBack => (0.0, 8.0 * u),
+            _ => (-1.5 * u, 10.5 * u),
+        };
+        brush.SetColor(&hex(0x64b5ff, 1.0));
+        dc.DrawRoundedRectangle(&rrect(r.left - o, r.top - o, r.right + o, r.bottom + o, rad), brush, 2.0 * u, None);
     }
     Ok(())
 }
@@ -3546,6 +3611,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn menue_ganz_mit_der_tastatur() {
+        let shape = Shape { aspect: 2.167, ..Shape::DEFAULT };
+        let (w, h) = Layout::window_size(1.0, 370.0, shape.ratio(), false);
+        let mut l = Layout::new(w, h, 1.0, 370.0, shape, false, false, false);
+        l.menu = true;
+        let mut chosen = [0u8; MENU_N];
+        chosen[0] = 2;
+        for page in PAGES.into_iter().chain([PAGE_SETUP]) {
+            l.menu_page = page;
+            let stops = l.menu_stops(&chosen);
+            // reihum erreicht man alles genau einmal, rückwärts genauso
+            let (mut a, mut b) = (None, None);
+            let mut fwd = vec![];
+            let mut rev = vec![];
+            for _ in 0..stops.len() {
+                a = l.menu_step_focus(a, &chosen, false);
+                b = l.menu_step_focus(b, &chosen, true);
+                fwd.push(a.unwrap());
+                rev.push(b.unwrap());
+            }
+            rev.reverse();
+            assert_eq!(fwd, stops);
+            assert_eq!(rev, stops);
+            for (hit, _) in l.menu_items() {
+                let ok = stops.contains(&hit) || matches!(hit, MenuHit::Choice(r, _) if stops.iter().any(|s| matches!(s, MenuHit::Choice(x, _) if *x == r)));
+                assert!(ok, "{hit:?} auf Seite {page} nicht erreichbar");
+            }
+            assert_eq!(stops.last(), Some(&MenuHit::Close));
+        }
+        l.menu_page = PAGE_PICTURE;
+        assert_eq!(l.menu_side(MenuHit::Choice(0, 2), true), None);
+        assert_eq!(l.menu_side(MenuHit::Choice(0, 2), false), Some(MenuHit::Choice(0, 1)));
+        assert_eq!(l.menu_side(MenuHit::Choice(0, 0), false), None);
+        assert_eq!(l.menu_side(MenuHit::Close, true), None);
     }
 
     #[test]

@@ -36,8 +36,10 @@ pub enum State {
     /// neue Version verfügbar: (Version, Download-Adresse)
     Available(String, String),
     Downloading(String),
-    /// Setup gestartet: App beendet sich
+    /// Setup läuft. Unter Windows fragt es erst nach der Erlaubnis; bis dahin läuft die App weiter
     Installing,
+    /// fertig: App beendet sich
+    Done,
     /// fehlgeschlagen: (Version, Download-Adresse) für einen neuen Versuch
     Failed(String, String),
 }
@@ -119,9 +121,9 @@ impl Updater {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Update läuft: App beenden, damit die Dateien ersetzt werden können
-    pub fn installing(&self) -> bool {
-        self.state() == State::Installing
+    /// Update ist eingespielt: App beenden, die neue Version startet von selbst
+    pub fn done(&self) -> bool {
+        self.state() == State::Done
     }
 
     /// Text des Update-Knopfs, falls einer gezeigt wird
@@ -131,7 +133,7 @@ impl Updater {
             State::Available(v, _) => Some(format!("Update auf {v} installieren")),
             State::Downloading(v) if english() => Some(format!("Downloading update {v} …")),
             State::Downloading(v) => Some(format!("Update {v} wird geladen …")),
-            State::Installing => Some(tr("Update wird installiert …", "Installing update …").into()),
+            State::Installing | State::Done => Some(tr("Update wird installiert …", "Installing update …").into()),
             State::Failed(..) => Some(tr("Update fehlgeschlagen – nochmal versuchen", "Update failed – try again").into()),
             State::None => None,
         }
@@ -148,18 +150,22 @@ impl Updater {
         (self.log)(&format!("Update {version} wird geladen"));
         let (state, log, wake) = (self.state.clone(), self.log.clone(), self.wake.clone());
         let _ = std::thread::Builder::new().name("update-laden".into()).spawn(move || {
-            let new = match download_and_run(&url) {
-                Ok(()) => {
-                    log("Update geprüft und gestartet");
-                    State::Installing
-                }
+            let set = |new: State| {
+                *state.lock().unwrap_or_else(|e| e.into_inner()) = new;
+                wake();
+            };
+            let started = || {
+                log("Update geprüft und gestartet");
+                set(State::Installing);
+            };
+            let new = match download_and_run(&url, &started) {
+                Ok(()) => State::Done,
                 Err(e) => {
                     log(&format!("Update fehlgeschlagen: {e}"));
                     State::Failed(version, url)
                 }
             };
-            *state.lock().unwrap_or_else(|e| e.into_inner()) = new;
-            wake();
+            set(new);
         });
     }
 }
@@ -167,7 +173,7 @@ impl Updater {
 /// Gefundenes Update anbieten, aber nie einen laufenden Download oder das Installieren überschreiben
 fn offer(state: &Shared, version: String, url: String) {
     let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-    if !matches!(*s, State::Downloading(_) | State::Installing) {
+    if !matches!(*s, State::Downloading(_) | State::Installing | State::Done) {
         *s = State::Available(version, url);
     }
 }
@@ -347,9 +353,12 @@ fn sha256(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
-/// Setup herunterladen, prüfen und still starten. Gibt erst zurück, wenn das Setup läuft.
+/// Setup herunterladen, prüfen und still ausführen. `started` meldet, dass es läuft.
+///
+/// Das Setup fragt zuerst nach der Erlaubnis (Benutzerkontensteuerung) und schließt die App selbst, bevor es
+/// Dateien ersetzt. Bis dahin läuft sie weiter: Lehnt man ab, ist sie noch da und bietet das Update wieder an.
 #[cfg(windows)]
-fn download_and_run(url: &str) -> Result<(), String> {
+fn download_and_run(url: &str, started: &dyn Fn()) -> Result<(), String> {
     if !allowed(url) {
         return Err("unerwartete Download-Adresse".into());
     }
@@ -369,11 +378,15 @@ fn download_and_run(url: &str) -> Result<(), String> {
         return Err(e);
     }
     // Still installieren; das Setup beendet die App, ersetzt alles und startet sie neu
-    Command::new(&file)
+    let mut setup = Command::new(&file)
         .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
         .spawn()
         .map_err(|e| format!("Setup startet nicht: {e}"))?;
-    Ok(())
+    started();
+    match setup.wait() {
+        Ok(end) if !end.success() => Err(format!("Setup abgebrochen ({end})")),
+        _ => Ok(()),
+    }
 }
 
 /// Datei herunterladen (mindestens `min` Bytes, sonst Fehler)
@@ -403,7 +416,7 @@ fn download(url: &str, file: &std::path::Path, min: u64) -> Result<(), String> {
 /// Linux: neues AppImage neben das laufende laden, austauschen und neu starten.
 /// Geht nur, wenn SynqX als AppImage läuft (Umgebungsvariable APPIMAGE).
 #[cfg(unix)]
-fn download_and_run(url: &str) -> Result<(), String> {
+fn download_and_run(url: &str, started: &dyn Fn()) -> Result<(), String> {
     let target = std::env::var_os("APPIMAGE")
         .map(PathBuf::from)
         .ok_or("SynqX läuft nicht als AppImage – bitte die neue Version von GitHub laden")?;
@@ -427,6 +440,7 @@ while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
         .arg(&target)
         .spawn()
         .map_err(|e| format!("Neustart nicht möglich: {e}"))?;
+    started();
     Ok(())
 }
 

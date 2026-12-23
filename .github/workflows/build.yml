@@ -100,6 +100,13 @@ jobs:
         shell: cmd
         run: python paket\dienst-pruefen.py paket\dist\airplay-bridge.exe
 
+      # Pairing like a real iPhone, and nobody gets in without the PIN
+      - name: Test (PIN protection)
+        shell: cmd
+        run: |
+          python -m pip install -q cryptography
+          python bridge\pin-pruefen.py paket\dist\airplay-bridge.exe
+
       # Unit tests of the Windows app (window logic, settings, updater, sound)
       - name: Tests (Windows parts)
         shell: cmd

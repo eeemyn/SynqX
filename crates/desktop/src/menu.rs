@@ -56,6 +56,9 @@ pub struct Info<'a> {
     pub present_key: String,
     /// Präsentationsmodus ist an (Zeile heißt dann „Präsentation beenden“)
     pub present_on: bool,
+    /// eingestellter Name
+    pub name: String,
+    /// Name, unter dem der PC am iPhone steht (weicht ab, wenn ein anderer PC genauso heißt)
     pub airplay_name: String,
     pub has_android: bool,
     /// Android wurde getrennt: Die Koppeln-Zeile heißt dann „Android wieder verbinden“
@@ -336,9 +339,12 @@ fn overview_page(ui: &mut Ui, m: &mut MenuState, info: &Info, acts: &mut Vec<Act
             if m.name.contains(',') {
                 m.name = m.name.replace(',', "");
             }
+            if m.name.len() > airplay::NAME_BYTES {
+                m.name = airplay::fit_name(&m.name).into();
+            }
             if r.lost_focus() {
                 let n = m.name.trim().to_string();
-                if !n.is_empty() && n != info.airplay_name {
+                if !n.is_empty() && n != info.name {
                     acts.push(Action::Name(n));
                 }
             }

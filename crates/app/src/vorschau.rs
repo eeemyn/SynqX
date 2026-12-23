@@ -158,6 +158,7 @@ fn menue(seite: u8, schritt: u8) -> MenuState {
         chosen: [0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1],
         note: String::new(),
         hovered: None,
+        focus: false,
         page: seite,
         from: seite,
         mini_key: "Strg + M".into(),
@@ -219,7 +220,8 @@ fn vorschau() {
         let weg = Wait::new(WaitIcon::Warning, "Verbindung verloren", "Galaxy S24 einstecken oder WLAN prüfen.\nSynqX verbindet sich dann von selbst.");
         let ton = Wait::new(WaitIcon::Audio, "Ton von Emins iPhone", "Es wird nur Ton übertragen");
         let android = Wait::new(WaitIcon::Android, "Android-Handy", "Bitte am Handy „USB-Debugging zulassen“ bestätigen");
-        for (name, w) in [("warten-netz", warnung), ("warten-usb", kabel), ("warten-stecker", stecker), ("warten-verloren", weg), ("warten-ton", ton), ("warten-android", android)] {
+        let tipp = Wait::new(WaitIcon::Mirror, "Warte auf Gerät …", "Nicht in der Liste? Gerät und PC ins selbe Netz bringen und VPN ausschalten.").with_steps(zustand(None, false).wait.steps);
+        for (name, w) in [("warten-tipp", tipp), ("warten-netz", warnung), ("warten-usb", kabel), ("warten-stecker", stecker), ("warten-verloren", weg), ("warten-ton", ton), ("warten-android", android)] {
             sichern(name, &l, &DrawState { wait: w.clone(), ..zustand(None, false) }, DUNKEL);
             // quer zusammen mit dem Update-Knopf: der engste Fall
             let mut lq = layout(1.5, 370.0, handy, true, None);
@@ -284,6 +286,11 @@ fn vorschau() {
             ("verbindung", menue(ui::PAGE_CONNECT, 0)),
             ("hilfe", menue(ui::PAGE_HELP, 0)),
         ];
+        // mit der Tastatur ausgewählte Zeilen
+        for (name, seite, hit) in [("tastatur-zeile", ui::PAGE_CONNECT, ui::MenuHit::Toggle(5)), ("tastatur-auswahl", ui::PAGE_PICTURE, ui::MenuHit::Choice(0, 0)), ("tastatur-farbe", 0, ui::MenuHit::Color(1))] {
+            let m = MenuState { hovered: Some(hit), focus: true, ..menue(seite, 0) };
+            sichern(name, &layout(1.5, 370.0, handy, false, Some(&m)), &zustand(Some(&m), false), DUNKEL);
+        }
         for (name, m) in &seiten {
             airplay::lang::set_english(true);
             let m = &MenuState { mini_key: "Ctrl + M".into(), present_key: "Ctrl + P".into(), ..m.clone() };

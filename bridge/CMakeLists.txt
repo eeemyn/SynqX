@@ -35,11 +35,31 @@ else()
   message(STATUS "FFmpeg: MSYS2-Paket (DLLs)")
 endif()
 find_package(OpenSSL REQUIRED)
+include(CheckFunctionExists)
 
-add_executable(airplay-bridge bridge.c)
+add_executable(airplay-bridge bridge.c pin_schutz.c uxplay_schutz.c)
 target_include_directories(airplay-bridge PRIVATE ${UXPLAY_DIR}/lib ${AV_INCLUDE_DIRS})
 target_link_libraries(airplay-bridge airplay ${AV_LIBS} OpenSSL::Crypto m)
+# UxPlay-Aufrufe, die über pin_schutz.c und uxplay_schutz.c laufen
+set(CMAKE_REQUIRED_LIBRARIES pthread)
+check_function_exists(pthread_cond_timedwait64 HAVE_TIMEDWAIT64)
+unset(CMAKE_REQUIRED_LIBRARIES)
+if(HAVE_TIMEDWAIT64)
+  set(TIMEDWAIT pthread_cond_timedwait64)
+  target_compile_definitions(airplay-bridge PRIVATE HAVE_TIMEDWAIT64)
+else()
+  set(TIMEDWAIT pthread_cond_timedwait)
+endif()
+foreach(f httpd_set_connection_type pairing_session_handshake pairing_session_finish pairing_session_destroy
+          srp_new_user srp_validate_proof srp_confirm_pair_setup
+          byteutils_get_int byteutils_get_int_be byteutils_get_short_be mirror_buffer_decrypt
+          raop_ntp_stop raop_ntp_destroy ${TIMEDWAIT})
+  target_link_options(airplay-bridge PRIVATE -Wl,--wrap=${f})
+endforeach()
 if(WIN32)
+  # UTF-8 für Pfade und Befehlszeile: Windows-Benutzernamen wie „Işık“ passen nicht in die alte Zeichentabelle
+  enable_language(RC)
+  target_sources(airplay-bridge PRIVATE bridge.rc)
   target_link_libraries(airplay-bridge ws2_32 iphlpapi bcrypt)
   target_link_options(airplay-bridge PRIVATE -static-libgcc)
 endif()

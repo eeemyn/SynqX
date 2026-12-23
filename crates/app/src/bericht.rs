@@ -4,7 +4,7 @@
 //! Enthalten: app.log, airplay.log (auch die älteren .alt.log), einstellungen.txt und info.txt
 //! (SynqX-Version, Windows-Version, Grafikkarte, Monitor, Netzwerk).
 //! NICHT enthalten: gekoppelte_iphones.txt und server.pem (Schlüssel, mit dem das iPhone den PC
-//! wiedererkennt) – die bleiben privat. Auch die PIN wird in den Protokollen unkenntlich gemacht.
+//! wiedererkennt) – die bleiben privat. PIN, MAC-Adressen und der Benutzername in Pfaden werden unkenntlich gemacht.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -167,14 +167,14 @@ pub fn create(data_dir: &Path, extra: &[String]) -> std::io::Result<PathBuf> {
     let mut entries = vec![("info.txt".to_string(), info.into_bytes())];
     for f in FILES {
         if let Ok(d) = fs::read(data_dir.join(f)) {
-            entries.push((f.to_string(), airplay::mask_pins(&d)));
+            entries.push((f.to_string(), airplay::mask_private(&d)));
         }
     }
     // Protokoll des Hilfsprogramms „Kabel ohne Hotspot“ (liegt neben seinem Programm, siehe crates/kabel)
     if let Some(dir) = std::env::var_os("ProgramFiles") {
         for f in ["kabel.log", "kabel.alt.log"] {
             if let Ok(d) = fs::read(Path::new(&dir).join("SynqX-Kabel").join(f)) {
-                entries.push((f.to_string(), d));
+                entries.push((f.to_string(), airplay::mask_private(&d)));
             }
         }
     }

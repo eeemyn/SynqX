@@ -117,6 +117,7 @@ struct mdnsd_s {
     HANDLE power_watch;       /* Meldung von Windows beim Einschlafen und Aufwachen */
 #endif
     uint64_t usb_asked;       /* letzte AirPlay-Frage über das USB-Kabel (0 = noch keine) */
+    int conflict;             /* ein anderer PC im Netz heißt genauso, dieser hier soll ausweichen */
     int hold;                 /* es wird gerade gespiegelt: im WLAN noch nicht abmelden */
     mdns_ask_t asks[MDNS_MAX_SERVED];
     struct { uint32_t addr; uint64_t at; } served[MDNS_MAX_SERVED];
@@ -260,8 +261,10 @@ static int mdns_put_name(mdns_packet_t *packet, const char *name)
         if (length > 63 || mdns_put_u8(packet, (unsigned int) length)) {
             return -1;
         }
-        if (mdns_put_bytes(packet, label, length)) {
-            return -1;
+        for (size_t i = 0; i < length; i++) {
+            if (mdns_put_u8(packet, label[i] == MDNSD_DOT ? '.' : (unsigned char) label[i])) {
+                return -1;
+            }
         }
         if (!dot) {
             break;
@@ -459,8 +462,9 @@ static int mdns_read_name(const unsigned char *packet, size_t packet_len,
         if (out + length >= name_len) {
             return -1;
         }
-        memcpy(name + out, packet + pos, length);
-        out += length;
+        for (unsigned int i = 0; i < length; i++) {
+            name[out++] = packet[pos + i] == '.' ? MDNSD_DOT : (char) packet[pos + i];
+        }
         pos += length;
     }
 
@@ -483,6 +487,13 @@ static int mdns_query_type_matches(uint16_t query_type, uint16_t record_type)
 {
     return query_type == record_type || query_type == DNS_TYPE_ANY;
 }
+
+#ifdef _WIN32
+static int mdns_is_virtual(const wchar_t *desc)
+{
+    return wcsstr(desc, L"Hyper-V") || wcsstr(desc, L"Virtual") || wcsstr(desc, L"WSL") || wcsstr(desc, L"vEthernet");
+}
+#endif
 
 static uint32_t mdns_get_default_ipv4(void)
 {
@@ -507,16 +518,13 @@ static uint32_t mdns_get_default_ipv4(void)
     }
     
     if (dwRetVal == NO_ERROR) {
-        PIP_ADAPTER_ADDRESSES pCurr = pAddresses;
-        while (pCurr) {
-            // Precise target filters to bypass the Hyper-V virtual adapter loopback capture
+        /* echte Karten zuerst, virtuelle nur, wenn es keine andere gibt (siehe mdns_scan_ipv4) */
+        for (int pass = 0; pass < 2 && !addr; pass++)
+        for (PIP_ADAPTER_ADDRESSES pCurr = pAddresses; pCurr; pCurr = pCurr->Next) {
             if (pCurr->OperStatus == IfOperStatusUp && 
                 pCurr->IfType != IF_TYPE_SOFTWARE_LOOPBACK &&
                 pCurr->FirstGatewayAddress != NULL && 
-                wcsstr(pCurr->Description, L"Hyper-V") == NULL &&
-                wcsstr(pCurr->Description, L"Virtual") == NULL &&
-                wcsstr(pCurr->Description, L"WSL") == NULL &&
-                wcsstr(pCurr->Description, L"vEthernet") == NULL) {
+                mdns_is_virtual(pCurr->Description) == pass) {
                 
                 if (pCurr->FirstUnicastAddress != NULL) {
                     struct sockaddr_in *sockaddr_ipv4 = (struct sockaddr_in *)pCurr->FirstUnicastAddress->Address.lpSockaddr;
@@ -524,7 +532,6 @@ static uint32_t mdns_get_default_ipv4(void)
                     break; 
                 }
             }
-            pCurr = pCurr->Next;
         }
     }
     free(pAddresses);
@@ -588,7 +595,7 @@ static int mdns_linux_usb(const char *name, uint32_t addr)
 }
 #endif
 
-/* Alle aktiven IPv4-Netzwerkkarten (ohne virtuelle Adapter) */
+/* Alle aktiven IPv4-Netzwerkkarten (virtuelle nur, wenn es keine echte mit Router gibt) */
 static int mdns_scan_ipv4(mdns_iface_t *out, int max)
 {
     int n = 0;
@@ -605,16 +612,22 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
         ret = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS,
                                    NULL, list, &buflen);
     }
+    /* Virtuelle Karten mit Router nur, wenn keine echte einen hat: Mit einem externen Hyper-V-Switch liegt die
+     * Adresse des PCs auf „vEthernet“ statt auf der echten Karte, und in einer virtuellen Maschine gibt es nur sie. */
+    int real = 0;
     if (ret == NO_ERROR) {
+        for (PIP_ADAPTER_ADDRESSES a = list; a; a = a->Next) {
+            real |= a->OperStatus == IfOperStatusUp && a->IfType != IF_TYPE_SOFTWARE_LOOPBACK &&
+                    a->FirstGatewayAddress != NULL && !mdns_is_virtual(a->Description);
+        }
         for (PIP_ADAPTER_ADDRESSES a = list; a && n < max; a = a->Next) {
             if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
                 continue;
             }
             int apple = wcsstr(a->Description, L"Apple Mobile Device") != NULL;
             int cable = a->IfType == IF_TYPE_ETHERNET_CSMACD && !wcsstr(a->Description, L"Bluetooth");
-            int virt = wcsstr(a->Description, L"Hyper-V") || wcsstr(a->Description, L"Virtual") ||
-                       wcsstr(a->Description, L"WSL") || wcsstr(a->Description, L"vEthernet");
-            int skip = virt || a->FirstGatewayAddress == NULL;
+            int virt = mdns_is_virtual(a->Description);
+            int skip = (virt && real) || a->FirstGatewayAddress == NULL;
             for (PIP_ADAPTER_UNICAST_ADDRESS u = a->FirstUnicastAddress; u && n < max; u = u->Next) {
                 struct sockaddr_in *sin = (struct sockaddr_in *) u->Address.lpSockaddr;
                 uint32_t host = ntohl(sin->sin_addr.s_addr);
@@ -626,7 +639,7 @@ static int mdns_scan_ipv4(mdns_iface_t *out, int max)
                     continue;
                 }
                 /* USB: Apples Treiber, sonst (anderer Treiber, z. B. NCM) am Hotspot-Netz erkannt */
-                int usb = apple || (cable && !skip && mdns_is_hotspot(sin->sin_addr.s_addr)) ||
+                int usb = apple || (cable && !virt && !skip && mdns_is_hotspot(sin->sin_addr.s_addr)) ||
                           /* ohne Hotspot: hat absichtlich kein Gateway */
                           (cable && !virt && mdns_is_kabel(sin->sin_addr.s_addr));
                 if (skip && !usb) {
@@ -1435,6 +1448,79 @@ static int mdns_question_matches_service(const mdnsd_t *mdnsd, const char *name,
     return 0;
 }
 
+/* Wert eines Eintrags („deviceid=…“) aus einem TXT-Datensatz. Rückgabe: Länge, 0 = nicht dabei */
+static size_t mdns_txt_value(const unsigned char *txt, size_t length, const char *key, char *out, size_t out_len)
+{
+    size_t key_len = strlen(key);
+
+    for (size_t pos = 0; pos < length; pos += 1 + txt[pos]) {
+        size_t n = txt[pos];
+        if (pos + 1 + n > length) {
+            break;
+        }
+        if (n > key_len && txt[pos + 1 + key_len] == '=' && !memcmp(txt + pos + 1, key, key_len)) {
+            n -= key_len + 1;
+            if (n >= out_len) {
+                break;
+            }
+            memcpy(out, txt + pos + 2 + key_len, n);
+            out[n] = '\0';
+            return n;
+        }
+    }
+    return 0;
+}
+
+/* Meldet sich ein anderer PC mit demselben Namen? Am iPhone stünde sonst nur ein Eintrag, und welcher PC sich
+ * meldet, wäre Zufall. Der mit der größeren Gerätekennung weicht aus, so tun es nie beide zugleich. Der andere
+ * kündigt sich noch einmal an, damit ein gerade erst gestarteter PC davon erfährt. */
+static void mdns_check_conflict(mdnsd_t *mdnsd, const unsigned char *bytes, size_t length)
+{
+    size_t offset = 12;
+    char name[MDNSD_MAX_NAME];
+    char own[32];
+    char other[32];
+    unsigned int questions = mdns_read_u16(bytes + 4);
+    unsigned int records = mdns_read_u16(bytes + 6) + mdns_read_u16(bytes + 8) + mdns_read_u16(bytes + 10);
+
+    MUTEX_LOCK(mdnsd->mutex);
+    if (!mdnsd->airplay.registered ||
+        !mdns_txt_value(mdnsd->airplay.txt.bytes, (size_t) mdnsd->airplay.txt.length, "deviceid", own, sizeof(own))) {
+        records = 0;
+    }
+    while (records && questions) {
+        if (mdns_read_name(bytes, length, &offset, name, sizeof(name))) {
+            records = 0;
+        }
+        offset += 4;
+        questions--;
+    }
+    for (; records; records--) {
+        uint16_t type;
+        size_t rdlength;
+
+        if (mdns_read_name(bytes, length, &offset, name, sizeof(name)) || offset + 10 > length) {
+            break;
+        }
+        type = mdns_read_u16(bytes + offset);
+        rdlength = mdns_read_u16(bytes + offset + 8);
+        offset += 10;
+        if (offset + rdlength > length) {
+            break;
+        }
+        if (type == DNS_TYPE_TXT && mdns_name_equals(name, mdnsd->airplay.name) &&
+            mdns_txt_value(bytes + offset, rdlength, "deviceid", other, sizeof(other)) && strcmp(own, other)) {
+            if (strcmp(own, other) > 0) {
+                mdnsd->conflict = 1;
+            } else if (mdnsd->announces_left == 0) {
+                mdns_schedule_announce(mdnsd);
+            }
+        }
+        offset += rdlength;
+    }
+    MUTEX_UNLOCK(mdnsd->mutex);
+}
+
 static void mdns_handle_query(mdnsd_t *mdnsd, const unsigned char *bytes,
                               size_t length, mdns_family_t family,
                               const void *from, int from_port)
@@ -1453,6 +1539,7 @@ static void mdns_handle_query(mdnsd_t *mdnsd, const unsigned char *bytes,
 
     flags = mdns_read_u16(bytes + 2);
     if (flags & 0x8000) {
+        mdns_check_conflict(mdnsd, bytes, length);
         return;
     }
 
@@ -1871,4 +1958,17 @@ void mdnsd_hold(int on)
     MUTEX_LOCK(the_mdnsd->mutex);
     the_mdnsd->hold = on;
     MUTEX_UNLOCK(the_mdnsd->mutex);
+}
+
+int mdnsd_conflict(void)
+{
+    int conflict = 0;
+
+    if (the_mdnsd) {
+        MUTEX_LOCK(the_mdnsd->mutex);
+        conflict = the_mdnsd->conflict;
+        the_mdnsd->conflict = 0;
+        MUTEX_UNLOCK(the_mdnsd->mutex);
+    }
+    return conflict;
 }

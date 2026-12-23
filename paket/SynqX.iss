@@ -2,7 +2,7 @@
 ; Wird von paket-bauen.bat aufgerufen. Ergebnis: paket\Ausgabe\SynqX-Setup-<Version>.exe
 
 #define AppName "SynqX"
-#define AppVersion "2.0.1"
+#define AppVersion "2.1.0"
 
 [Setup]
 AppId={{6C1E0B5A-3F2D-4E8B-9A41-1F0D7E2C5B93}
@@ -156,6 +156,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
+  // erst bitten, dann erzwingen: So räumt die App noch auf (Symbol im Infobereich, Verbindung zum Handy)
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/im SynqX.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Sleep(1500);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im SynqX.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im iPhoneSpiegel.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im airplay-bridge.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
