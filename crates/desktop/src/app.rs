@@ -475,7 +475,7 @@ impl App {
         player.set_volume(settings.volume);
         let start_shape = settings.last_model.clone().map(|id| model_shape(&id, &settings, Shape::DEFAULT.aspect)).unwrap_or(Shape::DEFAULT);
         let wake_ctx = ctx.clone();
-        let worker = video::Worker::start(move || wake_ctx.request_repaint());
+        let worker = video::Worker::start(settings.vivid, move || wake_ctx.request_repaint());
         let updater = {
             let dir = settings.dir.clone();
             let ctx = ctx.clone();
@@ -1298,6 +1298,7 @@ impl App {
         c[9] = self.settings.present_bg.min(2);
         c[10] = self.settings.perf_overlay as u8;
         c[11] = self.settings.topmost as u8;
+        c[12] = self.settings.vivid as u8;
         c
     }
 
@@ -1392,6 +1393,12 @@ impl App {
                     (11, o) => {
                         restart = false;
                         self.set_topmost(o == 1);
+                    }
+                    (12, o) => {
+                        // gilt ab dem nächsten Bild
+                        restart = false;
+                        self.settings.vivid = o == 1;
+                        self.worker.set_vivid(self.settings.vivid);
                     }
                     _ => restart = false,
                 }

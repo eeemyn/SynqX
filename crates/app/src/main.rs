@@ -18,6 +18,7 @@
 mod absturz;
 mod anim;
 mod bericht;
+mod farbe;
 mod kabel;
 mod leistung;
 mod modelle;
@@ -572,6 +573,8 @@ struct Gfx {
     /// Deckkraft des ganzen Fensters (nur während der Minimier-Animation gesetzt)
     effect: Option<IDCompositionEffectGroup>,
     dwrite: IDWriteFactory,
+    /// Farbtabelle für das gespiegelte Bild
+    farbe: farbe::Farbe,
     width: u32,
     height: u32,
 }
@@ -635,6 +638,7 @@ impl Gfx {
             visual,
             effect: None,
             dwrite,
+            farbe: Default::default(),
             width: width.max(1),
             height: height.max(1),
         };
@@ -912,6 +916,8 @@ pub struct App {
     public_net: netz::Shared,
     /// das iPhone sendet H.265
     stream_h265: bool,
+    /// Grafikkarte kann die Farbtabelle nicht anwenden: Bild unverändert zeigen
+    color_failed: bool,
     /// Bildgröße laut Videostrom (für den H.265-Decoder)
     stream_size: (u32, u32),
     /// H.265 ließ sich auf diesem PC nicht abspielen: bis zum Neustart nur noch H.264 anbieten
@@ -990,7 +996,12 @@ pub struct App {
 }
 
 struct Video {
+    /// das, was gezeichnet wird (mit angepassten Farben, sonst dasselbe wie `raw`)
     bitmap: ID2D1Bitmap1,
+    /// Bild vom Decoder, Farben unverändert
+    raw: ID2D1Bitmap1,
+    /// Farben sind Display P3 statt sRGB
+    p3: bool,
     texture: ID3D11Texture2D,
     width: u32,
     height: u32,
@@ -1134,6 +1145,7 @@ impl App {
             update: updater,
             public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
             stream_h265: false,
+            color_failed: false,
             stream_size: (0, 0),
             hevc_broken: false,
             bridge_h265: false,
@@ -1316,6 +1328,7 @@ impl App {
         match Gfx::new(self.hwnd, w, h) {
             Ok(g) => {
                 self.gfx = g;
+                self.color_failed = false;
                 // vorbereitetes Ausblenden gehört zum alten Gerät; hatte die Fensterprozedur schon ausgeblendet,
                 // gilt das Fenster als unsichtbar (wird gleich wieder eingeblendet)
                 RESTORE_FADE.with(|c| c.borrow_mut().take());
@@ -2092,6 +2105,13 @@ impl App {
                         restart = false;
                         self.set_topmost(o == 1);
                     }
+                    (12, o) => {
+                        restart = false;
+                        self.settings.vivid = o == 1;
+                        self.color_failed = false;
+                        self.update_colors();
+                        self.dirty = true;
+                    }
                     (6, o) => {
                         restart = false;
                         self.settings.updates = o == 0;
@@ -2280,6 +2300,7 @@ impl App {
         c[9] = self.settings.present_bg.min(2);
         c[10] = self.settings.perf_overlay as u8;
         c[11] = self.settings.topmost as u8;
+        c[12] = self.settings.vivid as u8;
         c
     }
 
@@ -3533,8 +3554,9 @@ impl App {
             ..Default::default()
         };
         let bitmap = self.gfx.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
-        let (width, height) = (v.width, v.height);
-        self.video = Some(Video { bitmap, texture: frozen, width, height });
+        let (width, height, p3) = (v.width, v.height, v.p3);
+        self.video = Some(Video { bitmap: bitmap.clone(), raw: bitmap, p3, texture: frozen, width, height });
+        self.update_colors();
         Ok(())
     }
 
@@ -3869,6 +3891,23 @@ impl App {
         Ok(!self.paused)
     }
 
+    /// Farben des aktuellen Bildes anpassen (nach jedem neuen Bild und nach dem Umschalten in den Einstellungen).
+    /// Klappt es nicht, bleibt das Bild unverändert sichtbar.
+    unsafe fn update_colors(&mut self) {
+        let Some(v) = self.video.as_mut() else { return };
+        let look = decoder::Look { vivid: self.settings.vivid && !self.color_failed, p3: v.p3 && !self.color_failed };
+        match self.gfx.farbe.apply(&self.gfx.dc, &v.raw, v.width, v.height, look) {
+            Ok(b) => v.bitmap = b,
+            Err(e) => {
+                v.bitmap = v.raw.clone();
+                if !self.device_lost() {
+                    self.color_failed = true;
+                    self.settings.log(&format!("Farben anpassen geht nicht, Bild bleibt unverändert: {e}"));
+                }
+            }
+        }
+    }
+
     unsafe fn show_frame(&mut self, f: decoder::Frame) -> Result<()> {
         if self.paused && self.video.is_some() {
             return Ok(()); // Pause: letztes Bild stehen lassen
@@ -3887,8 +3926,9 @@ impl App {
                 ..Default::default()
             };
             let bitmap = self.gfx.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
-            self.video = Some(Video { bitmap, texture: f.texture.clone(), width: f.width, height: f.height });
+            self.video = Some(Video { bitmap: bitmap.clone(), raw: bitmap, p3: f.p3, texture: f.texture.clone(), width: f.width, height: f.height });
         }
+        self.update_colors();
         // Lage und Form aus dem Bild ableiten.
         // Nur ein Hochformat-Bild verrät die echte Bildschirmform des iPhones. Ein Querformat-Bild
         // zählt nur dann als „Handy gedreht“, wenn es dieselbe Form hat. Andere Querformate
@@ -3898,6 +3938,9 @@ impl App {
         if self.last_size != (f.width, f.height) {
             self.last_size = (f.width, f.height);
             self.settings.log(&format!("Bildgröße {}x{} (Form {:.3}, Rahmen {:.3})", f.width, f.height, aspect, self.shape.aspect));
+            if let Some(d) = &self.decoder {
+                self.settings.log(&format!("Farben im Video: {}", d.colors()));
+            }
         }
         let faltbar = self.shape.model.and_then(|m| m.innen.map(|i| (m.aussen.aspect(), i.aspect())));
         if let Some((ao, ai)) = faltbar {

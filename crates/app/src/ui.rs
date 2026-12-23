@@ -1796,7 +1796,7 @@ pub enum MenuHit {
 }
 
 /// Anzahl der Zeilen mit Auswahlknöpfen (die ersten 9 kommen aus `Settings::menu_choices`)
-pub const MENU_N: usize = 12;
+pub const MENU_N: usize = 13;
 
 /// Zeilen mit Auswahlknöpfen (Deutsch / Englisch)
 const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
@@ -1812,6 +1812,7 @@ const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
     ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
     ("Leistungsanzeige", &["Aus", "An"]),
     ("Immer im Vordergrund", &["Aus", "An"]),
+    ("Kräftige Farben", &["Aus", "An"]),
 ];
 const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
@@ -1826,6 +1827,7 @@ const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Presentation background", &["Dark", "SynqX", "Black"]),
     ("Performance overlay", &["Off", "On"]),
     ("Always on top", &["Off", "On"]),
+    ("Vivid colors", &["Off", "On"]),
 ];
 
 pub fn menu_rows() -> &'static [(&'static str, &'static [&'static str]); MENU_N] {
@@ -1983,6 +1985,7 @@ fn page_blocks(page: u8) -> &'static [Block] {
             Seg(7),
             Header("Wiedergabe", "Playback"),
             Seg(2),
+            Toggle(12),
             Toggle(10),
         ],
         PAGE_WINDOW => &[
@@ -2050,6 +2053,7 @@ pub fn toggle_info(row: u8) -> (&'static str, bool) {
         5 => (tr("PIN beim ersten Verbinden", "PIN on first connection"), true),
         10 => (tr("Leistungsanzeige", "Performance overlay"), false),
         11 => (tr("Immer im Vordergrund", "Always on top"), false),
+        12 => (tr("Kräftige Farben", "Vivid colors"), false),
         _ => (tr("Nach Updates suchen", "Check for updates"), true),
     }
 }
@@ -3422,7 +3426,7 @@ mod tests {
         for p in &PAGES[1..] {
             assert!(page_blocks(0).contains(&Block::Nav(*p)), "Seite {p} nicht erreichbar");
         }
-        for row in [10u8, 11] {
+        for row in [10u8, 11, 12] {
             assert_eq!(menu_rows()[row as usize].1.len(), 2);
             assert!(!toggle_info(row).1);
         }

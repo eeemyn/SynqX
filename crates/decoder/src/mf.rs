@@ -22,9 +22,6 @@ pub struct Frame {
     pub p3: bool,
 }
 
-/// `MFVideoPrimaries_Display_P3` (fehlt noch im windows-Crate)
-const DISPLAY_P3: i32 = 13;
-
 /// Farbangaben des Videostroms
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
@@ -235,7 +232,7 @@ impl Decoder {
         self.colors = Colors {
             full_range: range == MFNominalRange_0_255.0 || (range != MFNominalRange_16_235.0 && self.hevc),
             bt601: info(&MF_MT_YUV_MATRIX) == MFVideoTransferMatrix_BT601.0,
-            p3: [MFVideoPrimaries_DCI_P3.0, DISPLAY_P3].contains(&info(&MF_MT_VIDEO_PRIMARIES)),
+            p3: self.colors.p3, // steht nur im Videostrom, siehe `decode`
         };
         let info = self.mft.GetOutputStreamInfo(0)?;
         self.out_size = info.cbSize;
@@ -248,6 +245,11 @@ impl Decoder {
     /// Eine Zugriffseinheit (ein Bild, Annex B) dekodieren.
     /// Gibt das neueste fertige Bild zurück (oder None, wenn noch keins fertig ist).
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<Frame>> {
+        if self.hevc {
+            if let Some(p) = crate::hevc_sps::primaries(data) {
+                self.colors.p3 = matches!(p, 11 | 12);
+            }
+        }
         unsafe {
             let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
             let mut ptr = std::ptr::null_mut();

@@ -112,7 +112,7 @@ fn fx(menue: bool) -> Fx {
         menu: menue as u8 as f32,
         video_in: 1.0,
         intro: 1.0,
-        seg: [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        seg: [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0],
         tip: 0.0,
         page: 1.0,
         pulse: 1.0,
@@ -155,7 +155,7 @@ fn menue(seite: u8, schritt: u8) -> MenuState {
     MenuState {
         name: "SynqX".into(),
         editing: false,
-        chosen: [0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1],
+        chosen: [0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 1],
         note: String::new(),
         hovered: None,
         page: seite,
