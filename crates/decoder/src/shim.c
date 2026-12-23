@@ -147,7 +147,10 @@ int synqx_dec_rgba(synqx_dec *d, const uint8_t **out, int *w, int *h, char *err,
     }
     int fw = src->width, fh = src->height;
     /* sichtbarer Bereich (Crop aus dem SPS ist schon angewendet) */
-    int range = src->color_range == AVCOL_RANGE_MPEG ? 0 : 1; /* iPhone: Vollbereich */
+    /* Das iPhone gibt „Vollbereich“ (0-255) im Video an. Ohne Angabe gilt bei H.264 laut Norm 16-235 (manche
+     * Android-Handys), sonst wirkt das Bild flach und grau; H.265 kommt nur vom iPhone, dort Vollbereich. */
+    int range = src->color_range == AVCOL_RANGE_JPEG
+             || (src->color_range == AVCOL_RANGE_UNSPECIFIED && d->ctx->codec_id == AV_CODEC_ID_HEVC);
     int space = src->colorspace == AVCOL_SPC_BT470BG || src->colorspace == AVCOL_SPC_SMPTE170M ? SWS_CS_ITU601 : SWS_CS_ITU709;
     if (!d->sws || d->sws_w != fw || d->sws_h != fh || d->sws_fmt != src->format || d->sws_range != range || d->sws_space != space) {
         if (d->sws) sws_freeContext(d->sws);
@@ -181,6 +184,11 @@ int synqx_dec_rgba(synqx_dec *d, const uint8_t **out, int *w, int *h, char *err,
     *w = fw;
     *h = fh;
     return 1;
+}
+
+/* Sind die Grundfarben des neuesten Bildes Display P3 statt sRGB? */
+int synqx_dec_p3(const synqx_dec *d) {
+    return d && d->have_last && (d->last->color_primaries == AVCOL_PRI_SMPTE432 || d->last->color_primaries == AVCOL_PRI_SMPTE431);
 }
 
 /* Kann diese FFmpeg-Version H.265? (fest eingebaut, also immer ja) */

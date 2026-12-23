@@ -2,6 +2,14 @@
 
 ## 2.0.1
 **English**
+- **Device frames closer to the real thing:** buttons, Dynamic Island, notch, camera and corner shape now follow Apple's
+  own dimensional drawings for each model (iPhone 12 and later, SE, iPhone Duo and current iPads). Before, all models
+  shared the same button positions. The corners have Apple's continuous curve instead of plain quarter circles.
+- **Thinner colored edge:** the metal rim is about a third slimmer and has a contour and a light edge like real metal.
+- **Sharper frames:** all straight edges of frame and picture sit exactly on whole screen pixels and no longer look soft.
+- New details: camera lens, earpiece, antenna lines, flush Camera Control, Home button in real size.
+- **Fit to screen (Ctrl + F) makes the device larger:** its bottom edge now ends just above the taskbar. Resizing with
+  Ctrl + mouse wheel goes up to the same size.
 - **Cable without hotspot connects much faster:** Windows no longer checks the cable address for duplicates first (about
   3 seconds), and devices that are already set up are no longer kept waiting for a fixed time.
 - **The PC shows up on the iPhone and iPad sooner:** network changes are noticed at once instead of once a second, and the
@@ -10,8 +18,23 @@
   crash the service is back within half a second, and a frozen one is noticed after 15 instead of 30 seconds.
 - **Android is recognized the moment it is plugged in** or USB debugging is allowed. Paired phones on the Wi-Fi are found
   faster too.
+- **New: vivid colors (on by default).** The mirrored picture looks less dull on normal monitors: pale colors become
+  stronger with slightly more contrast, while gray, white, already strong colors and skin tones stay natural. Turn it off
+  under Settings → Picture to see exactly what the device sends.
+- Android phones that do not state their brightness range no longer look gray and washed out; the older BT.601 color
+  format is converted correctly.
+- H.265 in Display P3 is converted to the monitor's colors instead of looking pale.
 
 **Deutsch**
+- **Geräterahmen näher am Original:** Tasten, Dynamic Island, Notch, Kamera und Eckform folgen jetzt je Modell Apples
+  eigenen Maßzeichnungen (iPhone 12 und neuer, SE, iPhone Duo und aktuelle iPads). Vorher hatten alle Modelle dieselben
+  Tastenpositionen. Die Ecken haben Apples stetige Rundung statt einfacher Viertelkreise.
+- **Dünnerer farbiger Rand:** Die Metallkante ist rund ein Drittel schmaler und hat Kontur und Lichtkante wie echtes Metall.
+- **Schärfere Rahmen:** Alle geraden Kanten von Rahmen und Bild liegen genau auf ganzen Bildschirmpixeln und wirken
+  nicht mehr weich.
+- Neue Details: Kameralinse, Hörer, Antennenstreifen, bündige Kamerasteuerung, Home-Taste in echter Größe.
+- **An Bildschirm anpassen (Strg + F) macht das Gerät größer:** Der untere Rand endet jetzt knapp über der Taskleiste.
+  Mit Strg + Mausrad geht es bis zur gleichen Größe.
 - **Kabel ohne Hotspot verbindet deutlich schneller:** Windows prüft die Adresse am Kabel nicht mehr erst auf Doppelte
   (rund 3 Sekunden), und schon eingerichtete Geräte warten nicht mehr eine feste Zeit.
 - **Der PC taucht am iPhone und iPad früher auf:** Änderungen am Netzwerk werden sofort statt im Sekundentakt bemerkt, und
@@ -20,6 +43,12 @@
   Absturz ist der Dienst nach einer halben Sekunde zurück, ein Hänger fällt nach 15 statt 30 Sekunden auf.
 - **Android wird im Moment des Ansteckens erkannt**, ebenso sobald USB-Debugging erlaubt ist. Gekoppelte Handys im WLAN
   werden auch schneller gefunden.
+- **Neu: Kräftige Farben (standardmäßig an).** Das gespiegelte Bild wirkt auf normalen Monitoren weniger trüb: Blasse
+  Farben werden kräftiger, dazu etwas mehr Kontrast. Grau, Weiß, schon kräftige Farben und Hauttöne bleiben natürlich.
+  Unter Einstellungen → Bild abschaltbar, dann siehst du genau das, was das Gerät sendet.
+- Android-Handys, die ihren Helligkeitsbereich nicht angeben, wirken nicht mehr grau und ausgewaschen; das ältere
+  Farbformat BT.601 wird richtig umgerechnet.
+- H.265 in Display P3 wird in die Farben des Monitors umgerechnet und wirkt nicht mehr blass.
 
 ## 2.0.0
 **English**

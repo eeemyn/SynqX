@@ -18,6 +18,31 @@ pub struct Frame {
     pub texture: ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
+    /// Farben sind Display P3 statt sRGB (siehe `Look::p3`)
+    pub p3: bool,
+}
+
+/// Farbangaben des Videostroms
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Colors {
+    /// Helligkeit nutzt 0–255 (iPhone-Spiegelung), sonst 16–235
+    pub full_range: bool,
+    /// Umrechnung nach BT.601 statt BT.709 (manche Android-Encoder)
+    pub bt601: bool,
+    /// Grundfarben Display P3 statt sRGB
+    pub p3: bool,
+}
+
+impl std::fmt::Display for Colors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}, {}, {}",
+            if self.p3 { "Display P3" } else { "sRGB" },
+            if self.bt601 { "BT.601" } else { "BT.709" },
+            if self.full_range { "Bereich 0–255" } else { "Bereich 16–235" }
+        )
+    }
 }
 
 struct Processor {
@@ -45,8 +70,7 @@ pub struct Decoder {
     /// Ersatz bei Software-Dekodierung (Bild liegt im Speicher)
     upload: Option<(ID3D11Texture2D, u32, u32)>,
     time: i64,
-    /// Farbbereich des Videos: true = 0–255 (iPhone-Spiegelung), false = 16–235
-    full_range: bool,
+    colors: Colors,
     hevc: bool,
 }
 
@@ -147,7 +171,7 @@ impl Decoder {
                 proc_: None,
                 upload: None,
                 time: 0,
-                full_range: true,
+                colors: Colors { full_range: true, bt601: false, p3: false },
                 hevc,
             };
             dec.negotiate_output()?;
@@ -163,6 +187,11 @@ impl Decoder {
 
     pub fn is_hevc(&self) -> bool {
         self.hevc
+    }
+
+    /// Farbangaben des laufenden Videos (gültig ab dem ersten Bild)
+    pub fn colors(&self) -> Colors {
+        self.colors
     }
 
     unsafe fn negotiate_output(&mut self) -> Result<()> {
@@ -195,10 +224,15 @@ impl Decoder {
         }
         self.width = w;
         self.height = h;
-        // Das iPhone sendet „Vollbereich“ (0–255, BT.709). Falsch eingestellt wirkt das Bild zu kontrastreich.
-        self.full_range = match cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) {
-            Ok(v) => v != MFNominalRange_16_235.0 as u32,
-            Err(_) => true,
+        // Das iPhone sendet „Vollbereich“ (0–255, BT.709) und gibt das im Video an. Falsch eingestellt wirkt das
+        // Bild zu kontrastreich, andersherum flach und grau. Ohne Angabe gilt bei H.264 laut Norm 16–235
+        // (manche Android-Handys); H.265 kommt nur vom iPhone, dort Vollbereich.
+        let info = |key| cur.GetUINT32(key).map(|v| v as i32).unwrap_or(0);
+        let range = info(&MF_MT_VIDEO_NOMINAL_RANGE);
+        self.colors = Colors {
+            full_range: range == MFNominalRange_0_255.0 || (range != MFNominalRange_16_235.0 && self.hevc),
+            bt601: info(&MF_MT_YUV_MATRIX) == MFVideoTransferMatrix_BT601.0,
+            p3: self.colors.p3, // steht nur im Videostrom, siehe `decode`
         };
         let info = self.mft.GetOutputStreamInfo(0)?;
         self.out_size = info.cbSize;
@@ -211,6 +245,11 @@ impl Decoder {
     /// Eine Zugriffseinheit (ein Bild, Annex B) dekodieren.
     /// Gibt das neueste fertige Bild zurück (oder None, wenn noch keins fertig ist).
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<Frame>> {
+        if self.hevc {
+            if let Some(p) = crate::hevc_sps::primaries(data) {
+                self.colors.p3 = matches!(p, 11 | 12);
+            }
+        }
         unsafe {
             let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
             let mut ptr = std::ptr::null_mut();
@@ -314,14 +353,15 @@ impl Decoder {
             pInputSurface: ManuallyDrop::new(in_view),
             ..Default::default()
         }];
-        // Eingang: YCbCr BT.709; Bereich 0–255 (Bits 4–5 = 2) oder 16–235 (= 1)
-        let range = if self.full_range { 2 } else { 1 };
-        let input_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (1 << 2) | (range << 4) };
+        // Eingang: YCbCr BT.709 (Bit 2) oder BT.601; Bereich 0–255 (Bits 4–5 = 2) oder 16–235 (= 1)
+        let range = if self.colors.full_range { 2 } else { 1 };
+        let matrix = if self.colors.bt601 { 0 } else { 1 };
+        let input_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (matrix << 2) | (range << 4) };
         self.video_context.VideoProcessorSetStreamColorSpace(&p.processor, 0, &input_cs);
         let r = self.video_context.VideoProcessorBlt(&p.processor, &p.out_view, 0, &stream);
         ManuallyDrop::drop(&mut stream[0].pInputSurface);
         r?;
-        Ok(Some(Frame { texture: p.out.clone(), width: self.width, height: self.height }))
+        Ok(Some(Frame { texture: p.out.clone(), width: self.width, height: self.height, p3: self.colors.p3 }))
     }
 
     unsafe fn ensure_processor(&mut self, in_w: u32, in_h: u32) -> Result<()> {
@@ -417,5 +457,138 @@ impl Drop for Decoder {
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D::*;
+
+    /// Testvideos aus `tests/farben`: 320 x 320, 8 Farbfelder (4 oben, 4 unten), 3 Bilder
+    const FARBEN: [[u8; 3]; 8] = [
+        [0, 0, 0],
+        [255, 255, 255],
+        [128, 128, 128],
+        [40, 40, 42],
+        [200, 40, 40],
+        [40, 180, 70],
+        [30, 90, 220],
+        [230, 190, 150],
+    ];
+
+    unsafe fn device(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+        let mut d = None;
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut d), None, None)?;
+        d.ok_or_else(|| Error::from(E_FAIL))
+    }
+
+    /// Mittelpunkte der 8 Farbfelder aus dem fertigen Bild lesen
+    unsafe fn read(dev: &ID3D11Device, f: &Frame) -> Result<Vec<[u8; 3]>> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        f.texture.GetDesc(&mut desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut st = None;
+        dev.CreateTexture2D(&desc, None, Some(&mut st))?;
+        let st = st.unwrap();
+        let ctx = dev.GetImmediateContext()?;
+        ctx.CopyResource(&st, &f.texture);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        let out = (0..8usize)
+            .map(|i| {
+                let (x, y) = ((i % 4) * 80 + 40, (i / 4) * 160 + 80);
+                let p = (m.pData as *const u8).add(y * m.RowPitch as usize + x * 4);
+                [*p.add(2), *p.add(1), *p]
+            })
+            .collect();
+        ctx.Unmap(&st, 0);
+        Ok(out)
+    }
+
+    /// Misst die ganze Kette Decoder → Videoprozessor mit bekannten Farben. Braucht eine Grafikkarte mit
+    /// Videoprozessor; ohne (z. B. auf GitHub) wird der Test übersprungen.
+    #[test]
+    fn farben_stimmen_nach_dem_dekodieren() {
+        let videos: [(&str, &[u8], bool, Colors); 6] = [
+            ("H.264 Vollbereich", include_bytes!("../tests/farben/h264-voll.h264"), false, Colors { full_range: true, bt601: false, p3: false }),
+            ("H.264 begrenzt", include_bytes!("../tests/farben/h264-begrenzt.h264"), false, Colors { full_range: false, bt601: false, p3: false }),
+            ("H.264 BT.601", include_bytes!("../tests/farben/h264-601.h264"), false, Colors { full_range: false, bt601: true, p3: false }),
+            ("H.264 ohne Angabe", include_bytes!("../tests/farben/h264-ohne-angabe.h264"), false, Colors { full_range: false, bt601: false, p3: false }),
+            ("H.265 Vollbereich", include_bytes!("../tests/farben/h265-voll.h265"), true, Colors { full_range: true, bt601: false, p3: false }),
+            ("H.265 Display P3", include_bytes!("../tests/farben/h265-p3.h265"), true, Colors { full_range: true, bt601: false, p3: true }),
+        ];
+        unsafe {
+            startup().unwrap();
+            let dev = match device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP)) {
+                Ok(d) if d.cast::<ID3D11VideoDevice>().is_ok() => d,
+                _ => return println!("übersprungen: keine Grafikkarte mit Videoprozessor"),
+            };
+            let mut wrong = Vec::new();
+            for (name, data, hevc, soll) in videos {
+                if hevc && !hevc_available() {
+                    println!("{name}: übersprungen (keine HEVC-Erweiterung)");
+                    continue;
+                }
+                let mut dec = match Decoder::new(&dev, hevc, (320, 320)) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        println!("{name}: übersprungen, Decoder startet nicht: {e}");
+                        continue;
+                    }
+                };
+                let mut frame = None;
+                for unit in units(data, hevc) {
+                    match dec.decode(unit) {
+                        Ok(Some(f)) => frame = Some(f),
+                        Ok(None) => {}
+                        Err(e) => println!("{name}: {e}"),
+                    }
+                }
+                let Some(f) = frame else {
+                    println!("{name}: übersprungen, kein Bild (Grafikkarte: {})", dec.hardware());
+                    continue;
+                };
+                let got = read(&dev, &f).unwrap();
+                println!("{name}: {} (Grafikkarte: {})\n  {got:?}", dec.colors(), dec.hardware());
+                let off = got.iter().flatten().zip(FARBEN.iter().flatten()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                if off > 4 || dec.colors() != soll {
+                    wrong.push(format!("{name}: Abweichung {off}, {:?}", dec.colors()));
+                }
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+    }
+
+    /// Annex-B-Strom an den Bildern teilen (SPS/PPS/VPS/SEI gehören zum folgenden Bild)
+    fn units(data: &[u8], hevc: bool) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        let (mut start, mut picture) = (0, false);
+        let mut i = 0;
+        while i + 4 < data.len() {
+            if data[i..i + 3] != [0, 0, 1] {
+                i += 1;
+                continue;
+            }
+            let (vcl, first) = if hevc {
+                ((data[i + 3] >> 1) & 0x3f < 32, data[i + 5] & 0x80 != 0)
+            } else {
+                (matches!(data[i + 3] & 0x1f, 1 | 5), data[i + 4] & 0x80 != 0)
+            };
+            // Anfang eines neuen Bildes: erste Scheibe oder Kopfdaten nach einem fertigen Bild
+            if picture && (!vcl || first) {
+                let cut = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
+                out.push(&data[start..cut]);
+                start = cut;
+                picture = false;
+            }
+            picture |= vcl;
+            i += 3;
+        }
+        out.push(&data[start..]);
+        out
     }
 }

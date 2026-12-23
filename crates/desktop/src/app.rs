@@ -475,7 +475,7 @@ impl App {
         player.set_volume(settings.volume);
         let start_shape = settings.last_model.clone().map(|id| model_shape(&id, &settings, Shape::DEFAULT.aspect)).unwrap_or(Shape::DEFAULT);
         let wake_ctx = ctx.clone();
-        let worker = video::Worker::start(move || wake_ctx.request_repaint());
+        let worker = video::Worker::start(settings.vivid, move || wake_ctx.request_repaint());
         let updater = {
             let dir = settings.dir.clone();
             let ctx = ctx.clone();
@@ -644,7 +644,7 @@ impl App {
     }
 
     fn window_size_for(&self, landscape: bool) -> Vec2 {
-        let (w, h) = Layout::window_size(self.phone_w, self.shape.ratio(), landscape);
+        let (w, h) = Layout::window_size_on(self.phone_w, self.shape.ratio(), landscape, self.work_area().height());
         vec2(w.round(), h.round())
     }
 
@@ -728,7 +728,7 @@ impl App {
         self.settings.log("Fenstergröße zurückgesetzt");
     }
 
-    /// An Bildschirm anpassen: Handy so groß wie möglich, Handy genau mittig
+    /// An Bildschirm anpassen: Handy so groß wie möglich, bis knapp über die Leiste, genau mittig
     fn fit_screen(&mut self) {
         if self.mini {
             self.exit_mini();
@@ -1298,6 +1298,7 @@ impl App {
         c[9] = self.settings.present_bg.min(2);
         c[10] = self.settings.perf_overlay as u8;
         c[11] = self.settings.topmost as u8;
+        c[12] = self.settings.vivid as u8;
         c
     }
 
@@ -1392,6 +1393,12 @@ impl App {
                     (11, o) => {
                         restart = false;
                         self.set_topmost(o == 1);
+                    }
+                    (12, o) => {
+                        // gilt ab dem nächsten Bild
+                        restart = false;
+                        self.settings.vivid = o == 1;
+                        self.worker.set_vivid(self.settings.vivid);
                     }
                     _ => restart = false,
                 }
@@ -2263,10 +2270,9 @@ impl App {
 
     fn clamp_to_screen(&mut self) {
         let work = self.work_area();
-        let (w, h) = Layout::window_size(self.phone_w, self.shape.ratio(), self.landscape);
-        let k = (work.height() / h).min(work.width() / w).min(1.0);
-        if k < 1.0 {
-            self.phone_w = (self.phone_w * k).max(MIN_PW);
+        let max = Layout::phone_w_from_window(work.width(), work.height(), self.shape.ratio(), self.landscape);
+        if self.phone_w > max {
+            self.phone_w = max.max(MIN_PW);
         }
     }
 
@@ -2399,7 +2405,7 @@ impl App {
             self.save_mini();
         } else if resize && !self.fullscreen && !self.present {
             let work = self.work_area();
-            let max_h = work.height() - 56.0;
+            let max_h = Layout::max_height(work.height());
             let max_pw = if self.landscape { max_h } else { max_h / self.shape.ratio() };
             self.phone_w = (self.phone_w * k).clamp(MIN_PW, max_pw.max(MIN_PW));
             let s = self.window_size_for(self.landscape);

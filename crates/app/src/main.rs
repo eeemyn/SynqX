@@ -18,10 +18,12 @@
 mod absturz;
 mod anim;
 mod bericht;
+mod farbe;
 mod kabel;
 mod leistung;
 mod modelle;
 mod netz;
+mod rahmen;
 mod settings;
 mod ui;
 mod update;
@@ -269,7 +271,7 @@ fn fit_rect(l: &Layout, edge: u32, by_height: bool, r: &mut RECT) {
         Layout::mini_size(short.max(48.0), a, l.landscape)
     } else {
         let pw = if use_h {
-            Layout::phone_w_from_window(l.scale, f32::MAX, h, ratio, l.landscape)
+            Layout::phone_w_from_height(l.scale, h, ratio, l.landscape)
         } else {
             Layout::phone_w_from_window(l.scale, w, f32::MAX, ratio, l.landscape)
         };
@@ -572,6 +574,8 @@ struct Gfx {
     /// Deckkraft des ganzen Fensters (nur während der Minimier-Animation gesetzt)
     effect: Option<IDCompositionEffectGroup>,
     dwrite: IDWriteFactory,
+    /// Farbtabelle für das gespiegelte Bild
+    farbe: farbe::Farbe,
     width: u32,
     height: u32,
 }
@@ -635,6 +639,7 @@ impl Gfx {
             visual,
             effect: None,
             dwrite,
+            farbe: Default::default(),
             width: width.max(1),
             height: height.max(1),
         };
@@ -912,6 +917,8 @@ pub struct App {
     public_net: netz::Shared,
     /// das iPhone sendet H.265
     stream_h265: bool,
+    /// Grafikkarte kann die Farbtabelle nicht anwenden: Bild unverändert zeigen
+    color_failed: bool,
     /// Bildgröße laut Videostrom (für den H.265-Decoder)
     stream_size: (u32, u32),
     /// H.265 ließ sich auf diesem PC nicht abspielen: bis zum Neustart nur noch H.264 anbieten
@@ -990,7 +997,12 @@ pub struct App {
 }
 
 struct Video {
+    /// das, was gezeichnet wird (mit angepassten Farben, sonst dasselbe wie `raw`)
     bitmap: ID2D1Bitmap1,
+    /// Bild vom Decoder, Farben unverändert
+    raw: ID2D1Bitmap1,
+    /// Farben sind Display P3 statt sRGB
+    p3: bool,
     texture: ID3D11Texture2D,
     width: u32,
     height: u32,
@@ -1134,6 +1146,7 @@ impl App {
             update: updater,
             public_net: std::sync::Arc::new(std::sync::Mutex::new(None)),
             stream_h265: false,
+            color_failed: false,
             stream_size: (0, 0),
             hevc_broken: false,
             bridge_h265: false,
@@ -1192,7 +1205,17 @@ impl App {
 
     /// Fenstergröße für ein Format (ohne Animation).
     fn window_size_for(&self, landscape: bool) -> (i32, i32) {
-        let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), landscape);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let wh = unsafe {
+            let ok = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
+            if ok { (mi.rcWork.bottom - mi.rcWork.top) as f32 } else { f32::MAX }
+        };
+        self.window_size_on(landscape, wh)
+    }
+
+    /// Fenstergröße auf einem Monitor mit der Arbeitsflächen-Höhe `wh`
+    fn window_size_on(&self, landscape: bool, wh: f32) -> (i32, i32) {
+        let (w, h) = Layout::window_size_on(self.scale, self.phone_w, self.shape.ratio(), landscape, wh);
         (w.round() as i32, h.round() as i32)
     }
 
@@ -1223,7 +1246,7 @@ impl App {
         Ok(())
     }
 
-    /// An Bildschirm anpassen: Handy so groß wie möglich, ganz auf dem aktuellen Monitor, Handy genau mittig
+    /// An Bildschirm anpassen: Handy so groß wie möglich, bis knapp über die Taskleiste, genau mittig auf dem aktuellen Monitor
     unsafe fn fit_screen(&mut self) -> Result<()> {
         if self.mini {
             self.exit_mini()?;
@@ -1242,7 +1265,7 @@ impl App {
         // Handy genau in die Mitte der Arbeitsfläche (ohne Taskleiste), die Leiste rechts daneben
         self.phone_w = Layout::fit_phone_w(self.scale, ww, wh, self.shape.ratio(), self.landscape);
         let (w, h) = self.window_size_for(self.landscape);
-        let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
+        let w = w.min(work.right - work.left);
         let (x, y) = Layout::centered_pos(self.scale, (work.left, work.top, work.right, work.bottom), w, h);
         SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)?;
         self.apply_pending_resize()?;
@@ -1268,7 +1291,7 @@ impl App {
             let phone_w = pw.clamp(120.0, 2000.0);
             let old = self.phone_w;
             self.phone_w = phone_w;
-            let (nw, nh) = self.window_size_for(false);
+            let (nw, mut nh) = self.window_size_for(false);
             let center = POINT { x: sx + nw / 2, y: sy + nh / 2 };
             let m = MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
             if !m.is_invalid() {
@@ -1277,6 +1300,8 @@ impl App {
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(m, &mut mi).as_bool() {
                     let wh = (mi.rcWork.bottom - mi.rcWork.top) as f32;
+                    nh = self.window_size_on(false, wh).1;
+                    (x, y, w, h) = (sx, center.y - nh / 2, nw, nh);
                     if nh as f32 > wh {
                         self.phone_w *= wh * 0.9 / nh as f32;
                         let (fw, fh) = self.window_size_for(false);
@@ -1316,6 +1341,7 @@ impl App {
         match Gfx::new(self.hwnd, w, h) {
             Ok(g) => {
                 self.gfx = g;
+                self.color_failed = false;
                 // vorbereitetes Ausblenden gehört zum alten Gerät; hatte die Fensterprozedur schon ausgeblendet,
                 // gilt das Fenster als unsichtbar (wird gleich wieder eingeblendet)
                 RESTORE_FADE.with(|c| c.borrow_mut().take());
@@ -1917,7 +1943,7 @@ impl App {
                 let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 let _ = GetMonitorInfoW(mon, &mut mi);
-                let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32 - 56.0 * self.scale;
+                let max_h = Layout::max_height(self.scale, (mi.rcWork.bottom - mi.rcWork.top) as f32);
                 let max_pw = if self.landscape { max_h } else { max_h / self.shape.ratio() };
                 self.phone_w = (self.phone_w * k).clamp(90.0 * self.scale, max_pw.max(90.0 * self.scale));
                 let (w, h) = self.window_size_for(self.landscape);
@@ -2091,6 +2117,13 @@ impl App {
                     (11, o) => {
                         restart = false;
                         self.set_topmost(o == 1);
+                    }
+                    (12, o) => {
+                        restart = false;
+                        self.settings.vivid = o == 1;
+                        self.color_failed = false;
+                        self.update_colors();
+                        self.dirty = true;
                     }
                     (6, o) => {
                         restart = false;
@@ -2280,6 +2313,7 @@ impl App {
         c[9] = self.settings.present_bg.min(2);
         c[10] = self.settings.perf_overlay as u8;
         c[11] = self.settings.topmost as u8;
+        c[12] = self.settings.vivid as u8;
         c
     }
 
@@ -3535,8 +3569,9 @@ impl App {
             ..Default::default()
         };
         let bitmap = self.gfx.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
-        let (width, height) = (v.width, v.height);
-        self.video = Some(Video { bitmap, texture: frozen, width, height });
+        let (width, height, p3) = (v.width, v.height, v.p3);
+        self.video = Some(Video { bitmap: bitmap.clone(), raw: bitmap, p3, texture: frozen, width, height });
+        self.update_colors();
         Ok(())
     }
 
@@ -3871,6 +3906,23 @@ impl App {
         Ok(!self.paused)
     }
 
+    /// Farben des aktuellen Bildes anpassen (nach jedem neuen Bild und nach dem Umschalten in den Einstellungen).
+    /// Klappt es nicht, bleibt das Bild unverändert sichtbar.
+    unsafe fn update_colors(&mut self) {
+        let Some(v) = self.video.as_mut() else { return };
+        let look = decoder::Look { vivid: self.settings.vivid && !self.color_failed, p3: v.p3 && !self.color_failed };
+        match self.gfx.farbe.apply(&self.gfx.dc, &v.raw, v.width, v.height, look) {
+            Ok(b) => v.bitmap = b,
+            Err(e) => {
+                v.bitmap = v.raw.clone();
+                if !self.device_lost() {
+                    self.color_failed = true;
+                    self.settings.log(&format!("Farben anpassen geht nicht, Bild bleibt unverändert: {e}"));
+                }
+            }
+        }
+    }
+
     unsafe fn show_frame(&mut self, f: decoder::Frame) -> Result<()> {
         if self.paused && self.video.is_some() {
             return Ok(()); // Pause: letztes Bild stehen lassen
@@ -3889,8 +3941,9 @@ impl App {
                 ..Default::default()
             };
             let bitmap = self.gfx.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
-            self.video = Some(Video { bitmap, texture: f.texture.clone(), width: f.width, height: f.height });
+            self.video = Some(Video { bitmap: bitmap.clone(), raw: bitmap, p3: f.p3, texture: f.texture.clone(), width: f.width, height: f.height });
         }
+        self.update_colors();
         // Lage und Form aus dem Bild ableiten.
         // Nur ein Hochformat-Bild verrät die echte Bildschirmform des iPhones. Ein Querformat-Bild
         // zählt nur dann als „Handy gedreht“, wenn es dieselbe Form hat. Andere Querformate
@@ -3900,6 +3953,9 @@ impl App {
         if self.last_size != (f.width, f.height) {
             self.last_size = (f.width, f.height);
             self.settings.log(&format!("Bildgröße {}x{} (Form {:.3}, Rahmen {:.3})", f.width, f.height, aspect, self.shape.aspect));
+            if let Some(d) = &self.decoder {
+                self.settings.log(&format!("Farben im Video: {}", d.colors()));
+            }
         }
         let faltbar = self.shape.model.and_then(|m| m.innen.map(|i| (m.aussen.aspect(), i.aspect())));
         if let Some((ao, ai)) = faltbar {
@@ -4049,10 +4105,9 @@ impl App {
         }
         let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32;
         let max_w = (mi.rcWork.right - mi.rcWork.left) as f32;
-        let (w, h) = Layout::window_size(self.scale, self.phone_w, self.shape.ratio(), self.landscape);
-        let k = (max_h / h).min(max_w / w).min(1.0);
-        if k < 1.0 {
-            self.phone_w = (self.phone_w * k).max(90.0 * self.scale);
+        let max = Layout::phone_w_from_window(self.scale, max_w, max_h, self.shape.ratio(), self.landscape);
+        if self.phone_w > max {
+            self.phone_w = max.max(90.0 * self.scale);
         }
     }
 
@@ -4242,6 +4297,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         let mut r = RECT::default();
                         let mut p = POINT::default();
                         if GetWindowRect(hwnd, &mut r).is_ok() && GetCursorPos(&mut p).is_ok() {
+                            if !l.mini {
+                                // sehr großes Handy: Fenster hat oben/unten weniger Rand, gerechnet wird mit dem vollen
+                                let voll = Layout::window_size(l.scale, l.phone_w, l.shape.ratio(), l.landscape).1.round() as i32;
+                                let fehlt = (voll - (r.bottom - r.top)).max(0);
+                                r.top -= fehlt / 2;
+                                r.bottom += fehlt - fehlt / 2;
+                            }
                             RESIZE.with(|c| c.set(Some((e, p, r))));
                             SetCapture(hwnd);
                             return LRESULT(0);

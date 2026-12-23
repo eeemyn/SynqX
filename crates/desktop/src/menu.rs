@@ -86,7 +86,7 @@ fn page_title(page: u8) -> &'static str {
 pub const SETUP_STEPS: u8 = 3;
 
 /// Anzahl der Zeilen mit Auswahlknöpfen (die ersten 9 kommen aus `Settings::menu_choices`)
-pub const ROWS_N: usize = 12;
+pub const ROWS_N: usize = 13;
 
 const ROWS_DE: [(&str, &[&str]); ROWS_N] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
@@ -101,6 +101,7 @@ const ROWS_DE: [(&str, &[&str]); ROWS_N] = [
     ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
     ("Leistungsanzeige", &["Aus", "An"]),
     ("Immer im Vordergrund", &["Aus", "An"]),
+    ("Kräftige Farben", &["Aus", "An"]),
 ];
 const ROWS_EN: [(&str, &[&str]); ROWS_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
@@ -115,6 +116,7 @@ const ROWS_EN: [(&str, &[&str]); ROWS_N] = [
     ("Presentation background", &["Dark", "SynqX", "Black"]),
     ("Performance overlay", &["Off", "On"]),
     ("Always on top", &["Off", "On"]),
+    ("Vivid colors", &["Off", "On"]),
 ];
 
 fn rows() -> &'static [(&'static str, &'static [&'static str]); ROWS_N] {
@@ -409,6 +411,7 @@ fn picture_page(ui: &mut Ui, info: &Info, acts: &mut Vec<Action>) {
     header(ui, tr("Wiedergabe", "Playback"));
     card(ui, |ui| {
         choice(ui, 2, info, acts);
+        toggle(ui, 12, rows()[12].0, 1, info, acts);
         toggle(ui, 10, rows()[10].0, 1, info, acts);
     });
 }

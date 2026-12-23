@@ -2,6 +2,8 @@
 //!
 //! Quellen (Stand 09.12.2026): Apple Technische Daten, everymac.com (Modellkennungen).
 //! iPads (Stand 21.12.2026): Wikipedia „List of iPad models“, Apple Technische Daten, appledb.dev (Kennungen).
+//! Tasten, Kamera-Ausschnitte und Eckform: Apples Maßzeichnungen für Zubehör (Stand 23.12.2026),
+//! developer.apple.com/accessories/dimensional-drawings
 //! Eckradien aus den iOS-Bildschirmmaßen (Punkte). Farbwerte sind Näherungen der Rahmenfarbe.
 //! AirPlay meldet nur die Modellkennung (z. B. "iPhone18,1"), keine Gehäusefarbe:
 //! Die Farbe wählt man im Einstellungsmenü, sie wird je Modell gespeichert.
@@ -136,23 +138,137 @@ pub struct Modell {
     pub farben: &'static [Farbe],
 }
 
-impl Modell {
-    /// iPad mini ohne Home-Taste: Lautstärketasten oben links statt rechts
-    pub fn lautstaerke_oben(&self) -> bool {
-        self.style == Style::IPad && self.name.starts_with("iPad mini")
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seite {
+    Links,
+    Rechts,
+    Oben,
+}
 
+/// Taste am Gehäuse (hochkant, Vorderansicht), alle Maße in mm
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Taste {
+    pub seite: Seite,
+    /// Anfang und Ende ab Gehäuse-Oberkante (oben: ab linker Kante)
+    pub von: f32,
+    pub bis: f32,
+    /// so weit steht sie über
+    pub vor: f32,
+    /// bündig mit dem Gehäuse (Kamerasteuerung)
+    pub buendig: bool,
+}
+
+/// Tasten eines Geräts, dessen Modell nicht in der Liste steht (`w` × `h` = Gehäuse in mm)
+pub fn tasten_ohne_modell(style: Style, w: f32, h: f32) -> Vec<Taste> {
+    use Seite::*;
+    let t = |seite, von, bis| Taste { seite, von, bis, vor: 0.45, buendig: false };
+    match style {
+        Style::Generic => vec![],
+        // Lautstärkewippe und Ein/Aus-Taste rechts
+        Style::Android => vec![t(Rechts, h * 0.20, h * 0.26), t(Rechts, h * 0.30, h * 0.42)],
+        s if s.is_ipad() => vec![t(Oben, w - 27.5, w - 15.5), t(Rechts, 20.6, 28.5), t(Rechts, 32.7, 40.6)],
+        _ => {
+            let mut v = vec![t(Links, 30.8, 37.7), t(Links, 42.8, 54.0), t(Links, 57.0, 68.2), t(Rechts, 46.7, 64.4)];
+            if style == Style::DynamicIsland {
+                v.push(Taste { buendig: true, ..t(Rechts, 89.9, 107.0) });
+            }
+            v
+        }
+    }
+}
+
+impl Modell {
     /// Größe der Notch (Breite × Höhe in mm). Drei Bauformen:
     /// X/XS/11 Pro/12 (ca. 34,8 mm), XR/11 (LCD, etwas größer) und ab iPhone 13 (20 % schmaler, etwas höher).
     pub fn notch_mm(&self) -> (f32, f32) {
-        let schmal = ["iPhone 13", "iPhone 14", "iPhone 16e", "iPhone 17e"];
-        if schmal.iter().any(|p| self.name.starts_with(p)) {
-            (27.5, 5.7)
+        if self.schmale_notch() {
+            (26.8, 5.6)
         } else if self.name == "iPhone XR" || self.name == "iPhone 11" {
             (35.9, 5.4)
         } else {
             (34.8, 5.2)
         }
+    }
+
+    /// Ab iPhone 13: schmale Notch, der Hörer sitzt darüber im Rand und die Kamera links
+    pub fn schmale_notch(&self) -> bool {
+        ["iPhone 13", "iPhone 14", "iPhone 16e", "iPhone 17e"].iter().any(|p| self.name.starts_with(p))
+    }
+
+    /// Dynamic Island in mm: Breite, Höhe, Abstand der Mitte von der Gehäuse-Oberkante
+    pub fn insel_mm(&self) -> (f32, f32, f32) {
+        let w = if self.name.starts_with("iPhone 18 Pro") { 15.66 } else { 20.75 };
+        let mitte = match self.name {
+            "iPhone Air" => 8.92,
+            "iPhone 15 Pro" | "iPhone 15 Pro Max" => 7.7,
+            "iPhone 16 Pro" | "iPhone 16 Pro Max" => 7.71,
+            "iPhone 17" => 7.79,
+            "iPhone 17 Pro Max" | "iPhone 18 Pro Max" => 7.91,
+            "iPhone 17 Pro" | "iPhone 18 Pro" => 7.99,
+            _ => 8.18,
+        };
+        (w, 6.07, mitte)
+    }
+
+    /// Tasten auf der Vorderansicht (hochkant), Maße in mm ab Gehäuse-Oberkante bzw. linker Kante.
+    /// Ohne Zeichnung und deshalb geschätzt: iPhone 8 Plus, X bis 11 Pro Max, iPads mit Home-Taste und mit 12,9/13″.
+    pub fn tasten(&self) -> Vec<Taste> {
+        use Seite::*;
+        let n = self.name;
+        let mitte = |seite, m: f32, halb: f32| Taste { seite, von: m - halb, bis: m + halb, vor: 0.45, buendig: false };
+        let (w, h) = (self.aussen.w, self.aussen.h);
+        if self.style.is_ipad() {
+            // Einschalttaste oben rechts, Lautstärke rechts oben (iPad mini ohne Home-Taste: oben links)
+            let lage = |seite, von, bis| Taste { seite, von, bis, vor: 0.45, buendig: false };
+            return match n {
+                "iPad mini (6. Gen.)" | "iPad mini (A17 Pro)" => vec![lage(Oben, 107.3, 119.8), lage(Oben, 13.9, 21.8), lage(Oben, 25.9, 33.9)],
+                "iPad mini (A20 Pro)" => vec![lage(Oben, 101.0, 116.6), lage(Oben, 15.5, 23.3), lage(Oben, 27.6, 35.4)],
+                "iPad (10. Gen.)" | "iPad (A16)" => vec![lage(Oben, 149.5, 162.0), lage(Rechts, 23.9, 31.7), lage(Rechts, 35.9, 43.7)],
+                _ => vec![lage(Oben, w - 27.5, w - 15.5), lage(Rechts, 20.6, 28.5), lage(Rechts, 32.7, 40.6)],
+            };
+        }
+        if self.innen.is_some() {
+            // iPhone Duo zugeklappt: Lautstärke oben, Seitentaste rechts, darunter die (fast) bündige Kamerasteuerung
+            return vec![
+                mitte(Oben, 44.35, 5.44),
+                mitte(Oben, 57.73, 5.44),
+                mitte(Rechts, 42.87, 9.34),
+                Taste { buendig: true, ..mitte(Rechts, 84.97, 8.55) },
+            ];
+        }
+        // (Aktionstaste/Stummschalter, halbe Länge), (lauter, leiser, halbe Länge), (Seitentaste, halbe Länge)
+        let (schalter, laut, seite) = match n {
+            "iPhone 8" | "iPhone SE (2. Gen.)" | "iPhone SE (3. Gen.)" => ((20.5, 2.9), (34.65, 47.3, 5.3), (34.65, 5.3)),
+            "iPhone 8 Plus" => ((22.5, 2.9), (37.0, 49.7, 5.3), (37.0, 5.3)),
+            "iPhone 12 mini" | "iPhone 13 mini" => ((23.37, 2.85), (36.68, 50.68, 5.82), (43.68, 9.07)),
+            "iPhone 14" | "iPhone 14 Plus" => ((31.98, 2.96), (45.43, 59.63, 5.92), (52.53, 9.17)),
+            "iPhone 14 Pro" | "iPhone 14 Pro Max" => ((31.14, 2.96), (44.59, 58.79, 5.9), (55.54, 9.15)),
+            "iPhone 15" => ((32.83, 2.96), (46.27, 60.47, 5.6), (53.37, 8.85)),
+            "iPhone 15 Plus" => ((31.94, 2.96), (45.39, 59.59, 5.6), (52.49, 8.85)),
+            "iPhone 15 Pro" | "iPhone 15 Pro Max" => ((31.67, 3.02), (45.22, 59.42, 5.6), (56.15, 8.85)),
+            "iPhone 16e" | "iPhone 17e" => ((31.28, 3.77), (45.43, 59.63, 5.92), (52.53, 9.17)),
+            "iPhone 16" | "iPhone 16 Plus" | "iPhone 16 Pro" | "iPhone 16 Pro Max" | "iPhone 17" | "iPhone Air" => {
+                ((34.08, 3.45), (48.23, 62.43, 5.6), (55.33, 8.85))
+            }
+            "iPhone 17 Pro" | "iPhone 17 Pro Max" | "iPhone 18 Pro" | "iPhone 18 Pro Max" => ((34.28, 3.45), (48.43, 62.63, 5.6), (55.53, 8.85)),
+            _ if n.starts_with("iPhone 12") || n.starts_with("iPhone 13") => ((32.22, 2.9), (45.53, 59.53, 5.8), (52.53, 9.05)),
+            _ => ((h * 0.19, 2.9), (h * 0.285, h * 0.375, 5.5), (h * 0.325, 9.0)),
+        };
+        let mut v = vec![mitte(Links, schalter.0, schalter.1), mitte(Links, laut.0, laut.2), mitte(Links, laut.1, laut.2), mitte(Rechts, seite.0, seite.1)];
+        if self.kamera_taste {
+            let y = match n {
+                "iPhone 16" => 96.23,
+                "iPhone 16 Plus" => 109.48,
+                "iPhone 16 Pro Max" => 111.62,
+                "iPhone Air" => 104.77,
+                "iPhone 17 Pro" | "iPhone 18 Pro" => 98.4,
+                "iPhone 17 Pro Max" | "iPhone 18 Pro Max" => 111.82,
+                _ => 98.2,
+            };
+            // Kamerasteuerung: schließt bündig mit dem Gehäuse ab
+            v.push(Taste { buendig: true, ..mitte(Rechts, y, 8.55) });
+        }
+        v
     }
 }
 
@@ -309,7 +425,7 @@ pub static MODELLE: &[Modell] = &[
             zoll: 5.4,
             ecke: 0.115,
             rand: Some(Rand { scharnier: 4.17, seite: 2.75, oben: 2.75, ecke_scharnier: 0.03 }),
-            kamera: Kamera::Loch { x: 0.896, y: 0.113, d: 4.6 },
+            kamera: Kamera::Loch { x: 0.897, y: 0.07, d: 6.07 },
         },
         innen: Some(Anzeige {
             w: 117.8,
@@ -436,6 +552,10 @@ impl Geo {
     }
 }
 
+/// Sichtbare Metallkante in mm. In der Draufsicht sind es gut 1 mm bis zum Glas, die Kante ist aber gerundet und
+/// kippt weg: Von vorn wirkt sie schmaler.
+const METALL: f32 = 0.7;
+
 impl Anzeige {
     pub fn geo(&self) -> Geo {
         let asp = self.aspect();
@@ -450,7 +570,7 @@ impl Anzeige {
                 chin,
                 body_r: self.ecke * sw + side,
                 screen_r: self.ecke,
-                rim: 1.1 / self.w,
+                rim: METALL / self.w,
                 hinge,
                 screen_r_hinge: r.ecke_scharnier,
                 body_r_hinge: r.ecke_scharnier * sw + side,
@@ -460,13 +580,13 @@ impl Anzeige {
             let sw = self.zoll * 25.4 / (1.0 + asp * asp).sqrt();
             let side = ((self.w - sw) / 2.0).max(1.0);
             let chin = ((self.h - sw * asp) / 2.0 - side).max(0.0);
-            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.6 / self.w)
+            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.5 / self.w)
         } else {
             // gleichmäßiger Rand rundum, so dass Bildschirm-Seitenverhältnis und Gehäusemaße passen
             let side = ((asp * self.w - self.h) / (2.0 * (asp - 1.0))).clamp(1.2, 6.0);
             let sw = 1.0 - 2.0 * side / self.w;
             let screen_r = self.ecke;
-            Geo::even(side / self.w, 0.0, screen_r * sw + side / self.w, screen_r, 1.1 / self.w)
+            Geo::even(side / self.w, 0.0, screen_r * sw + side / self.w, screen_r, METALL / self.w)
         }
     }
 }
@@ -500,6 +620,22 @@ mod tests {
             assert!(!m.farben.is_empty() && m.farben.len() <= 6, "{}", m.name);
         }
         assert_eq!(finden("iPhone18,1").unwrap().name, "iPhone 17 Pro");
+    }
+
+    #[test]
+    fn tasten_liegen_am_gehaeuse() {
+        for m in MODELLE {
+            let t = m.tasten();
+            assert!(t.len() >= 3, "{}", m.name);
+            assert_eq!(t.iter().any(|t| t.buendig), m.kamera_taste || m.innen.is_some(), "{}", m.name);
+            for (i, a) in t.iter().enumerate() {
+                let lang = if a.seite == Seite::Oben { m.aussen.w } else { m.aussen.h };
+                assert!(a.von > 5.0 && a.von < a.bis && a.bis < lang - 5.0, "{}: {a:?}", m.name);
+                for b in &t[i + 1..] {
+                    assert!(a.seite != b.seite || a.bis < b.von || b.bis < a.von, "{}: {a:?} / {b:?}", m.name);
+                }
+            }
+        }
     }
 
     #[test]
