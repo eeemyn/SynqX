@@ -69,7 +69,7 @@ unsafe fn lut_effect(dc: &ID2D1DeviceContext, look: Look) -> Result<ID2D1Effect>
     let n = LUT_N as u32;
     let lut = look.lut();
     let bytes = std::slice::from_raw_parts(lut.as_ptr() as *const u8, std::mem::size_of_val(&lut[..]));
-    // Zeilenabstände: eine Stufe Grün, eine Stufe Blau
+    // Zeilenabstände: eine Stufe Grün, eine Stufe Rot
     let strides = [n * 16, n * n * 16];
     let table = dc.cast::<ID2D1DeviceContext2>()?.CreateLookupTable3D(D2D1_BUFFER_PRECISION_32BPC_FLOAT, &[n, n, n], bytes, &strides)?;
     let effect = dc.CreateEffect(&CLSID_D2D1LookupTable3D)?;

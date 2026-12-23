@@ -39,13 +39,13 @@ impl Look {
         c
     }
 
-    /// Farbtabelle für Direct2D: RGBA als f32, Rot läuft am schnellsten, dann Grün, dann Blau
+    /// Farbtabelle für Direct2D: RGBA als f32, Blau läuft am schnellsten, dann Grün, dann Rot
     pub fn lut(self) -> Vec<f32> {
         let step = |i: usize| i as f32 / (LUT_N - 1) as f32;
         let mut out = Vec::with_capacity(LUT_N * LUT_N * LUT_N * 4);
-        for b in 0..LUT_N {
+        for r in 0..LUT_N {
             for g in 0..LUT_N {
-                for r in 0..LUT_N {
+                for b in 0..LUT_N {
                     let c = self.apply([step(r), step(g), step(b)]);
                     out.extend_from_slice(&[c[0], c[1], c[2], 1.0]);
                 }
@@ -245,10 +245,10 @@ mod tests {
 
     #[test]
     fn tabellen_passen_zur_rechnung() {
-        // Stelle in der Tabelle: Rot läuft am schnellsten
+        // Stelle in der Tabelle: Blau läuft am schnellsten (so erwartet es Direct2D)
         let lut = VIVID.lut();
         assert_eq!(lut.len(), LUT_N.pow(3) * 4);
-        let i = (20 * LUT_N * LUT_N + 5 * LUT_N + 11) * 4;
+        let i = (11 * LUT_N * LUT_N + 5 * LUT_N + 20) * 4;
         let want = VIVID.apply([11.0 / 32.0, 5.0 / 32.0, 20.0 / 32.0]);
         assert_eq!(lut[i..i + 3], want);
         // Tabelle für Linux: überall höchstens kleine Abweichung, Grau exakt farblos
