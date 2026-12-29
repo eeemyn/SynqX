@@ -177,7 +177,7 @@ fn menue(seite: u8, schritt: u8) -> MenuState {
 
 fn form(id: &str) -> Shape {
     let m = crate::modelle::finden(id).unwrap();
-    Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color: m.farben.get(1).copied() }
+    Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), android: None, inner: false, color: m.farben.get(1).copied() }
 }
 
 fn layout(skala: f32, pw: f32, form: Shape, quer: bool, m: Option<&MenuState>) -> Layout {
@@ -262,6 +262,10 @@ fn vorschau() {
             ("rahmen-17pro", "iPhone18,1", 370.0, false),
             ("rahmen-17pro-quer", "iPhone18,1", 370.0, true),
             ("rahmen-17pro-klein", "iPhone18,1", 170.0, false),
+            ("rahmen-18pro", "iPhone19,2", 370.0, false),
+            ("rahmen-16pro", "iPhone17,1", 370.0, false),
+            ("rahmen-air", "iPhone18,4", 370.0, false),
+            ("rahmen-14pro", "iPhone15,2", 370.0, false),
             ("rahmen-15", "iPhone15,4", 370.0, false),
             ("rahmen-13", "iPhone14,5", 370.0, false),
             ("rahmen-x", "iPhone10,3", 370.0, false),
@@ -273,6 +277,17 @@ fn vorschau() {
             sichern(name, &l, &zustand(None, quer), DUNKEL);
             sichern(&format!("{name}-bild"), &l, &DrawState { video: Some((&bild, bw, bh)), crop: (!quer).then(|| [0.0, 0.0, bh as f32 / l.shape.aspect, bh as f32]), ..zustand(None, quer) }, HELL);
         }
+        // Android (Modell unbekannt), iPhone Duo aufgeklappt, mitten in der Drehung
+        let android = Shape { style: crate::ui::Style::Android, aspect: 2.22, android: crate::modelle::Android::aus_kennung("Android:0.0944:64.0:google"), ..Shape::DEFAULT };
+        let duo_offen = Shape { inner: true, aspect: 2670.0 / 1878.0, ..form("iPhone19,4") };
+        for (name, form, pw) in [("rahmen-android", android, 370.0), ("rahmen-duo-offen", duo_offen, 440.0)] {
+            sichern(name, &layout(1.5, pw, form, false, None), &zustand(None, false), DUNKEL);
+            sichern(&format!("{name}-quer"), &layout(1.5, pw, form, true, None), &zustand(None, true), HELL);
+        }
+        let mut dreh = layout(1.5, 370.0, handy, false, None);
+        (dreh.w, dreh.cx) = (dreh.h, dreh.h / 2.0);
+        dreh.collapsed = true;
+        sichern("rahmen-drehung", &dreh, &DrawState { angle: 50.0, video: Some((&bild, bw, bh)), bar_alpha: 0.0, ..zustand(None, false) }, HELL);
         let klein = layout(1.0, 170.0, handy, false, None);
         sichern("klein", &klein, &zustand(None, false), DUNKEL);
         sichern("warten-quer", &layout(1.5, 370.0, handy, true, None), &zustand(None, true), DUNKEL);

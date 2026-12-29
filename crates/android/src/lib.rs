@@ -122,6 +122,8 @@ struct Info {
     /// Seriennummer des Handys selbst (gleich, egal ob per USB oder WLAN verbunden)
     id: String,
     name: Option<String>,
+    /// Kennung für den Geräterahmen (siehe `model_id`)
+    model: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,7 +210,10 @@ impl Ctx {
                    getprop ro.product.manufacturer; getprop ro.product.model; getprop ro.serialno; getprop ro.build.version.release";
         let text = adb::shell(serial, cmd, Duration::from_secs(4)).ok()?;
         let line = |i: usize| text.lines().nth(i).map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
-        let info = Info { id: line(5).unwrap_or_else(|| serial.to_string()), name: pick_name(&text) };
+        // Form des Bildschirms für den Rahmen. Eigene Anfrage: Klappt sie nicht, geht es mit einem üblichen Rahmen weiter.
+        let form = "wm size; dumpsys -t 2 display 2>/dev/null | grep -o -E 'position=TopLeft, radius=[0-9]+|[0-9.]+ x [0-9.]+[)]? dpi' | head -n 40";
+        let form = adb::shell(serial, form, Duration::from_secs(3)).unwrap_or_default();
+        let info = Info { id: line(5).unwrap_or_else(|| serial.to_string()), name: pick_name(&text), model: model_id(line(3).as_deref().unwrap_or(""), &form) };
         (self.log)(&format!(
             "Android: {} (Android {}) gefunden, {}",
             info.name.as_deref().unwrap_or("Handy"),
@@ -229,7 +234,7 @@ impl Ctx {
             .map(|(serial, _)| Phone {
                 serial: serial.clone(),
                 // Antwortet es (noch) nicht, trotzdem versuchen: Der Fehler wird dann gezählt und gemeldet
-                info: self.info(serial).unwrap_or_else(|| Info { id: serial.clone(), name: None }),
+                info: self.info(serial).unwrap_or_else(|| Info { id: serial.clone(), name: None, model: "Android".into() }),
                 wireless: is_wireless(serial),
             })
             .collect();
@@ -529,9 +534,40 @@ fn pick_name(text: &str) -> Option<String> {
     }
 }
 
+/// Kennung für den Geräterahmen: `Android:<Eckradius ÷ Bildschirmbreite>:<Bildschirmbreite in mm>:<Hersteller>`.
+/// Was das Handy nicht verrät, bleibt leer (Eckradien gibt es ab Android 12).
+fn model_id(maker: &str, form: &str) -> String {
+    let rest = || form.lines().map(|s| s.trim());
+    // „Physical size: 1080x2400“
+    let size = rest().find_map(|l| l.strip_prefix("Physical size:")).and_then(|v| {
+        let (a, b) = v.trim().split_once('x')?;
+        Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?))
+    });
+    let radius = rest().find_map(|l| l.strip_prefix("position=TopLeft, radius=")?.parse::<f32>().ok());
+    let dpi = rest().find_map(|l| l.strip_suffix("dpi")?.trim_end_matches([')', ' ']).split_once(" x ")?.0.parse::<f32>().ok());
+    let short = size.map(|(w, h)| w.min(h)).filter(|w| *w > 0.0);
+    let corner = short.zip(radius).map(|(w, r)| r / w).filter(|c| (0.0..0.25).contains(c));
+    let mm = short.zip(dpi).map(|(w, d)| w / d * 25.4).filter(|m| (45.0..260.0).contains(m));
+    let maker: String = maker.chars().filter(|c| c.is_ascii_alphanumeric()).take(20).collect::<String>().to_lowercase();
+    let num = |v: Option<f32>, n: usize| v.map(|v| format!("{v:.n$}")).unwrap_or_default();
+    format!("Android:{}:{}:{maker}", num(corner, 4), num(mm, 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kennung_fuer_den_rahmen() {
+        let voll = "Physical size: 1080x2400\n428.625 x 427.79 dpi\nposition=TopLeft, radius=102\n420.0 x 420.0) dpi\n";
+        assert_eq!(model_id("Google", voll), "Android:0.0944:64.0:google");
+        // Klammer-Schreibweise von DisplayInfo, verkleinerte Auflösung zählt nicht, keine Eckradien (vor Android 12)
+        let alt = "Physical size: 1440x3200\nOverride size: 1080x2400\n515.4 x 514.6) dpi\n";
+        assert_eq!(model_id("samsung", alt), "Android::71.0:samsung");
+        // nichts oder Unsinn: Bauform wie bisher
+        assert_eq!(model_id("Google", ""), "Android:::google");
+        assert_eq!(model_id("a:b=c\n", "Physical size: 0x0\n0.0 x 0.0 dpi\nposition=TopLeft, radius=9999\n"), "Android:::abc");
+    }
 
     #[test]
     fn handyname() {
@@ -568,7 +604,7 @@ mod tests {
 
     #[test]
     fn getrennt_bleibt_getrennt_bis_neu_eingesteckt() {
-        let p = |serial: &str| Phone { serial: serial.into(), info: Info { id: "A".into(), name: None }, wireless: is_wireless(serial) };
+        let p = |serial: &str| Phone { serial: serial.into(), info: Info { id: "A".into(), name: None, model: "Android".into() }, wireless: is_wireless(serial) };
         let mut s = Skip { id: "A".into(), usb: vec!["A".into()] };
         assert!(keep_skip(&mut s, &[p("A")]));
         // dasselbe Handy taucht zusätzlich im WLAN auf: bleibt getrennt
