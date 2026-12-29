@@ -883,8 +883,15 @@ unsafe fn bild_laden(dc: &ID2D1DeviceContext, mut b: glanz::Bild) -> Result<ID2D
     dc.CreateBitmap(D2D_SIZE_U { width: b.w as u32, height: b.h as u32 }, Some(b.punkte.as_ptr() as *const _), b.w as u32 * 4, &props)
 }
 
-/// Gerät ohne Bildschirminhalt: Schatten, Tasten, Metallkante, Glasfront als fertiges Bild (siehe glanz.rs)
-unsafe fn draw_rahmen(dc: &ID2D1DeviceContext, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Teil {
+    Schatten,
+    Geraet,
+}
+
+/// Gerät als fertiges Bild (siehe glanz.rs). Zuerst der Schatten (`teil` = Schatten), dann der Bildschirminhalt, zuletzt
+/// Tasten, Metallkante und Glasfront: Ihr Ausschnitt gibt dem Inhalt eine glatte Kante.
+unsafe fn draw_rahmen(dc: &ID2D1DeviceContext, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32, teil: Teil) -> Result<()> {
     let style = l.shape.style;
     let mm = l.phone_w / l.shape.breite_mm();
     let geraet = glanz::Geraet {
@@ -899,31 +906,29 @@ unsafe fn draw_rahmen(dc: &ID2D1DeviceContext, l: &Layout, st: &DrawState, k: &r
     let still = dann.is_none();
     // Bilder holen; Speicher wieder freigeben, bevor gezeichnet wird
     let dev = dc.GetDevice()?;
-    let (schatten, a, b) = RAHMEN.with(|r| -> Result<_> {
+    let bilder = RAHMEN.with(|r| -> Result<Vec<_>> {
         let mut r = r.borrow_mut();
         if r.as_ref().is_none_or(|(d, _)| *d != dev) {
             *r = Some((dev, glanz::Speicher::neu()));
         }
         let sp = &mut r.as_mut().unwrap().1;
-        let schatten = sp.schatten(k, l.scale, still, |b| bild_laden(dc, b))?;
-        let a = sp.geraet(k, mm, &geraet, erst, still, |b| bild_laden(dc, b))?;
-        let b = match dann {
-            Some((v, deckkraft)) => Some((sp.geraet(k, mm, &geraet, v, false, |b| bild_laden(dc, b))?, deckkraft)),
-            None => None,
-        };
-        Ok((schatten, a, b))
+        if teil == Teil::Schatten {
+            return Ok(vec![(sp.schatten(k, l.scale, still, |b| bild_laden(dc, b))?, 1.0)]);
+        }
+        let mut v = vec![(sp.geraet(k, mm, &geraet, erst, still, |b| bild_laden(dc, b))?, 1.0)];
+        if let Some((viertel, deckkraft)) = dann {
+            v.push((sp.geraet(k, mm, &geraet, viertel, false, |b| bild_laden(dc, b))?, deckkraft));
+        }
+        Ok(v)
     })?;
-    let malen = |f: &glanz::Fertig<ID2D1Bitmap1>, deckkraft: f32| {
+    dc.SetTransform(&match teil {
+        // Der Schatten fällt auf dem Monitor immer nach unten, auch bei gedrehtem Gerät
+        Teil::Schatten => rotation_only(st.angle, l.cx, l.cy) * Matrix3x2::translation(0.0, 6.0 * l.scale) * world(),
+        Teil::Geraet => rotation(st.angle, l.cx, l.cy),
+    });
+    for (f, deckkraft) in &bilder {
         let (x0, y0, x1, y1) = f.lage(k);
-        dc.DrawBitmap(&f.bild, Some(&rect(x0, y0, x1, y1)), deckkraft, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
-    };
-    // Der Schatten fällt auf dem Monitor immer nach unten, auch bei gedrehtem Gerät
-    dc.SetTransform(&(rotation_only(st.angle, l.cx, l.cy) * Matrix3x2::translation(0.0, 6.0 * l.scale) * world()));
-    malen(&schatten, 1.0);
-    dc.SetTransform(&rotation(st.angle, l.cx, l.cy));
-    malen(&a, 1.0);
-    if let Some((b, deckkraft)) = b {
-        malen(&b, deckkraft);
+        dc.DrawBitmap(&f.bild, Some(&rect(x0, y0, x1, y1)), *deckkraft, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
     }
     Ok(())
 }
@@ -935,11 +940,11 @@ unsafe fn screen_geometry(dc: &ID2D1DeviceContext, l: &Layout, (sw, sh): (f32, f
     fac.CreateTransformedGeometry(&g0, &rotation_only(grad, l.cx, l.cy))?.cast()
 }
 
-/// Gespiegeltes Bild (Ausschnitt `crop`) in den Bildschirm einpassen, der Rest ist schwarz.
+/// Gespiegeltes Bild (Ausschnitt `crop`) in den Bildschirm der Größe `cw` × `ch` einpassen, der Rest ist schwarz.
+/// `content`/`geo` = Fläche zum Füllen, im Rahmen etwas größer als der Bildschirm (`glanz::UNTER_DEM_RAHMEN`).
 /// `deckung` unter 1 legt es durchscheinend über das, was schon da ist. Ergebnis: Maßstab und Verschiebung des Bildes.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_bild(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, (cx, cy): (f32, f32), bitmap: &ID2D1Bitmap1, crop: [f32; 4], deckung: f32, content: &D2D1_ROUNDED_RECT, geo: Option<&ID2D1Geometry>) -> Result<(f32, f32, f32)> {
-    let (cw, ch) = (content.rect.right - content.rect.left, content.rect.bottom - content.rect.top);
+unsafe fn draw_bild(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, (cx, cy): (f32, f32), (cw, ch): (f32, f32), bitmap: &ID2D1Bitmap1, crop: [f32; 4], deckung: f32, content: &D2D1_ROUNDED_RECT, geo: Option<&ID2D1Geometry>) -> Result<(f32, f32, f32)> {
     // Seitenverhältnis beibehalten (z. B. Querformat-Foto im Hochformat)
     let [sx, sy, sw0, sh0] = crop;
     let k = (cw / sw0).min(ch / sh0);
@@ -987,7 +992,15 @@ unsafe fn draw_bild(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, (cx, 
             layerOptions: D2D1_LAYER_OPTIONS1_NONE,
         };
         dc.PushLayer(&params, None);
-        dc.FillRectangle(&rect(fx, fy, fx + fw, fy + fh), &vb);
+        // Wo das Bild den Bildschirmrand erreicht, bis unter den Rahmen ziehen
+        let mut r = rect(fx, fy, fx + fw, fy + fh);
+        if (fw - cw).abs() < 2.0 {
+            (r.left, r.right) = (content.rect.left, content.rect.right);
+        }
+        if (fh - ch).abs() < 2.0 {
+            (r.top, r.bottom) = (content.rect.top, content.rect.bottom);
+        }
+        dc.FillRectangle(&r, &vb);
         dc.PopLayer();
         let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
         if deckung < 1.0 {
@@ -1055,26 +1068,29 @@ pub unsafe fn draw(
     };
 
     if !l.fullscreen && !l.mini {
-        dc.SetTransform(&rotation(st.angle, l.cx, l.cy));
-        draw_rahmen(dc, l, st, &ma, rim_c, front_c)?;
+        draw_rahmen(dc, l, st, &ma, rim_c, front_c, Teil::Schatten)?;
     }
 
     // Inhalt: in Ziel-Lage zeichnen, um (angle - target) gedreht → immer deckungsgleich mit dem Rahmen.
     let (cw, ch) = if st.landscape { (sh, sw) } else { (sw, sh) };
     dc.SetTransform(&rotation(st.angle - target, l.cx, l.cy));
-    let content = rrect(l.cx - cw / 2.0, l.cy - ch / 2.0, l.cx + cw / 2.0, l.cy + ch / 2.0, screen_r);
+    // Die Fläche reicht etwas unter den Rahmen, der zuletzt darüberkommt und die sichtbare Kante bildet
+    let mehr = if !l.fullscreen && !l.mini { glanz::UNTER_DEM_RAHMEN } else { 0.0 };
+    let flaeche = |w: f32, h: f32| rrect(l.cx - w / 2.0 - mehr, l.cy - h / 2.0 - mehr, l.cx + w / 2.0 + mehr, l.cy + h / 2.0 + mehr, if screen_r > 0.0 { screen_r + mehr } else { 0.0 });
+    let form = |grad: f32| screen_geometry(dc, l, (sw + 2.0 * mehr, sh + 2.0 * mehr), (screen_rh + mehr, screen_r + mehr), grad);
+    let content = flaeche(cw, ch);
     // Bildschirm mit stetigen Ecken (auf der Scharnierseite andere): im Rahmen hochkant bauen, in die Ziel-Lage drehen
-    let screen_geo = if !l.fullscreen && !l.mini && screen_r > 0.0 { Some(screen_geometry(dc, l, (sw, sh), (screen_rh, screen_r), target)?) } else { None };
+    let screen_geo = if !l.fullscreen && !l.mini && screen_r > 0.0 { Some(form(target)?) } else { None };
 
     if let Some((bitmap, vw, vh)) = st.video {
-        let (k, tx, ty) = draw_bild(dc, &brush, (l.cx, l.cy), bitmap, st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]), 1.0, &content, screen_geo.as_ref())?;
+        let (k, tx, ty) = draw_bild(dc, &brush, (l.cx, l.cy), (cw, ch), bitmap, st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]), 1.0, &content, screen_geo.as_ref())?;
         // Drehung: Das Bild von vorher dreht sich mit dem Gerät weiter und geht dabei weich in das neue über
         if let Some((v, deckung)) = st.vorbild.filter(|v| v.1 > 0.004) {
             let (vt, vw, vh) = if v.landscape { (v.turn, sh, sw) } else { (0.0, sw, sh) };
-            let c = rrect(l.cx - vw / 2.0, l.cy - vh / 2.0, l.cx + vw / 2.0, l.cy + vh / 2.0, screen_r);
-            let geo = if screen_geo.is_some() { Some(screen_geometry(dc, l, (sw, sh), (screen_rh, screen_r), vt)?) } else { None };
+            let c = flaeche(vw, vh);
+            let geo = if screen_geo.is_some() { Some(form(vt)?) } else { None };
             dc.SetTransform(&rotation(st.angle - vt, l.cx, l.cy));
-            draw_bild(dc, &brush, (l.cx, l.cy), &v.bitmap, v.crop.unwrap_or([0.0, 0.0, v.width as f32, v.height as f32]), deckung, &c, geo.as_ref())?;
+            draw_bild(dc, &brush, (l.cx, l.cy), (vw, vh), &v.bitmap, v.crop.unwrap_or([0.0, 0.0, v.width as f32, v.height as f32]), deckung, &c, geo.as_ref())?;
             dc.SetTransform(&rotation(st.angle - target, l.cx, l.cy));
         }
         // erstes Bild nach dem Verbinden: weich vom Warte-Bildschirm überblenden
@@ -1085,7 +1101,7 @@ pub unsafe fn draw(
         }
         // Menü offen: Bild dahinter weichzeichnen (Milchglas wie bei iOS), blendet mit dem Menü ein/aus
         if st.menu.is_some() && st.fx.menu > 0.01 {
-            blur_video(dc, bitmap, &content, k, tx, ty, rotation(st.angle - target, l.cx, l.cy), st.fx.menu)?;
+            blur_video(dc, bitmap, &content, screen_geo.as_ref(), k, tx, ty, rotation(st.angle - target, l.cx, l.cy), st.fx.menu)?;
         }
     } else {
         let grad = wait_gradient(dc, &content)?;
@@ -1189,7 +1205,7 @@ pub unsafe fn draw(
 
     if st.paused {
         brush.SetColor(&color(0.0, 0.0, 0.0, 0.45));
-        dc.FillRoundedRectangle(&content, &brush);
+        fill_screen(dc, &content, screen_geo.as_ref(), &brush);
         let u = cw.min(ch) * 0.055;
         // Pause-Zeichen auf rundem Milchglas, damit es auch vor hellem Bild gut zu sehen ist
         brush.SetColor(&color(0.10, 0.10, 0.12, 0.6));
@@ -1223,9 +1239,9 @@ pub unsafe fn draw(
         fit_text(dc, dw, &f, t, rect(r.left + ph * 0.5, r.top, r.right - ph * 0.5, r.bottom), &brush)?;
     }
 
-    // Dynamic Island / Notch (gehört zum Rahmen)
+    // Rahmen über den Inhalt legen, dazu Dynamic Island / Kameraloch (die Notch steckt schon im Rahmenbild)
     if !l.fullscreen && !l.mini {
-        dc.SetTransform(&rotation(st.angle, l.cx, l.cy));
+        draw_rahmen(dc, l, st, &ma, rim_c, front_c, Teil::Geraet)?;
         let top = l.cy - sh / 2.0;
         brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
         let kamera = l.shape.display().map(|d| d.kamera).unwrap_or(Kamera::Stil);
@@ -1258,21 +1274,6 @@ pub unsafe fn draw(
                 let y = top + sw * 0.045;
                 dc.FillEllipse(&D2D1_ELLIPSE { point: pt(l.cx, y), radiusX: r, radiusY: r }, &brush);
                 linse(dc, &brush, l.cx, y, r * 0.6, st.angle);
-            }
-            (_, Style::Notch) => {
-                // echte Größe je Modell (mm), wie bei der Dynamic Island
-                let (w_mm, h_mm) = l.shape.model.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
-                draw_notch(dc, &brush, l.cx, top, w_mm * mm, h_mm * mm)?;
-                let y = top + h_mm * mm * 0.42;
-                if l.shape.model.is_some_and(|m| m.schmale_notch()) {
-                    linse(dc, &brush, l.cx - mm * 8.0, y, mm * 1.3, st.angle);
-                } else {
-                    // Hörer in der Notch, Kamera rechts daneben
-                    brush.SetColor(&hex(0x1d1e21, 1.0));
-                    let (hw, hh) = (mm * 4.6, mm * 0.6);
-                    dc.FillRoundedRectangle(&rrect(l.cx - hw, y - hh, l.cx + hw, y + hh, hh), &brush);
-                    linse(dc, &brush, l.cx + mm * 8.6, y, mm * 1.3, st.angle);
-                }
             }
             _ => {}
         }
@@ -2435,36 +2436,6 @@ thread_local! {
     static MENU_FONTS: RefCell<Vec<(i32, bool, IDWriteTextFormat)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Notch: oben bündig mit kleinen nach außen gewölbten Übergängen, unten abgerundet
-unsafe fn draw_notch(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, cx: f32, top: f32, w: f32, h: f32) -> Result<()> {
-    let geo = dc.GetFactory()?.CreatePathGeometry()?;
-    let sink = geo.Open()?;
-    let (x0, x1) = (cx - w / 2.0, cx + w / 2.0);
-    let r = h * 0.66; // Rundung unten
-    let e = h * 0.15; // Übergang oben
-    let arc = |x: f32, y: f32, rad: f32, dir: D2D1_SWEEP_DIRECTION| D2D1_ARC_SEGMENT {
-        point: pt(x, y),
-        size: D2D_SIZE_F { width: rad, height: rad },
-        rotationAngle: 0.0,
-        sweepDirection: dir,
-        arcSize: D2D1_ARC_SIZE_SMALL,
-    };
-    sink.BeginFigure(pt(x0 - e, top - 1.0), D2D1_FIGURE_BEGIN_FILLED);
-    sink.AddLine(pt(x0 - e, top));
-    sink.AddArc(&arc(x0, top + e, e, D2D1_SWEEP_DIRECTION_CLOCKWISE));
-    sink.AddLine(pt(x0, top + h - r));
-    sink.AddArc(&arc(x0 + r, top + h, r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
-    sink.AddLine(pt(x1 - r, top + h));
-    sink.AddArc(&arc(x1, top + h - r, r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
-    sink.AddLine(pt(x1, top + e));
-    sink.AddArc(&arc(x1 + e, top, e, D2D1_SWEEP_DIRECTION_CLOCKWISE));
-    sink.AddLine(pt(x1 + e, top - 1.0));
-    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-    sink.Close()?;
-    dc.FillGeometry(&geo, brush, None);
-    Ok(())
-}
-
 /// Linksbündige (oder zentrierte) Schrift fürs Menü, zwischengespeichert
 unsafe fn menu_font(dw: &IDWriteFactory, size: f32, bold: bool, center: bool) -> Result<IDWriteTextFormat> {
     let key = (size * 10.0) as i32 * 2 + center as i32;
@@ -3381,6 +3352,7 @@ unsafe fn blur_video(
     dc: &ID2D1DeviceContext,
     bitmap: &ID2D1Bitmap1,
     content: &D2D1_ROUNDED_RECT,
+    geo: Option<&ID2D1Geometry>,
     k: f32,
     ox: f32,
     oy: f32,
@@ -3394,11 +3366,13 @@ unsafe fn blur_video(
     fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sd.to_le_bytes())?;
     fx.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes())?;
     fx.SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32).to_le_bytes())?;
-    let factory = dc.GetFactory()?;
-    let geo = factory.CreateRoundedRectangleGeometry(content)?;
+    let maske: ID2D1Geometry = match geo {
+        Some(g) => g.clone(),
+        None => dc.GetFactory()?.CreateRoundedRectangleGeometry(content)?.cast()?,
+    };
     let params = D2D1_LAYER_PARAMETERS1 {
         contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
-        geometricMask: std::mem::ManuallyDrop::new(Some(geo.cast()?)),
+        geometricMask: std::mem::ManuallyDrop::new(Some(maske)),
         maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
         maskTransform: Matrix3x2::identity(),
         opacity: alpha,
@@ -3414,7 +3388,7 @@ unsafe fn blur_video(
     dc.PopLayer();
     // Kurz abdunkeln, damit die Schrift im Menü gut lesbar ist
     let b = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.25 * alpha), None)?;
-    dc.FillRoundedRectangle(content, &b);
+    fill_screen(dc, content, geo, &b);
     let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
     Ok(())
 }

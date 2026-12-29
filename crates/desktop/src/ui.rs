@@ -831,9 +831,9 @@ thread_local! {
     static RAHMEN: std::cell::RefCell<glanz::Speicher<TextureHandle>> = const { std::cell::RefCell::new(glanz::Speicher::neu()) };
 }
 
-/// Gerät ohne Bildschirminhalt: Schatten, Tasten, Metallkante, Glasfront als fertiges Bild (siehe glanz.rs).
-/// Aufbau wie `draw_rahmen` unter Windows. `px` = Größe eines Bildschirmpixels in Punkten.
-fn rahmen_mesh(ctx: &egui::Context, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32, px: f32) -> Vec<Mesh> {
+/// Gerät als fertiges Bild (siehe glanz.rs): Schatten (gehört unter den Bildschirminhalt) und Tasten, Metallkante,
+/// Glasfront (kommen darüber, ihr Ausschnitt gibt dem Inhalt eine glatte Kante). Aufbau wie `draw_rahmen` unter Windows. `px` = Größe eines Bildschirmpixels in Punkten.
+fn rahmen_mesh(ctx: &egui::Context, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32, px: f32) -> (Mesh, Vec<Mesh>) {
     let style = l.shape.style;
     let mm = l.phone_w / l.shape.breite_mm();
     let geraet = glanz::Geraet {
@@ -866,14 +866,14 @@ fn rahmen_mesh(ctx: &egui::Context, l: &Layout, st: &DrawState, k: &rahmen::Mass
         let mut v = vec![];
         // Der Schatten fällt auf dem Monitor immer nach unten, auch bei gedrehtem Gerät
         let Ok(f) = sp.schatten(&k, 1.0 / px, still, laden);
-        v.push(bild(&f, 1.0, 6.0));
+        let schatten = bild(&f, 1.0, 6.0);
         let Ok(f) = sp.geraet(&k, mm / px, &geraet, erst, still, laden);
         v.push(bild(&f, 1.0, 0.0));
         if let Some((viertel, deckkraft)) = dann {
             let Ok(f) = sp.geraet(&k, mm / px, &geraet, viertel, false, laden);
             v.push(bild(&f, deckkraft, 0.0));
         }
-        v
+        (schatten, v)
     })
 }
 
@@ -885,8 +885,9 @@ fn bild_rect((vw, vh): (u32, u32), crop: Option<[f32; 4]>, content: Rect) -> Rec
 
 /// Gespiegeltes Bild (Ausschnitt `crop`) in den Bildschirm `content` mit dem Umriss `pts` eingepasst:
 /// schwarzer Grund (leer, wenn das Bild alles füllt) und Bild.
+/// `mehr`: So weit reicht `pts` über `content` hinaus (unter den Rahmen).
 /// `flaeche`: Fläche aus ganzen Bildschirmpixeln und Texturgröße dafür (siehe `pixel_rect`); dann wird nichts verzerrt.
-fn bild_mesh((tex, vw, vh): (egui::TextureId, u32, u32), crop: Option<[f32; 4]>, content: Rect, pts: &[Pos2], feather: f32, flaeche: Option<(Rect, (u32, u32), f32)>) -> (Mesh, Mesh) {
+fn bild_mesh((tex, vw, vh): (egui::TextureId, u32, u32), crop: Option<[f32; 4]>, content: Rect, mehr: f32, pts: &[Pos2], feather: f32, flaeche: Option<(Rect, (u32, u32), f32)>) -> (Mesh, Mesh) {
     let (cw, ch) = (content.width(), content.height());
     let [sx, sy, sw0, sh0] = crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
     let frect = bild_rect((vw, vh), crop, content);
@@ -907,6 +908,8 @@ fn bild_mesh((tex, vw, vh): (egui::TextureId, u32, u32), crop: Option<[f32; 4]>,
     if (fw - cw).abs() >= 2.0 || (fh - ch).abs() >= 2.0 {
         fill_convex(&mut schwarz, pts, feather, &|_| Color32::BLACK, None);
     }
+    // Wo das Bild den Bildschirmrand erreicht, bis unter den Rahmen ziehen
+    let frect = frect.expand2(vec2(if (fw - cw).abs() < 2.0 { mehr } else { 0.0 }, if (fh - ch).abs() < 2.0 { mehr } else { 0.0 }));
     let poly = clip_convex(&[frect.left_top(), frect.right_top(), frect.right_bottom(), frect.left_bottom()], pts);
     let mut bild = Mesh::with_texture(tex);
     fill_convex(&mut bild, &poly, feather, &|_| Color32::WHITE, Some(&uv));
@@ -955,22 +958,28 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
             (cw, ch, r, r)
         }
     };
-    // ---- Rahmen (im Hochformat gebaut, dann um `angle` gedreht) ----
+    // ---- Rahmen (im Hochformat gebaut, dann um `angle` gedreht): Schatten jetzt, das Gerät nach dem Inhalt ----
+    let lege = |mut m: Mesh| {
+        scale_mesh(&mut m, k_intro, center);
+        fade_mesh(&mut m, fade);
+        p.add(EShape::mesh(m));
+    };
+    let mut rahmen = vec![];
     if framed {
-        for mut m in rahmen_mesh(p.ctx(), l, st, &ma, rim_c, front_c, feather) {
-            scale_mesh(&mut m, k_intro, center);
-            fade_mesh(&mut m, fade);
-            p.add(EShape::mesh(m));
-        }
+        let (schatten, r) = rahmen_mesh(p.ctx(), l, st, &ma, rim_c, front_c, feather);
+        lege(schatten);
+        rahmen = r;
     }
 
     // ---- Bildschirm-Inhalt: in Ziel-Lage, um (angle − target) gedreht ----
     let (cw, ch) = if st.landscape { (sh, sw) } else { (sw, sh) };
     let content = Rect::from_center_size(center, vec2(cw, ch));
     // Umriss im Hochformat bauen, in die Ziel-Lage drehen (Scharnierseite kann andere Ecken haben)
-    let screen = Rect::from_center_size(center, vec2(sw, sh));
+    // Im Rahmen reicht die Fläche etwas unter ihn, er kommt zuletzt darüber und bildet die sichtbare Kante
+    let mehr = if framed { glanz::UNTER_DEM_RAHMEN * feather } else { 0.0 };
+    let screen = Rect::from_center_size(center, vec2(sw, sh)).expand(mehr);
     let screen_hoch = if framed {
-        umriss_points(((screen.left(), screen.top(), screen.right(), screen.bottom()), screen_rh, screen_r), feather)
+        umriss_points(((screen.left(), screen.top(), screen.right(), screen.bottom()), screen_rh + mehr, screen_r + mehr), feather)
     } else {
         rr_points(screen, screen_rh, screen_r)
     };
@@ -992,14 +1001,14 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let jetzt = p.ctx().tex_manager().read().meta(tex).map(|m| m.resolution);
                 flaeche = (jetzt == Some([size.0 as usize, size.1 as usize])).then_some((px, size, ppp));
             }
-            let (schwarz, bild) = bild_mesh((tex, vw, vh), st.crop, content, &screen_pts, feather, flaeche);
+            let (schwarz, bild) = bild_mesh((tex, vw, vh), st.crop, content, mehr, &screen_pts, feather, flaeche);
             cm = schwarz;
             vm = Some(bild);
             if let Some(v) = st.vorbild.as_ref().filter(|v| v.deckung > 0.004) {
                 let (vt, size) = if v.landscape { (v.turn, vec2(sh, sw)) } else { (0.0, vec2(sw, sh)) };
                 let mut pts = screen_hoch.clone();
                 rotate_points(&mut pts, vt, center);
-                let (mut schwarz, mut bild) = bild_mesh(v.bild, v.crop, Rect::from_center_size(center, size), &pts, feather, None);
+                let (mut schwarz, mut bild) = bild_mesh(v.bild, v.crop, Rect::from_center_size(center, size), mehr, &pts, feather, None);
                 for m in [&mut schwarz, &mut bild] {
                     m.rotate(Rot2::from_angle((st.angle - vt).to_radians()), center);
                     scale_mesh(m, k_intro, center);
@@ -1042,7 +1051,9 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         draw_pair(p, l, st, content, qr, screen_r);
     }
     if st.paused && steady {
-        p.rect_filled(content, screen_r, rgba(0.0, 0.0, 0.0, 0.45));
+        let mut m = Mesh::default();
+        fill_convex(&mut m, &screen_pts, feather, &|_| rgba(0.0, 0.0, 0.0, 0.45), None);
+        p.add(EShape::mesh(m));
         let u = cw.min(ch) * 0.07;
         for x in [l.cx - u * 0.6, l.cx + u * 0.6] {
             p.rect_filled(Rect::from_center_size(pos2(x, l.cy), vec2(u * 0.6, u * 2.0)), u * 0.15, rgba(1.0, 1.0, 1.0, 0.9));
@@ -1064,7 +1075,10 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         p.galley(pos2(l.cx - gal.size().x / 2.0, by - gal.size().y / 2.0), gal, Color32::WHITE);
     }
 
-    // ---- Kamera: Dynamic Island / Notch / Kameraloch (gehört zum Rahmen) ----
+    // ---- Rahmen über den Inhalt ----
+    rahmen.into_iter().for_each(lege);
+
+    // ---- Kamera: Dynamic Island / Kameraloch (die Notch steckt schon im Rahmenbild) ----
     if framed {
         let mut m = Mesh::default();
         let top = l.cy - sh / 2.0;
@@ -1096,19 +1110,6 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let c = pos2(l.cx, top + sw * 0.045);
                 fill_convex(&mut m, &circle_points(c, r), feather, &|_| Color32::BLACK, None);
                 linse(&mut m, c, r * 0.6, feather, st.angle);
-            }
-            (_, Style::Notch) => {
-                let (w_mm, h_mm) = l.shape.model.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
-                notch(&mut m, l.cx, top, w_mm * mm, h_mm * mm, feather);
-                let y = top + h_mm * mm * 0.42;
-                if l.shape.model.is_some_and(|m| m.schmale_notch()) {
-                    linse(&mut m, pos2(l.cx - mm * 8.0, y), mm * 1.3, feather, st.angle);
-                } else {
-                    // Hörer in der Notch, Kamera rechts daneben
-                    let r = Rect::from_center_size(pos2(l.cx, y), vec2(mm * 9.2, mm * 1.2));
-                    fill_convex(&mut m, &rr_points(r, mm * 0.6, mm * 0.6), feather, &|_| hex(0x1d1e21, 1.0), None);
-                    linse(&mut m, pos2(l.cx + mm * 8.6, y), mm * 1.3, feather, st.angle);
-                }
             }
             _ => {}
         }
@@ -1252,40 +1253,6 @@ fn draw_present_hint(p: &Painter, l: &Layout, a: f32) {
     p.rect_filled(r, ph / 2.0, rgba(0.11, 0.11, 0.13, 0.82 * a));
     p.rect_stroke(r.shrink(0.5), ph / 2.0, Stroke::new(1.0, rgba(1.0, 1.0, 1.0, 0.14 * a)), egui::StrokeKind::Inside);
     p.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
-}
-
-/// Notch: Rechteck mit runden unteren Ecken, oben in den Rand übergehend
-fn notch(m: &mut Mesh, cx: f32, top: f32, w: f32, h: f32, feather: f32) {
-    let r = h * 0.66;
-    let rect = r4(cx - w / 2.0, top - 1.0, cx + w / 2.0, top + h);
-    let mut pts = vec![rect.left_top(), rect.right_top()];
-    let n = 10;
-    for i in 0..=n {
-        let a = (0.0 + 90.0 * i as f32 / n as f32).to_radians();
-        pts.push(pos2(rect.right() - r, rect.bottom() - r) + vec2(a.cos(), a.sin()) * r);
-    }
-    for i in 0..=n {
-        let a = (90.0 + 90.0 * i as f32 / n as f32).to_radians();
-        pts.push(pos2(rect.left() + r, rect.bottom() - r) + vec2(a.cos(), a.sin()) * r);
-    }
-    fill_convex(m, &pts, feather, &|_| Color32::BLACK, None);
-    // kleine Übergangs-Rundungen zum Rand
-    let e = h * 0.15;
-    for (sx, x) in [(-1.0f32, rect.left()), (1.0, rect.right())] {
-        let mut q = vec![pos2(x, top), pos2(x + sx * e, top)];
-        for i in 0..=6 {
-            let a = (i as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
-            q.push(pos2(x + sx * (e - e * a.sin()), top + e - e * a.cos()));
-        }
-        q.push(pos2(x, top + e));
-        if sx > 0.0 {
-            q.reverse();
-        }
-        // nur ein schmaler Keil, Antialiasing reicht hier ohne Feder
-        let mut tmp = Mesh::default();
-        fill_convex(&mut tmp, &[pos2(x, top), pos2(x + sx * e, top), pos2(x, top + e)], feather * 0.3, &|_| Color32::BLACK, None);
-        m.append(tmp);
-    }
 }
 
 /// Zentrierter Text mit Umbruch, höchstens `max_h` hoch und kein Wort breiter als `w` (sonst kleinere Schrift)

@@ -725,7 +725,90 @@ pub fn geraet(k: &Masse, mm: f32, g: &Geraet, winkel: f32) -> Bild {
         falz(&mut lw, k, mm);
     }
     front_teile(&mut lw, k, g, mm, &li, hell);
+    ausschnitt(&mut lw, k, &ecke);
+    if g.style == Style::Notch {
+        notch(&mut lw, k, g.modell, mm, &li);
+    }
     Bild { w, h, links: lw.x0 - k.mitte.0, oben: lw.y0 - k.mitte.1, raster: 1.0, punkte: lw.d }
+}
+
+/// So weit (Bildpunkte) wird der Bildschirminhalt unter den Rahmen gezogen. Seine eigene Kante ist dadurch nie zu
+/// sehen, sichtbar ist nur die geglättete Kante des Ausschnitts, auch mitten in der Drehung.
+pub const UNTER_DEM_RAHMEN: f32 = 1.5;
+
+/// Öffnung für den Bildschirm: Der Rahmen liegt über dem Inhalt und gibt ihm die saubere Kante.
+fn ausschnitt(lw: &mut Leinwand, k: &Masse, ecke: &Ecke) {
+    let (l, t, r, b) = (k.mitte.0 - k.sw / 2.0, k.mitte.1 - k.sh / 2.0, k.mitte.0 + k.sw / 2.0, k.mitte.1 + k.sh / 2.0);
+    let form = Form { r: (l, t, r, b), rl: k.screen_rh, rr: k.screen_r, ecke };
+    let (xs, ys) = lw.bereich((l - 1.0, t - 1.0, r + 1.0, b + 1.0));
+    let (x0, y0, breite) = (lw.x0, lw.y0, lw.w);
+    // so weit reichen die Rundungen; daneben sind die Kanten gerade
+    let (weit_l, weit_r) = (k.screen_rh * REICHWEITE + 2.0, k.screen_r * REICHWEITE + 2.0);
+    for y in ys {
+        let py = y0 + y as f32 + 0.5;
+        let tief = (py - t).min(b - py);
+        let spalte = |x: f32| ((x - x0).max(0.0) as usize).clamp(xs.start, xs.end);
+        let (von, bis) = if tief < 1.0 {
+            (xs.end, xs.end)
+        } else {
+            (spalte(l + if tief < weit_l { weit_l } else { 2.0 }), spalte(r - if tief < weit_r { weit_r } else { 2.0 }))
+        };
+        let zeile = &mut lw.d[y * breite * 4..(y + 1) * breite * 4];
+        if von < bis {
+            zeile[von * 4..bis * 4].fill(0);
+        }
+        for x in (xs.start..von).chain(bis.max(von)..xs.end) {
+            let (d, _) = form.abstand(x0 + x as f32 + 0.5, py, 1.0);
+            let bleibt = 1.0 - (d + 0.5).clamp(0.0, 1.0);
+            if bleibt < 1.0 {
+                for v in &mut zeile[x * 4..x * 4 + 4] {
+                    *v = (*v as f32 * bleibt + 0.5) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Notch mit Hörer und Kamera, echte Größe je Modell. Ragt vom Rahmen in den Bildschirm.
+fn notch(lw: &mut Leinwand, k: &Masse, modell: Option<&Modell>, mm: f32, li: &Licht) {
+    let (cx, top) = (k.mitte.0, k.mitte.1 - k.sh / 2.0);
+    let (w_mm, h_mm) = modell.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
+    let (halb, h) = (w_mm * mm / 2.0, h_mm * mm);
+    // Rundung unten, Übergang zum Rahmen oben
+    let (r, e) = (h * 0.66, h * 0.15);
+    let (xs, ys) = lw.bereich((cx - halb - e - 1.0, top, cx + halb + e + 1.0, top + h + 1.0));
+    for y in ys {
+        for x in xs.clone() {
+            let (px, py) = ((lw.x0 + x as f32 + 0.5 - cx).abs(), lw.y0 + y as f32 + 0.5 - top);
+            let (qx, qy) = (px - (halb - r), py - (h - r));
+            let mut d = if qx > 0.0 && qy > 0.0 { r - (qx * qx + qy * qy).sqrt() } else { (halb - px).min(h - py) };
+            if px > halb - 1.0 && px < halb + e && py < e {
+                d = d.max(((halb + e - px).powi(2) + (e - py).powi(2)).sqrt() - e);
+            }
+            let a = (d + 0.5).clamp(0.0, 1.0);
+            if a > 0.0 {
+                lw.legen(x, y, [0.0; 3], a);
+            }
+        }
+    }
+    let y = top + h * 0.42;
+    if modell.is_some_and(|m| m.schmale_notch()) {
+        lw.linse(cx - mm * 8.0, y, mm * 1.3, li);
+        return;
+    }
+    // Hörer in der Notch, Kamera rechts daneben
+    let (hw, hh) = (mm * 4.6, mm * 0.6);
+    let (xs, ys) = lw.bereich((cx - hw - 1.0, y - hh - 1.0, cx + hw + 1.0, y + hh + 1.0));
+    for zeile in ys {
+        for x in xs.clone() {
+            let (px, py) = (lw.x0 + x as f32 + 0.5 - cx, lw.y0 + zeile as f32 + 0.5 - y);
+            let a = (hh - ((px.abs() - (hw - hh)).max(0.0).powi(2) + py * py).sqrt() + 0.5).clamp(0.0, 1.0);
+            if a > 0.0 {
+                lw.legen(x, zeile, farbe(0x1d1e21), a);
+            }
+        }
+    }
+    lw.linse(cx + mm * 8.6, y, mm * 1.3, li);
 }
 
 fn to_u8(v: f32) -> u8 {
@@ -1025,12 +1108,14 @@ mod tests {
                     // Ränder des Bildes sind leer: Beim Drehen gibt es keine harte Bildkante
                     let z = b.w * 4;
                     assert!(b.punkte[..z].iter().chain(&b.punkte[b.punkte.len() - z..]).all(|v| *v == 0), "{}", m.name);
-                    // quer durch die Mitte ist das Gehäuse lückenlos gefüllt
+                    // Rahmen lückenlos gefüllt, Bildschirm genau ausgeschnitten
+                    let soll = |innen: bool| if innen { 0 } else { 255 };
                     for x in l as i32 + k.hinge as i32 + 2..r as i32 - 1 {
-                        assert_eq!(punkt(&b, x as f32, 20.0)[3], 255, "{} x {x}", m.name);
+                        assert_eq!(punkt(&b, x as f32, 20.0)[3], soll(x as f32 >= -k.sw / 2.0 && (x as f32) < k.sw / 2.0), "{} x {x}", m.name);
                     }
                     for y in t as i32 + 1..u as i32 - 1 {
-                        assert_eq!(punkt(&b, k.hinge, y as f32)[3], 255, "{} y {y}", m.name);
+                        let notch = m.style == Style::Notch && (y as f32) < -k.sh / 2.0 + m.notch_mm().1 * mm + 1.0;
+                        assert_eq!(punkt(&b, k.hinge, y as f32)[3], if notch && y as f32 >= -k.sh / 2.0 + m.notch_mm().1 * mm - 1.0 { continue } else { soll(!notch && y as f32 >= -k.sh / 2.0 && (y as f32) < k.sh / 2.0) }, "{} y {y}", m.name);
                     }
                     // Metallkante rechts: deutlicher Unterschied zwischen hellster und dunkelster Stelle
                     let kante: Vec<u32> = (0..k.rim as i32).map(|i| helligkeit(punkt(&b, r - 1.0 - i as f32, 40.0))).collect();
@@ -1040,6 +1125,58 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Kante des Bildschirms: genau die Form aus rahmen.rs, geglättet statt in Stufen
+    #[test]
+    fn bildschirmkante_ist_glatt() {
+        let innen_im_umriss = |pts: &[P], (x, y): P| {
+            let mut drin = false;
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                    drin = !drin;
+                }
+            }
+            drin
+        };
+        for (name, innen, pw) in [("iPhone18,1", false, 371.0), ("iPhone18,1", false, 170.0), ("iPhone17,3", false, 555.0)] {
+            let (k, _, _) = aufbau(finden(name).unwrap(), innen, pw);
+            // nur der Ausschnitt, aus einer vollen Fläche
+            let (l, t, r, b) = k.body;
+            let (w, h) = ((r - l) as usize, (b - t) as usize);
+            let mut lw = Leinwand { w, h, x0: l, y0: t, d: vec![255; w * h * 4] };
+            ausschnitt(&mut lw, &k, &Ecke::neu());
+            let bild = Bild { w, h, links: l - k.mitte.0, oben: t - k.mitte.1, raster: 1.0, punkte: lw.d };
+            let (hw, hh) = (k.sw / 2.0, k.sh / 2.0);
+            let mut pts = vec![];
+            for (start, kurven) in umriss((-hw, -hh, hw, hh), k.screen_rh, k.screen_r).ecken {
+                pts.push(start);
+                let mut von = start;
+                for [a, b, c] in kurven {
+                    for i in 1..=60 {
+                        let (t, s) = (i as f32 / 60.0, 1.0 - i as f32 / 60.0);
+                        let f = |p: f32, q: f32, r: f32, z: f32| s * s * s * p + 3.0 * s * s * t * q + 3.0 * s * t * t * r + t * t * t * z;
+                        pts.push((f(von.0, a.0, b.0, c.0), f(von.1, a.1, b.1, c.1)));
+                    }
+                    von = c;
+                }
+            }
+            let (mut halb, mut fehler) = (0, 0.0f32);
+            let n = (k.screen_r * REICHWEITE) as i32 + 3;
+            for y in 0..n {
+                for x in 0..n {
+                    let (l, o) = (-hw - 1.0 + x as f32, -hh - 1.0 + y as f32);
+                    // wahre Bedeckung mit 8 × 8 Stichproben
+                    let voll = (0..64).filter(|i| innen_im_umriss(&pts, (l + (i % 8) as f32 / 8.0 + 0.0625, o + (i / 8) as f32 / 8.0 + 0.0625))).count() as f32 / 64.0;
+                    let ist = 1.0 - punkt(&bild, l + 0.01, o + 0.01)[3] as f32 / 255.0;
+                    fehler = fehler.max((ist - voll).abs());
+                    halb += (ist > 0.05 && ist < 0.95) as i32;
+                }
+            }
+            assert!(fehler < 0.14, "{name} {pw}: {fehler}");
+            assert!(halb as f32 > k.screen_r, "{name} {pw}: nur {halb} geglättete Punkte");
         }
     }
 
