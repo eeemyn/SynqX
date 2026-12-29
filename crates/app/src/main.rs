@@ -18,15 +18,21 @@
 mod absturz;
 mod anim;
 mod bericht;
+mod drehbild;
+mod drehung;
 mod farbe;
+mod glanz;
 mod kabel;
 mod leistung;
 mod modelle;
 mod netz;
 mod rahmen;
+mod schaerfe;
 mod settings;
+mod tray;
 mod ui;
 mod update;
+mod verkleinern;
 #[cfg(test)]
 mod vorschau;
 
@@ -45,6 +51,7 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -53,8 +60,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
-    TIMER_ALL_ACCESS,
+    CreateEventW, CreateMutexW, CreateWaitableTimerExW, GetCurrentProcess, ProcessPowerThrottling, SetEvent, SetPriorityClass, SetProcessInformation,
+    SetWaitableTimer, ABOVE_NORMAL_PRIORITY_CLASS, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, TIMER_ALL_ACCESS,
 };
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -319,13 +327,14 @@ const MIN_RESET_MS: u64 = 600;
 /// Ereignisse vom Android-Handy tragen diese Kennung statt der AirPlay-Generation
 const ANDROID_GEN: u32 = u32::MAX;
 
-/// Längste Bildseite für Android: wie beim iPhone höchstens 2160 (Auto), 1440p bis 2304 – mehr schafft der
-/// H.264-Decoder von Windows nicht (max. 4096 × 2304); Handys mit schwachem Encoder verkleinert scrcpy selbst
+/// Längste Bildseite für Android: „Auto“ reicht für jedes Handy in voller Auflösung (die meisten haben 2340 bis 2520,
+/// die größten 3200 Punkte). Mit H.264 und im WLAN begrenzt der Android-Teil selbst, siehe `params` dort;
+/// Handys mit schwachem Encoder verkleinert scrcpy.
 fn android_size(s: &Settings) -> u32 {
     match s.size {
         (1920, 1080) => 1920,
         (2560, 1440) => 2304,
-        _ => 2160,
+        _ => 3200,
     }
 }
 
@@ -415,6 +424,8 @@ unsafe fn app_icon(size: i32) -> HICON {
 }
 
 const WM_TRAY: u32 = WM_APP + 1;
+/// Wahl im Menü am Symbol neben der Uhr (WPARAM = TRAY_…)
+const WM_TRAY_CHOICE: u32 = WM_APP + 0x51;
 const TRAY_SHOW: usize = 1;
 const TRAY_SETTINGS: usize = 2;
 const TRAY_QUIT: usize = 3;
@@ -439,6 +450,22 @@ unsafe extern "system" fn native_crash(info: *const EXCEPTION_POINTERS) -> i32 {
     0 // EXCEPTION_CONTINUE_SEARCH
 }
 
+/// Bilder pünktlich zeigen, auch wenn ein anderes Programm (Spiel, Download) den PC auslastet: etwas Vorrang und keine
+/// Stromspar-Bremse, die Windows 11 sonst Fenstern im Hintergrund auferlegt. Gibt zurück, ob beides klappte.
+fn vorrang() -> bool {
+    unsafe {
+        let me = GetCurrentProcess();
+        // Windows 10 kennt den Teil mit den Zeitgebern noch nicht
+        let bremse_aus = [PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED]
+            .into_iter()
+            .any(|mask| {
+                let st = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: mask, StateMask: 0 };
+                SetProcessInformation(me, ProcessPowerThrottling, &st as *const _ as *const _, std::mem::size_of_val(&st) as u32).is_ok()
+            });
+        SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS).is_ok() && bremse_aus
+    }
+}
+
 fn main() -> Result<()> {
     absturz::begin();
     // Absturz: Ursache ins app.log schreiben, damit sie sich später finden lässt
@@ -457,6 +484,7 @@ fn main() -> Result<()> {
         // Abstürze außerhalb von Rust (z. B. im Grafiktreiber)
         SetUnhandledExceptionFilter(Some(native_crash));
     }
+    vorrang();
     let r = run_app();
     if let Err(e) = &r {
         // Fehler beim Start (z. B. Grafiktreiber): melden statt still zu verschwinden
@@ -483,8 +511,9 @@ unsafe fn already_running() -> bool {
     };
     if absturz::other_running(taken) {
         if let Ok(h) = FindWindowW(w!("SynqXWindow"), None) {
-            let _ = ShowWindow(h, SW_SHOW);
-            let _ = ShowWindow(h, SW_RESTORE);
+            // „Async“: Hängt die laufende App gerade, soll dieser Start nicht mit ihr hängen
+            let _ = ShowWindowAsync(h, SW_SHOW);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
             let _ = SetForegroundWindow(h);
         }
         return true;
@@ -809,7 +838,18 @@ pub struct App {
     /// Breite des Handy-Körpers im Hochformat, in Pixeln.
     phone_w: f32,
     landscape: bool,
-    angle: f32,
+    /// Lage des Geräts samt laufender Dreh-Animation
+    dreh: drehung::Drehung,
+    /// Seite, auf die sich das Gerät quer dreht (−90 = links herum, 90 = rechts herum)
+    turn: f32,
+    /// Lage, die das Gerät selbst meldet (nur Android), im Bild erkannt (iPhone, iPad) oder von Hand gewählt, in Vierteldrehungen im Uhrzeigersinn
+    lage: Option<i8>,
+    /// Bild vor dem letzten Formatwechsel: wird beim Drehen weich überblendet
+    vorbild: Option<Vorbild>,
+    /// Drehrichtung aus dem Bild (iPhone und iPad), kleine Bilder dafür und Uhr
+    erkenner: drehbild::Erkenner,
+    verkleinerer: verkleinern::Verkleinerer,
+    erkenner_uhr: Instant,
     /// zuletzt gesehene Bildgröße (für das Log)
     last_size: (u32, u32),
     /// Foto-/Video-Modus von iOS: sichtbarer Ausschnitt ohne schwarze Ränder
@@ -821,8 +861,11 @@ pub struct App {
     /// Zeitpunkt der Verbindungsanfrage (für „erstes Bild nach … ms“)
     connect_at: Option<Instant>,
     net_gap: f32,
-    /// Glättung „Auto“: aktueller Puffer in ns, passt sich den WLAN-Schwankungen an
-    jitter_ns: f64,
+    /// empfangene Bilder und Bytes seit der letzten Zeile „Bildrate“ im Protokoll
+    net_frames: u32,
+    net_bytes: u64,
+    /// wann jedes Bild gezeigt wird (gleicht WLAN-Schwankungen aus)
+    takt: airplay::takt::Takt,
     crop_at: Option<Instant>,
     /// iOS zeigt ein Foto/Video formatfüllend (Haltung unbekannt)
     media_mode: bool,
@@ -854,11 +897,10 @@ pub struct App {
     stat_frames: u32,
     stat_gap: f32,
     stat_last: Option<Instant>,
-    rot_anim: Option<Anim>,
+    /// zuletzt von `resize_window_centered` gesetzte Fenstergröße
+    own_size: (i32, i32),
     /// Handygröße beim Drehen (begrenzt auf den Bildschirm, danach wieder wie gewünscht)
     rot_size: anim::DrehGroesse,
-    /// Größe vor der Drehung ÷ Größe danach: gleitet während der Dreh-Animation auf 1
-    rot_zoom: f32,
     paused: bool,
     fullscreen: bool,
     saved_rect: RECT,
@@ -886,8 +928,6 @@ pub struct App {
     audio_at: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Bilder, die auf ihren Anzeigezeitpunkt warten: (Aufnahme-ns, Ankunft-ns, Daten)
     vq: VecDeque<(u64, u64, Vec<u8>)>,
-    /// Laufzeit-Messungen (Ankunft, Ankunft − Aufnahme) der letzten 2 s
-    offs: VecDeque<(u64, i64)>,
     bridge: Option<airplay::Bridge>,
     /// wartet auf Android-Handys per USB (nur wenn adb + scrcpy-Server mitgeliefert sind)
     android: Option<android::Watcher>,
@@ -915,6 +955,8 @@ pub struct App {
     decoder_used: bool,
     /// hängenden Decoder erkennen und neu anlegen
     dec_recovery: decoder::Recovery,
+    /// Pakete ohne ein einziges Bild
+    silence: decoder::Silence,
     video: Option<Video>,
     pin: Option<(String, Instant)>,
     client_name: Option<String>,
@@ -961,7 +1003,7 @@ pub struct App {
     present: bool,
     /// Fensterrechteck und Gehäusehöhe vor dem Präsentationsmodus (für die Rückkehr)
     present_saved: (RECT, f32),
-    /// Handybreite im Präsentationsmodus (gleitet weich bei Drehung / anderem Modell)
+    /// Handybreite im Präsentationsmodus (gleitet weich bei anderem Modell)
     present_pw: anim::Spring,
     /// Einschaltzeit für den kurzen Hinweis „Esc zum Beenden“
     present_hint: Option<Instant>,
@@ -1010,6 +1052,18 @@ pub struct App {
     setup_check: SetupCheck,
     /// zuletzt gesehener Netzwerk-Status (Einrichtungshilfe prüft bei einer Änderung neu)
     setup_net_seen: Option<String>,
+}
+
+/// Letztes Bild vor einem Formatwechsel (siehe `App::vorbild`)
+pub struct Vorbild {
+    pub bitmap: ID2D1Bitmap1,
+    pub width: u32,
+    pub height: u32,
+    pub crop: Option<[f32; 4]>,
+    /// Lage, in der es zu sehen war
+    pub landscape: bool,
+    pub turn: f32,
+    seit: Instant,
 }
 
 struct Video {
@@ -1093,14 +1147,22 @@ impl App {
             scale,
             phone_w: 300.0 * scale,
             landscape: false,
-            angle: 0.0,
+            dreh: Default::default(),
+            turn: settings.turn,
+            lage: None,
+            vorbild: None,
+            erkenner: Default::default(),
+            verkleinerer: Default::default(),
+            erkenner_uhr: Instant::now(),
             last_size: (0, 0),
             crop: None,
             menu: None,
             net_last: 0,
             connect_at: None,
             net_gap: 0.0,
-            jitter_ns: 17_000_000.0,
+            net_frames: 0,
+            net_bytes: 0,
+            takt: Default::default(),
             crop_at: None,
             media_mode: false,
             manual_rot: false,
@@ -1120,9 +1182,8 @@ impl App {
             stat_frames: 0,
             stat_gap: 0.0,
             stat_last: None,
-            rot_anim: None,
+            own_size: (0, 0),
             rot_size: Default::default(),
-            rot_zoom: 1.0,
             paused: false,
             fullscreen: false,
             saved_rect: RECT::default(),
@@ -1144,7 +1205,6 @@ impl App {
             timer,
             audio_at: Default::default(),
             vq: VecDeque::new(),
-            offs: VecDeque::new(),
             bridge: None,
             android: None,
             android_on: false,
@@ -1160,6 +1220,7 @@ impl App {
             decoder: None,
             decoder_used: false,
             dec_recovery: Default::default(),
+            silence: Default::default(),
             video: None,
             pin: None,
             client_name: None,
@@ -1214,8 +1275,7 @@ impl App {
 
     fn layout(&self) -> Layout {
         let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
-        let zoom = self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
-        let mut l = Layout::new(w, h, self.scale, self.phone_w * zoom, self.shape, self.landscape, self.fullscreen, self.collapsed);
+        let mut l = Layout::new(w, h, self.scale, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
         l.menu_page = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.page).unwrap_or(0);
         l.menu_step = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.step).unwrap_or(0);
@@ -1225,6 +1285,9 @@ impl App {
             l.set_mini();
         } else if self.present {
             l.set_present();
+        }
+        if self.dreh.laeuft() {
+            l.set_drehung(self.dreh.grad(), self.dreh.zoom());
         }
         l
     }
@@ -1247,6 +1310,7 @@ impl App {
 
     /// Fenstergröße zurücksetzen: Handy ca. 75 % der Bildschirmhöhe, Handy mittig auf dem aktuellen Monitor
     unsafe fn reset_size(&mut self) -> Result<()> {
+        self.stop_rotation();
         if self.mini {
             self.exit_mini()?;
         }
@@ -1274,6 +1338,7 @@ impl App {
 
     /// An Bildschirm anpassen: Handy so groß wie möglich, bis knapp über die Taskleiste, genau mittig auf dem aktuellen Monitor
     unsafe fn fit_screen(&mut self) -> Result<()> {
+        self.stop_rotation();
         if self.mini {
             self.exit_mini()?;
         }
@@ -1367,6 +1432,9 @@ impl App {
         match Gfx::new(self.hwnd, w, h, self.gfx.software) {
             Ok(g) => {
                 self.gfx = g;
+                self.vorbild = None;
+                self.verkleinerer = Default::default();
+                self.erkenner.leeren();
                 self.color_failed = false;
                 // vorbereitetes Ausblenden gehört zum alten Gerät; hatte die Fensterprozedur schon ausgeblendet,
                 // gilt das Fenster als unsichtbar (wird gleich wieder eingeblendet)
@@ -1423,13 +1491,20 @@ impl App {
         }
         self.adopt_restore_hide();
         let inputs: Vec<Input> = INPUTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        // Ein Fehler bei einer Eingabe darf die übrigen nicht verschlucken (z. B. „Schließen“)
+        let mut failed = None;
         for i in inputs {
-            self.handle(i)?;
+            if let Err(e) = self.handle(i) {
+                failed.get_or_insert(e);
+            }
             self.dirty = true;
         }
         // Fenster geschlossen / Beenden: sofort raus, nicht erst zeichnen und warten
         if !self.running {
             return Ok(());
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         let new_frame = self.process_events()?;
         self.housekeeping();
@@ -1445,8 +1520,8 @@ impl App {
             return Ok(());
         }
         // Nach dem Trennen wieder hochkant
-        if !self.connected && self.video.is_none() && self.landscape && self.rot_anim.is_none() {
-            self.toggle_rotation()?;
+        if !self.connected && self.video.is_none() && self.landscape {
+            self.rotate_to(false)?;
         }
         if let Some(t) = self.restart_at {
             if Instant::now() >= t {
@@ -1530,6 +1605,7 @@ impl App {
             if let Err(e) = self.step() {
                 // Fehler nicht die ganze App beenden lassen: protokollieren und weitermachen
                 self.settings.log(&format!("Fehler: {e}"));
+                self.dirty = true; // gleich noch einmal zeichnen, statt mit altem Bild zu schlafen
                 let code = e.code();
                 let lost = code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET || code == D2DERR_RECREATE_TARGET;
                 // auch andere Grafikfehler dürfen kein eingefrorenes Fenster hinterlassen
@@ -1678,19 +1754,16 @@ impl App {
             busy = true;
         }
 
-        if let Some(anim) = &self.rot_anim {
-            let (v, done) = anim.value();
-            self.angle = v;
-            if done {
-                self.rot_anim = None;
+        if self.dreh.laeuft() {
+            if self.dreh.schritt(dt) {
+                self.vorbild = None;
                 if !self.fullscreen && !self.mini && !self.present {
                     // Endgröße des Fensters setzen, Mittelpunkt bleibt.
                     let (w, h) = self.window_size_for(self.landscape);
                     self.resize_window_centered(w, h)?;
                 }
-            } else {
-                busy = true;
             }
+            busy = true;
         }
 
         busy |= self.step_fx(dt);
@@ -1781,40 +1854,226 @@ impl App {
         busy
     }
 
+    /// Fenstergröße ändern, das Handy bleibt dabei auf den Pixel genau stehen
     unsafe fn resize_window_centered(&mut self, w: i32, h: i32) -> Result<()> {
         let mut rc = RECT::default();
         GetWindowRect(self.hwnd, &mut rc)?;
-        let cx = (rc.left + rc.right) / 2;
-        let cy = (rc.top + rc.bottom) / 2;
-        SetWindowPos(
-            self.hwnd,
-            None,
-            cx - w / 2,
-            cy - h / 2,
-            w,
-            h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
-        )?;
+        // Bei ungerader Differenz läge die Mitte um einen halben Pixel daneben: dann ein Pixel mehr
+        let w = w + ((rc.right - rc.left - w) & 1);
+        let h = h + ((rc.bottom - rc.top - h) & 1);
+        let (x, y) = ((rc.left + rc.right - w) / 2, (rc.top + rc.bottom - h) / 2);
+        // Erst fertig zeichnen, dann Bild und Fenster direkt nacheinander gleich nach einem Bildwechsel übergeben:
+        // Beides erscheint zusammen. Sonst springt das Handy für einen Augenblick an die alte Stelle im neuen Fenster.
+        self.own_size = (w, h);
+        self.gfx.resize(w as u32, h as u32)?;
+        self.paint()?;
+        let _ = DwmFlush();
+        self.gfx.swapchain.Present(0, DXGI_PRESENT(0)).ok()?;
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW)?;
+        // Windows kann eine andere Größe durchgesetzt haben
         self.apply_pending_resize()?;
-        // Sofort neu zeichnen, damit das Handy beim Verschieben des Fensters nicht kurz springt
-        self.render(false)
+        if (self.gfx.width, self.gfx.height) != (w as u32, h as u32) {
+            self.render(false)?;
+        }
+        Ok(())
     }
 
-    unsafe fn toggle_rotation(&mut self) -> Result<()> {
+    /// Aktuelles Bild kopieren (der Decoder überschreibt es mit dem nächsten)
+    unsafe fn copy_picture(&self) -> Result<Option<Vorbild>> {
+        let Some(v) = &self.video else { return Ok(None) };
+        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: v.bitmap.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+        let bitmap = self.gfx.dc.CreateBitmap(v.bitmap.GetPixelSize(), None, 0, &props)?;
+        bitmap.CopyFromBitmap(None, &v.bitmap, None)?;
+        Ok(Some(Vorbild { bitmap, width: v.width, height: v.height, crop: self.crop, landscape: self.landscape, turn: self.turn, seit: Instant::now() }))
+    }
+
+    /// Laufende Drehung sofort beenden (andere Fenstergröße oder anderer Modus)
+    fn stop_rotation(&mut self) {
+        self.dreh.beenden();
+        self.vorbild = None;
+    }
+
+    /// iPad mit Kamera auf der langen Seite: Quer gehört sie nach oben
+    fn camera_long_side(&self) -> bool {
+        self.shape.display().is_some_and(|d| d.kamera_laengs())
+    }
+
+    /// Seite, auf die sich das Gerät quer dreht
+    fn side(&self) -> f32 {
+        let fest = (!self.settings.turn_auto).then_some(self.settings.turn);
+        drehung::seite(fest, self.lage, self.camera_long_side(), self.settings.turn)
+    }
+
+    /// Von Hand auf die andere Seite drehen: nur quer, und nur wenn das Gerät die Seite nicht selbst meldet
+    fn can_flip(&self) -> bool {
+        self.landscape && self.settings.turn_auto && self.connected && (!self.android_on || self.lage.is_none())
+    }
+
+    /// iPhone und iPad melden nicht, auf welcher Seite sie liegen: am Bild erkennen. Android meldet es.
+    fn read_side(&self) -> bool {
+        self.connected && !self.android_on
+    }
+
+    /// Kleines Abbild des aktuellen Bildes, `None` bei einem Fehler
+    unsafe fn small_picture(&mut self, w: u32, h: u32) -> Option<drehbild::Abbild> {
+        let v = self.video.as_ref()?;
+        self.verkleinerer.abbild(&self.gfx.dc, &v.bitmap, w, h).ok()
+    }
+
+    /// Seite im Bild erkannt: fürs nächste Mal merken (gespeichert wird beim Beenden)
+    fn set_side(&mut self, grad: f32) {
+        self.lage = Some(grad.signum() as i8);
+        if self.settings.turn_auto && !self.camera_long_side() {
+            self.settings.turn = grad;
+        }
+    }
+
+    /// Das Gerät schickt Bilder in der neuen Lage
+    unsafe fn turned(&mut self, landscape: bool, w: u32, h: u32) -> Result<()> {
+        self.erkenner.leeren();
+        if self.read_side() {
+            if let Some(v) = &self.vorbild {
+                if let Ok(alt) = self.verkleinerer.abbild(&self.gfx.dc, &v.bitmap, v.width, v.height) {
+                    self.erkenner.wechsel(alt);
+                    if let Some(neu) = self.small_picture(w, h) {
+                        if let drehbild::Fund::Viertel { richtung, steht } = self.erkenner.viertel(&neu) {
+                            return self.turned_by(landscape, richtung, steht);
+                        }
+                    }
+                }
+            }
+        }
+        self.rotate_to(landscape)
+    }
+
+    /// Vierteldrehung im Bild erkannt (`richtung`: 1 = im Uhrzeigersinn)
+    unsafe fn turned_by(&mut self, landscape: bool, richtung: i8, steht: bool) -> Result<()> {
+        let weg = 90.0 * richtung as f32;
+        // zurück nach hochkant verrät die Richtung, auf welcher Seite das Gerät vorher lag
+        let seite = if landscape { weg } else { -weg };
+        self.set_side(seite);
+        self.settings.log(&format!("Drehrichtung erkannt: {}", if seite < 0.0 { "links" } else { "rechts" }));
+        if !landscape && self.settings.turn_auto && self.turn != seite && !self.dreh.laeuft() {
+            // lag anders als angenommen (z. B. quer verbunden)
+            self.turn = seite;
+            self.dreh.setzen(seite);
+        }
+        // fest eingestellte Seite, die nicht zur echten passt: überblenden statt mitdrehen
+        let passt = (if landscape { self.side() } else { self.turn }) == seite;
+        self.rotate(landscape, passt.then_some(weg))?;
+        if passt && !steht {
+            self.dreh.los(drehung::BEGINN);
+        }
+        Ok(())
+    }
+
+    /// Weitere Bilder in derselben Lage: Beginnt die Animation, war die Richtung noch offen, wurde quer umgedreht?
+    unsafe fn watch_turn(&mut self, w: u32, h: u32) -> Result<()> {
+        use drehbild::Fund;
+        if !self.read_side() {
+            return Ok(());
+        }
+        if self.erkenner.wartet() {
+            let Some(neu) = self.small_picture(w, h) else { return Ok(()) };
+            match self.erkenner.viertel(&neu) {
+                Fund::Los => self.dreh.los(drehung::BEGINN),
+                Fund::Viertel { richtung, .. } => {
+                    // erst jetzt erkannt, das Gerät dreht sich schon
+                    self.set_side(if self.landscape { 90.0 } else { -90.0 } * richtung as f32);
+                    self.update_side()?;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        // Quer umgedreht? Das Format bleibt dabei gleich, also jedes Bild ansehen.
+        if !self.landscape || !self.settings.turn_auto || (self.dreh.laeuft() && !self.erkenner.kopfstand()) {
+            if self.landscape {
+                self.erkenner.leeren();
+                self.verkleinerer.vergessen();
+            }
+            return Ok(());
+        }
+        let fertig = self.verkleinerer.abholen();
+        if let Some(v) = &self.video {
+            let _ = self.verkleinerer.bestellen(&self.gfx.dc, &v.bitmap, w, h);
+        }
+        let Some(Ok(bild)) = fertig else { return Ok(()) };
+        let ms = self.erkenner_uhr.elapsed().as_millis() as u64;
+        match self.erkenner.halb(bild, ms) {
+            Fund::Kopf => {
+                self.set_side(-self.turn);
+                self.rotate(true, Some(-180.0))?;
+            }
+            Fund::Halb { grad } => {
+                // iOS dreht sein Bild, der Rahmen hält dagegen
+                if grad < 0.0 {
+                    self.dreh.andersherum();
+                }
+                self.settings.log("Quer umgedreht");
+                let dauer = drehung::ios_dauer(self.shape.style.is_ipad(), 180.0);
+                self.dreh.los(drehung::ios_zeit(grad, 180.0, dauer) + 1.0 / 60.0);
+            }
+            Fund::Zurueck => {
+                self.set_side(-self.turn);
+                self.turn = -self.turn;
+                self.dreh.nach(self.turn, 1.0); // steht schon dort, das Fenster bekommt wieder seine Größe
+                self.dirty = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Andere Seite gemeldet oder eingestellt: Liegt das Gerät schon quer, dreht es sich gleich um.
+    unsafe fn update_side(&mut self) -> Result<()> {
+        if self.landscape && self.side() != self.turn {
+            self.rotate_to(true)?;
+        }
+        Ok(())
+    }
+
+    /// Gerät weich hochkant oder quer drehen. Geht jederzeit, auch mitten in einer laufenden Drehung.
+    unsafe fn rotate_to(&mut self, landscape: bool) -> Result<()> {
+        self.rotate(landscape, None)
+    }
+
+    /// `mit`: im Gleichschritt mit der Animation im Bild des Geräts, um so viel Grad ab der bisherigen Lage
+    unsafe fn rotate(&mut self, landscape: bool, mit: Option<f32>) -> Result<()> {
+        let quer = std::mem::replace(&mut self.landscape, landscape);
+        let bisher = if quer { self.turn } else { 0.0 };
+        if mit.is_some() {
+            // das neue Bild schließt nahtlos an das alte an
+            self.vorbild = None;
+        }
+        if landscape {
+            let seite = self.side();
+            if quer && !self.dreh.laeuft() && mit.is_none() {
+                // von quer nach quer: Das Bild bleibt gleich groß, das neue steht gegenüber dem alten auf dem Kopf
+                self.vorbild = self.copy_picture().unwrap_or_default();
+            }
+            self.turn = seite;
+        }
+        let grad = if landscape { self.turn } else { 0.0 };
         if self.mini {
             // Mini-Fenster: ohne Dreh-Animation, Fenster nimmt sofort das neue Format an
-            self.landscape = !self.landscape;
-            self.angle = if self.landscape { self.settings.turn } else { 0.0 };
-            self.rot_anim = None;
+            self.dreh.setzen(grad);
+            self.vorbild = None;
             return self.resize_mini();
         }
-        self.landscape = !self.landscape;
-        let to = if self.landscape { self.settings.turn } else { 0.0 };
         // aktuelle (evtl. noch gleitende) Größe, damit nichts springt
-        let shown = self.phone_w * self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
-        self.rot_zoom = 1.0;
-        self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
-        if !self.fullscreen && !self.present {
+        let shown = self.phone_w * self.dreh.zoom();
+        let mut zoom = self.dreh.zoom();
+        if self.fullscreen {
+            // Vollbild: quer ist der Bildschirminhalt größer als hochkant, auch das gleitet
+            let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
+            zoom *= Layout::full_scale(w, h, self.shape.aspect, quer) / Layout::full_scale(w, h, self.shape.aspect, landscape);
+        } else if self.present {
+            let pw = Layout::present_phone_w(self.gfx.width as f32, self.gfx.height as f32, self.scale, self.shape.ratio(), landscape);
+            self.present_pw.snap(pw);
+            self.phone_w = pw;
+            zoom = shown / pw;
+        } else if quer != landscape {
             // Passt das Gerät in der neuen Lage nicht auf den Bildschirm (z. B. iPad quer angepasst,
             // dann ein Hochformat-Foto), wird es kleiner und beim Zurückdrehen wieder so groß wie vorher.
             let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1823,18 +2082,29 @@ impl App {
                 let (ww, wh) = ((mi.rcWork.right - mi.rcWork.left) as f32, (mi.rcWork.bottom - mi.rcWork.top) as f32);
                 let max = Layout::fit_phone_w(self.scale, ww, wh, self.shape.ratio(), self.landscape);
                 self.phone_w = self.rot_size.drehen(self.phone_w, max);
-                self.rot_zoom = shown / self.phone_w;
+                zoom = shown / self.phone_w;
             }
-            // Während der Drehung: Fenster groß genug für beide Lagen und beide Größen.
-            let big = shown.max(self.phone_w);
-            let (pw, ph) = Layout::window_size(self.scale, big, self.shape.ratio(), false);
-            let (lw, lh) = Layout::window_size(self.scale, big, self.shape.ratio(), true);
-            self.resize_window_centered(pw.max(lw).round() as i32, ph.max(lh).round() as i32)?;
         }
+        match mit {
+            Some(weg) => {
+                let halt = if quer == landscape { drehbild::WARTEN_MS as f32 / 1000.0 + 0.1 } else { drehung::HALT };
+                self.dreh.folgen(bisher + weg, zoom, drehung::ios_dauer(self.shape.style.is_ipad(), weg), halt);
+            }
+            None => self.dreh.nach(grad, zoom),
+        }
+        if !self.fullscreen && !self.present {
+            // Während der Drehung: Fenster groß genug für jeden Winkel und beide Größen
+            let (w, h) = Layout::window_size_turning(self.scale, shown.max(self.phone_w), self.shape.ratio());
+            self.resize_window_centered(w.ceil() as i32, h.ceil() as i32)?;
+        }
+        // Die Animation beginnt erst jetzt: Das Vergrößern des Fensters soll keinen Teil davon verschlucken
+        self.last_frame = Instant::now();
+        self.dirty = true;
         Ok(())
     }
 
     unsafe fn toggle_fullscreen(&mut self) -> Result<()> {
+        self.stop_rotation();
         if self.mini {
             // aus dem Mini-Modus direkt ins Vollbild
             self.exit_mini()?;
@@ -1989,6 +2259,7 @@ impl App {
             Input::Wheel(x, y, delta, true) if !self.fullscreen && !self.present => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
+                self.stop_rotation();
                 let k = 1.06f32.powf(delta as f32 / 120.0);
                 let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -2048,17 +2319,16 @@ impl App {
                 self.apply_pending_resize()?;
             }
             Input::Resized => {
-                if !self.fullscreen && !self.present && self.rot_anim.is_none() {
+                if !self.fullscreen && !self.present && !self.dreh.laeuft() {
                     // Größe vom Benutzer geändert: Handybreite aus Fenstergröße ableiten.
                     let mut rc = RECT::default();
                     GetClientRect(self.hwnd, &mut rc)?;
-                    self.phone_w = Layout::phone_w_from_window(
-                        self.scale,
-                        (rc.right - rc.left) as f32,
-                        (rc.bottom - rc.top) as f32,
-                        self.shape.ratio(),
-                        self.landscape,
-                    );
+                    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+                    // selbst gesetzt: Zurückrechnen aus ganzen Pixeln ließe das Handy mit jeder Drehung etwas wachsen
+                    if self.own_size != (w, h) {
+                        self.own_size = (0, 0);
+                        self.phone_w = Layout::phone_w_from_window(self.scale, w as f32, h as f32, self.shape.ratio(), self.landscape);
+                    }
                 }
                 self.apply_pending_resize()?;
             }
@@ -2128,6 +2398,7 @@ impl App {
             }
             Choice(row, opt) => {
                 self.finish_name_edit(true);
+                let before = self.settings.service();
                 let mut restart = true;
                 match (row, opt) {
                     (0, 0) => self.settings.size = settings::AUTO_SIZE,
@@ -2146,12 +2417,11 @@ impl App {
                     }
                     (3, o) => {
                         restart = false;
-                        self.settings.turn = if o == 0 { -90.0 } else { 90.0 };
-                        if self.landscape {
-                            // sofort in die neue Richtung drehen
-                            let to = self.settings.turn;
-                            self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
+                        self.settings.turn_auto = o == 0;
+                        if o > 0 {
+                            self.settings.turn = if o == 1 { -90.0 } else { 90.0 };
                         }
+                        self.update_side()?; // sofort in die neue Richtung drehen
                     }
                     (5, o) => self.settings.pin = o == 0,
                     (7, o) => self.settings.h265 = o == 1,
@@ -2186,7 +2456,8 @@ impl App {
                     }
                     _ => restart = false,
                 }
-                self.apply_settings(restart);
+                // schon Gewähltes noch einmal angeklickt: dafür nicht die Verbindung trennen
+                self.apply_settings(restart && self.settings.service() != before);
                 if (row, opt) == (7, 1) && !decoder::hevc_available() {
                     if let Some(m) = self.menu.as_mut() {
                         m.note = tr("H.265 braucht die HEVC-Videoerweiterung aus dem Microsoft Store", "H.265 needs the HEVC Video Extensions from the Microsoft Store").into();
@@ -2479,6 +2750,7 @@ impl App {
         extra.push(format!("Android-Werkzeuge: {}", if self.android.is_some() { "ja" } else { "nein" }));
         extra.push(format!("Verbunden: {} ({})", if self.connected { "ja" } else { "nein" }, self.client_name.as_deref().unwrap_or("-")));
         extra.push(format!("H.265 verfügbar: {}", if decoder::hevc_available() { "ja" } else { "nein" }));
+        extra.push(format!("H.265 auf der Grafikkarte: {}", if unsafe { decoder::hevc_on_gpu(&self.gfx.d3d) } { "ja" } else { "nein" }));
         self.settings.log("Fehlerbericht wird erstellt");
         let note = match bericht::create(&self.settings.dir, &extra) {
             Ok(path) => {
@@ -2570,10 +2842,7 @@ impl App {
             self.close_menu();
         }
         self.cancel_pairing();
-        // laufende Drehung sofort beenden
-        if let Some(a) = self.rot_anim.take() {
-            self.angle = a.to;
-        }
+        self.stop_rotation();
         let mut rc = RECT::default();
         GetWindowRect(self.hwnd, &mut rc)?;
         self.mini_saved = (rc, self.phone_w);
@@ -2699,6 +2968,7 @@ impl App {
         if self.present {
             return Ok(());
         }
+        self.stop_rotation();
         // aus Mini-Modus oder Vollbild: erst zur normalen Fenstergröße zurück, die wird gemerkt
         if self.mini {
             self.exit_mini()?;
@@ -2730,6 +3000,7 @@ impl App {
         if !self.present {
             return Ok(());
         }
+        self.stop_rotation();
         self.present = false;
         self.present_hint = None;
         self.present_refit = false;
@@ -2815,7 +3086,7 @@ impl App {
             return false;
         }
         let mut busy = false;
-        // Handy füllt die Höhe; bei Drehung oder anderem Modell gleitet die Größe mit
+        // Handy füllt die Höhe; bei anderem Modell gleitet die Größe (beim Drehen siehe `rotate_to`)
         let target = Layout::present_phone_w(self.gfx.width as f32, self.gfx.height as f32, self.scale, self.shape.ratio(), self.landscape);
         busy |= self.present_pw.step(target, dt, 0.36, 1.0);
         self.phone_w = self.present_pw.v;
@@ -2886,7 +3157,7 @@ impl App {
             v.fps = Some(fps);
             v.gap_ms = gap;
         }
-        v.buffer_ms = self.smooth_ns() as f32 / 1e6;
+        v.buffer_ms = self.takt.puffer_ns() as f32 / 1e6;
         v.hevc = self.decoder.as_ref().map(|d| d.is_hevc());
         v.hardware = self.decoder.as_ref().map(|d| d.hardware());
         v.link = self.link.filter(|_| !self.android_on).map(|l| match l {
@@ -3143,7 +3414,7 @@ impl App {
             self.start_bridge();
         }
         if let Some(a) = &self.android {
-            a.set_options(self.settings.fps, android_size(&self.settings));
+            a.set_options(self.settings.fps, android_size(&self.settings), self.android_h265());
         }
     }
 
@@ -3207,10 +3478,18 @@ impl App {
             }
             Button::Collapse => self.collapsed = !self.collapsed,
             Button::Rotate => {
-                // Nur im Foto-/Video-Modus: iOS verrät dort nicht, wie das Handy gehalten wird
-                if self.media_mode && self.rot_anim.is_none() {
+                // Im Foto-/Video-Modus verrät iOS nicht, wie das Handy gehalten wird, sonst quer nicht, auf welcher Seite
+                if self.media_mode {
                     self.manual_rot = true;
-                    self.toggle_rotation()?;
+                    self.rotate_to(!self.landscape)?;
+                } else if self.can_flip() {
+                    self.lage = Some(if self.turn > 0.0 { -1 } else { 1 });
+                    // fürs nächste Mal merken, außer die Kameraseite gibt die Richtung schon vor
+                    if !self.camera_long_side() {
+                        self.settings.turn = -self.turn;
+                        self.settings.save();
+                    }
+                    self.update_side()?;
                 }
             }
         }
@@ -3347,6 +3626,14 @@ impl App {
     }
 
     unsafe fn draw_window(&mut self, new_frame: bool) -> Result<()> {
+        self.paint()?;
+        // Neues Videobild: sofort abgeben, nicht auf V-Sync warten. Beim Drehen zählt der gleichmäßige Takt mehr.
+        let sync = if new_frame && !self.dreh.laeuft() { 0 } else { 1 };
+        self.gfx.swapchain.Present(sync, DXGI_PRESENT(0)).ok()
+    }
+
+    /// Fensterinhalt zeichnen, ohne ihn anzuzeigen
+    unsafe fn paint(&mut self) -> Result<()> {
         let layout = self.layout();
         // Trefferprüfung von Windows (WM_NCHITTEST) immer mit dem gezeichneten Stand füttern,
         // sonst greift z. B. nach dem Seitenwechsel im Menü noch die alte Menügröße
@@ -3361,14 +3648,16 @@ impl App {
         let state = ui::DrawState {
             fx,
             pair_qr: self.pair_qr.as_ref(),
-            angle: self.angle,
-            turn: self.settings.turn,
+            angle: self.dreh.grad(),
+            turn: self.turn,
+            vorbild: self.vorbild.as_ref().filter(|_| self.dreh.laeuft()).map(|v| (v, 1.0 - self.dreh.blende())),
             landscape: self.landscape,
             paused: self.paused,
             volume: if self.muted { 0.0 } else { self.volume },
             muted: self.muted,
             bar_alpha: self.bar_alpha,
-            can_rotate: self.media_mode,
+            can_rotate: self.media_mode || self.can_flip(),
+            flip: !self.media_mode && self.can_flip(),
             tooltip: self.tip_btn.map(|b| (b, fx.tip.clamp(0.0, 1.0))),
             fullscreen_on: self.fullscreen,
             video: self.video.as_ref().map(|v| (&v.bitmap, v.width, v.height)),
@@ -3407,11 +3696,7 @@ impl App {
         // EndDraw auch nach einem Fehler, sonst scheitert jedes weitere Bild
         let drawn = ui::draw(dc, &self.gfx.dwrite, &layout, &state);
         dc.EndDraw(None, None)?;
-        drawn?;
-        // Neues Videobild: sofort abgeben, nicht auf V-Sync warten
-        let sync = if new_frame { 0 } else { 1 };
-        self.gfx.swapchain.Present(sync, DXGI_PRESENT(0)).ok()?;
-        Ok(())
+        drawn
     }
 
     // -----------------------------------------------------------------------
@@ -3432,6 +3717,7 @@ impl App {
             tools,
             max_fps: self.settings.fps,
             max_size: android_size(&self.settings),
+            h265: self.android_h265(),
         };
         let tx = std::sync::Mutex::new(self.event_tx.clone());
         let wake = self.wake.0 as isize;
@@ -3461,13 +3747,23 @@ impl App {
         ));
     }
 
-    /// Soll der AirPlay-Dienst H.265 anbieten? Ja, wenn eingestellt, wenn das iPhone per USB-Kabel
+    /// Soll das Android-Handy H.265 schicken? Nur, wenn dieser PC es flüssig abspielt
+    fn android_h265(&self) -> bool {
+        self.h265_smooth() && !self.hevc_broken
+    }
+
+    /// Einstellung „Auto“ und die Grafikkarte dekodiert H.265 selbst (und Windows hat den Decoder dafür)
+    fn h265_smooth(&self) -> bool {
+        self.settings.h265 && unsafe { decoder::hevc_on_gpu(&self.gfx.d3d) } && decoder::hevc_available()
+    }
+
+    /// Soll der AirPlay-Dienst H.265 anbieten? Ja, wenn die Grafikkarte es dekodiert (Einstellung „Auto“), wenn das iPhone per USB-Kabel
     /// verbunden ist (iOS 27 schickt dort nur H.265) oder wenn das iPhone es schon einmal verlangt hat –
     /// aber nur, wenn dieser PC H.265 abspielen kann.
     fn offer_h265(&self) -> bool {
         // schon während das Kabel ohne Hotspot aufgebaut wird: Dann ist der Dienst fertig, bevor das Gerät fragt
         let cable = matches!(self.usb.get(), Cable::Ready | Cable::Helper { failed: false, .. });
-        let wanted = self.settings.h265 || self.want_h265 || cable;
+        let wanted = self.h265_smooth() || self.want_h265 || cable;
         wanted && !self.hevc_broken && decoder::hevc_available()
     }
 
@@ -3501,16 +3797,13 @@ impl App {
             data_dir: self.settings.dir.clone(),
             pin: self.settings.pin,
             size: self.settings.size,
+            widths: if self.settings.size == settings::AUTO_SIZE { modelle::breiten() } else { String::new() },
             fps: self.settings.fps,
             h265: self.offer_h265(),
             debug: self.settings.debug_log,
             dll_dirs,
         };
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.settings.dir.join("airplay.log"))
-            .ok();
+        let log = self.settings.open_log("airplay.log");
         self.generation += 1;
         let gen = self.generation;
         let tx = self.event_tx.clone();
@@ -3616,52 +3909,28 @@ impl App {
     fn on_disconnected(&mut self) {
         // PIN bleibt stehen: das iPhone baut für die Eingabe eine neue Verbindung auf
         self.vq.clear();
-        self.offs.clear();
+        self.takt.getrennt();
         self.decoder = None;
         self.video = None;
         self.crop = None;
         self.last_size = (0, 0);
         self.media_mode = false;
         self.manual_rot = false;
+        self.lage = None;
+        self.vorbild = None;
+        self.erkenner.leeren();
         self.connected = false;
         self.audio_session = false;
         self.client_name = None;
         self.stream_h265 = false;
         self.decoder_failed = false;
         self.dec_recovery.clear();
-        self.jitter_ns = 17_000_000.0;
+        self.silence.restart();
         self.paused = false;
         self.stalled = false;
         self.banner = None;
         self.player.flush();
         self.dirty = true;
-    }
-
-    /// Puffer in Nanosekunden je nach Glättungs-Einstellung
-    fn smooth_ns(&self) -> u64 {
-        match self.settings.smooth {
-            0 => 0,
-            1 => self.jitter_ns as u64,
-            _ => 40_000_000,
-        }
-    }
-
-    /// Glättung „Auto“: Puffer so groß wählen, dass 95 % der Bilder der letzten 2 s rechtzeitig da waren.
-    /// Wächst sofort, schrumpft langsam (sonst würde das Bild spürbar schneller/langsamer laufen).
-    fn adapt_jitter(&mut self) {
-        let Some(base) = self.offs.iter().map(|(_, o)| *o).min() else { return };
-        if self.offs.len() < 20 {
-            return;
-        }
-        let mut late: Vec<i64> = self.offs.iter().map(|(_, o)| o - base).collect();
-        late.sort_unstable();
-        let p95 = late[(late.len() * 95 / 100).min(late.len() - 1)] as f64;
-        let target = p95.clamp(8_000_000.0, 70_000_000.0);
-        if target > self.jitter_ns {
-            self.jitter_ns = target;
-        } else {
-            self.jitter_ns -= (self.jitter_ns - target) * 0.01;
-        }
     }
 
     /// Pause: aktuelles Bild einfrieren. Der Decoder schreibt immer in dieselbe Textur,
@@ -3697,23 +3966,13 @@ impl App {
         Ok(())
     }
 
-    /// Anzeigezeitpunkt eines Bildes: Aufnahmezeit + schnellste gemessene Laufzeit + Puffer
-    fn play_time(&self, remote: u64, arrival: u64) -> u64 {
-        let d = self.smooth_ns();
-        if d == 0 || remote == 0 {
-            return arrival;
-        }
-        let Some(base) = self.offs.iter().map(|(_, o)| *o).min() else { return arrival };
-        (remote as i64 + base).max(0) as u64 + d
-    }
-
     /// Alle fälligen Bilder dekodieren (in Reihenfolge), das letzte zurückgeben
     unsafe fn drain_video(&mut self) -> Option<decoder::Frame> {
         let now = qpc_ns();
         let mut latest = None;
         while let Some((remote, arrival, _)) = self.vq.front() {
-            let due = self.play_time(*remote, *arrival) <= now || self.vq.len() > 8;
-            if !due {
+            let newest = self.vq.back().map_or(*arrival, |(_, a, _)| *a);
+            if !self.takt.dran(*remote, *arrival, newest, now) {
                 break;
             }
             let (_, _, data) = self.vq.pop_front().unwrap();
@@ -3726,7 +3985,7 @@ impl App {
 
     /// Wann das nächste Bild fällig ist (ns, QPC-Uhr)
     fn next_due(&self) -> Option<u64> {
-        self.vq.front().map(|(r, a, _)| self.play_time(*r, *a))
+        self.vq.front().map(|(r, a, _)| self.takt.zeigen_um(*r, *a))
     }
 
     /// Grafikkarte nicht mehr da (Treiber-Neustart)? Dann liegt ein Decoder-Fehler nicht am Videoformat.
@@ -3740,7 +3999,8 @@ impl App {
                 return None;
             }
             match decoder::Decoder::new(&self.gfx.d3d, self.stream_h265, self.stream_size) {
-                Ok(d) => {
+                Ok(mut d) => {
+                    d.unknown_range(self.stream_h265 && !self.android_on);
                     self.settings.log(&format!(
                         "Decoder bereit ({}, Grafikkarte: {})",
                         if d.is_hevc() { "H.265" } else { "H.264" },
@@ -3756,18 +4016,7 @@ impl App {
                     self.decoder_failed = true;
                     self.settings.log(&format!("Video-Decoder: {e}"));
                     if self.stream_h265 {
-                        // automatisch auf H.264 zurück: Dienst ohne H.265 neu starten, iPhone verbindet neu
-                        self.settings.log("H.265 geht nicht, weiter mit H.264");
-                        self.hevc_broken = true;
-                        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
-                        self.bridge = None;
-                        self.on_disconnected();
-                        self.pair_note = Some((
-                            ui::WaitIcon::Warning,
-                            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
-                            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
-                            Instant::now(),
-                        ));
+                        self.hevc_failed();
                     } else {
                         self.problem = Some(format!("Video-Decoder: {e}"));
                     }
@@ -3778,10 +4027,14 @@ impl App {
         let dec = self.decoder.as_mut()?;
         self.decoder_used = true;
         let data = self.dec_recovery.prepare(data, self.stream_h265);
-        match dec.decode(&data) {
+        let decoded = dec.decode(&data);
+        if self.silence.packet(Instant::now(), matches!(decoded, Ok(Some(_)))) && !self.device_lost() {
+            self.no_picture();
+            return None;
+        }
+        match decoded {
             Ok(Some(f)) => {
                 self.dec_recovery.frame();
-                self.count_frame();
                 Some(f)
             }
             Ok(None) => None,
@@ -3802,6 +4055,57 @@ impl App {
                 None
             }
         }
+    }
+
+    /// H.265 lässt sich hier nicht abspielen: automatisch auf H.264 zurück
+    fn hevc_failed(&mut self) {
+        self.settings.log("H.265 geht nicht, weiter mit H.264");
+        self.hevc_broken = true;
+        if self.android_on {
+            // das Handy schickt gleich H.264, ohne die Verbindung zu trennen
+            if let Some(a) = &self.android {
+                a.set_options(self.settings.fps, android_size(&self.settings), false);
+            }
+            self.h265_check = true; // den AirPlay-Dienst danach ohne H.265 neu starten
+            return;
+        }
+        // Dienst ohne H.265 neu starten, das iPhone verbindet dann mit H.264 neu
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.bridge = None;
+        self.on_disconnected();
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
+            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
+    }
+
+    /// Seit Sekunden kommen Videodaten, aber kein Bild: neues Schlüsselbild besorgen
+    fn no_picture(&mut self) {
+        self.settings.log("Videodaten ohne Bild, Verbindung wird neu aufgebaut");
+        if self.stream_h265 && self.video.is_none() {
+            // von Anfang an kein Bild: Der H.265-Decoder taugt hier nichts, meldet es aber nicht
+            return self.hevc_failed();
+        }
+        if self.android_on {
+            self.vq.clear();
+            self.decoder = None;
+            if let Some(a) = &self.android {
+                a.refresh();
+            }
+            return;
+        }
+        // Das iPhone schickt nur am Anfang ein Schlüsselbild: Verbindung trennen, damit es neu beginnt
+        self.bridge = None;
+        self.on_disconnected();
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("Es kam kein Bild an", "No picture arrived").into(),
+            tr("Bitte am Gerät neu verbinden.", "Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
     }
 
     /// Ereignisse vom iPhone abarbeiten. Gibt zurück, ob ein neues Bild da ist.
@@ -3911,6 +4215,10 @@ impl App {
                     self.link = Some(l);
                 }
                 airplay::Event::Connected => self.connected = true,
+                airplay::Event::Turned(l) => {
+                    self.lage = Some(l);
+                    self.update_side()?;
+                }
                 airplay::Event::Stall(on) => {
                     if on && self.connected && !self.stalled {
                         self.settings.log("Verbindung stockt (keine Rückmeldung vom iPhone)");
@@ -3935,7 +4243,7 @@ impl App {
                 }
                 airplay::Event::Reset => {
                     self.vq.clear();
-                    self.offs.clear();
+                    self.takt.neuer_strom();
                     self.decoder = None;
                     self.video = None;
                 }
@@ -3949,8 +4257,10 @@ impl App {
                     }
                     self.client_name = Some(name);
                     self.connect_at = Some(Instant::now());
-                    // Decoder schon jetzt anlegen, nicht erst beim ersten Bild (spart Zeit beim Verbinden)
-                    if self.decoder.is_none() {
+                    // Decoder schon jetzt anlegen, nicht erst beim ersten Bild (spart Zeit beim Verbinden).
+                    // Der für H.265 braucht die Bildgröße und entsteht darum erst, wenn sie bekannt ist.
+                    let h265 = if from_android { self.android_h265() } else { self.bridge_h265 };
+                    if self.decoder.is_none() && !h265 {
                         if let Ok(d) = decoder::Decoder::new_h264(&self.gfx.d3d) {
                             self.decoder = Some(d);
                             self.decoder_used = false;
@@ -3968,17 +4278,25 @@ impl App {
                     self.set_shape(shape)?;
                 }
                 airplay::Event::Codec { h265, width, height } => {
-                    self.stream_h265 = h265;
                     self.need_hevc = false;
                     self.stream_size = (width as u32, height as u32);
                     self.decoder_failed = false;
+                    self.silence.restart();
                     self.settings.log(if h265 { "Videoformat: H.265" } else { "Videoformat: H.264" });
+                    if h265 != self.stream_h265 {
+                        self.vq.clear(); // Rest des alten Stroms, der neue Decoder kann damit nichts anfangen
+                        self.dec_recovery.clear();
+                    }
+                    self.stream_h265 = h265;
                     let fits = self.decoder.as_ref().is_some_and(|d| d.is_hevc() == h265);
                     if !fits || self.decoder_used {
                         // neuer Videostrom: frischen Decoder sofort bereitstellen
                         // (der beim Verbinden vorbereitete bleibt, wenn er noch unbenutzt ist und passt)
                         self.decoder = decoder::Decoder::new(&self.gfx.d3d, h265, self.stream_size).ok();
                         self.decoder_used = false;
+                    }
+                    if let Some(d) = self.decoder.as_mut() {
+                        d.unknown_range(h265 && !self.android_on);
                     }
                 }
                 airplay::Event::Video { data, arrival_ns, remote_ns } => {
@@ -3989,20 +4307,18 @@ impl App {
                     // Falls die Uhren nicht zusammenpassen: Empfangszeit hier in der App nehmen
                     let now = qpc_ns();
                     let arrival = if now.abs_diff(arrival_ns) > 2_000_000_000 { now } else { arrival_ns };
-                    if remote_ns != 0 {
-                        self.offs.push_back((arrival, arrival as i64 - remote_ns as i64));
-                        while self.offs.front().is_some_and(|(t, _)| arrival.saturating_sub(*t) > 2_000_000_000) {
-                            self.offs.pop_front();
-                        }
-                    }
-                    if self.settings.smooth == 1 {
-                        self.adapt_jitter();
-                    }
+                    self.takt.glaettung(airplay::takt::Glaettung::aus_zahl(self.settings.smooth));
+                    self.takt.angekommen(arrival, remote_ns);
+                    self.net_frames += 1;
+                    self.net_bytes += data.len() as u64;
                     self.vq.push_back((remote_ns, arrival, data));
                 }
                 airplay::Event::Volume(v) => {
-                    self.volume = v;
+                    // „lautlos“ am Gerät nur als stumm merken: sonst bliebe auch der nächste Start ohne Ton
                     self.muted = v <= 0.0;
+                    if !self.muted {
+                        self.volume = v;
+                    }
                     self.apply_volume();
                 }
                 airplay::Event::Exited(why) => self.on_bridge_exited(&why),
@@ -4031,6 +4347,7 @@ impl App {
         if self.menu.as_ref().is_some_and(|m| m.page == 2) {
             self.close_menu();
         }
+        self.count_frame();
         self.show_frame(frame)?;
         Ok(!self.paused)
     }
@@ -4057,6 +4374,20 @@ impl App {
             return Ok(()); // Pause: letztes Bild stehen lassen
         }
         let reuse = matches!(&self.video, Some(v) if v.texture == f.texture);
+        if self.vorbild.as_ref().is_some_and(|v| !self.dreh.laeuft() && v.seit.elapsed() > Duration::from_millis(500)) {
+            self.vorbild = None;
+        }
+        if let Some(v) = self.video.as_ref().filter(|v| (v.width, v.height) != (f.width, f.height)) {
+            self.vorbild = Some(Vorbild {
+                bitmap: v.bitmap.clone(),
+                width: v.width,
+                height: v.height,
+                crop: self.crop,
+                landscape: self.landscape,
+                turn: self.turn,
+                seit: Instant::now(),
+            });
+        }
         if !reuse {
             let surface: IDXGISurface = f.texture.cast()?;
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -4112,9 +4443,10 @@ impl App {
             self.manual_rot = false;
             self.crop = None;
             self.crop_at = None;
-            let rotated = landscape;
-            if rotated != self.landscape && self.rot_anim.is_none() {
-                self.toggle_rotation()?; // automatische Dreh-Animation
+            if landscape != self.landscape {
+                self.turned(landscape, f.width, f.height)?; // automatische Dreh-Animation
+            } else {
+                self.watch_turn(f.width, f.height)?;
             }
         } else {
             // Foto-/Video-Modus: nicht drehen, schwarze Ränder abschneiden und groß anzeigen
@@ -4131,13 +4463,13 @@ impl App {
             }
             // Das iPhone verrät in diesem Modus nicht, wie es gehalten wird. Darum richtet sich
             // der Rahmen nach dem Inhalt: Querformat-Foto → quer, Hochformat-Foto → hochkant.
-            if self.settings.media_rotate && !self.manual_rot && self.rot_anim.is_none() {
+            if self.settings.media_rotate && !self.manual_rot {
                 if let Some([_, _, cw, ch]) = self.crop {
                     let r = cw / ch.max(1.0);
                     let want = if r > 1.15 { Some(true) } else if r < 0.87 { Some(false) } else { None };
                     if let Some(want) = want {
                         if want != self.landscape {
-                            self.toggle_rotation()?;
+                            self.rotate_to(want)?;
                         }
                     }
                 }
@@ -4146,6 +4478,7 @@ impl App {
         Ok(())
     }
 
+    /// Ein Bild wird gezeigt (Bilder, die gemeinsam zu spät kamen, zählen nur einmal)
     fn count_frame(&mut self) {
         let now = Instant::now();
         if let Some(prev) = self.stat_last {
@@ -4157,13 +4490,17 @@ impl App {
         let el = self.stat_start.elapsed().as_secs_f32();
         if el >= 10.0 {
             self.settings.log(&format!(
-                "Bildrate {:.0}/s, größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms), Puffer {:.0} ms",
+                "Bildrate {:.0}/s (empfangen {:.0}/s, {:.1} Mbit/s), größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms), Puffer {:.0} ms",
                 self.stat_frames as f32 / el,
+                self.net_frames as f32 / el,
+                self.net_bytes as f32 * 8.0 / 1e6 / el,
                 self.stat_gap,
                 self.net_gap,
-                self.smooth_ns() as f64 / 1e6
+                self.takt.puffer_ns() as f64 / 1e6
             ));
             self.net_gap = 0.0;
+            self.net_frames = 0;
+            self.net_bytes = 0;
             self.stat_start = now;
             self.stat_frames = 0;
             self.stat_gap = 0.0;
@@ -4265,7 +4602,7 @@ impl App {
         self.clamp_to_screen();
         if self.mini {
             self.resize_mini()?;
-        } else if !self.fullscreen && !self.present && self.rot_anim.is_none() {
+        } else if !self.fullscreen && !self.present && !self.dreh.laeuft() {
             let (w, h) = self.window_size_for(self.landscape);
             self.resize_window_centered(w, h)?;
         } else {
@@ -4589,6 +4926,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
                 let mini = LAYOUT.with(|l| l.get()).is_some_and(|l| l.mini);
                 mmi.ptMinTrackSize = if mini { POINT { x: 48, y: 48 } } else { POINT { x: 160, y: 200 } };
+                // beim Drehen kann das (durchsichtige) Fenster kurz größer sein als der Bildschirm
+                mmi.ptMaxTrackSize = POINT { x: 16384, y: 16384 };
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -4599,25 +4938,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 match (lparam.0 & 0xFFFF) as u32 {
                     WM_LBUTTONUP => push(Input::TrayShow),
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
-                        if let Ok(menu) = CreatePopupMenu() {
-                            let item = |de: &'static str, en: &'static str| HSTRING::from(tr(de, en));
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SHOW, &item("Anzeigen", "Show"));
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SETTINGS, &item("Einstellungen", "Settings"));
-                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT, &item("Beenden", "Quit"));
-                            let mut p = POINT::default();
-                            let _ = GetCursorPos(&mut p);
-                            let _ = SetForegroundWindow(hwnd);
-                            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), hwnd, None);
-                            let _ = DestroyMenu(menu);
-                            match cmd.0 as usize {
-                                TRAY_SHOW => push(Input::TrayShow),
-                                TRAY_SETTINGS => push(Input::TraySettings),
-                                TRAY_QUIT => push(Input::Close),
-                                _ => {}
-                            }
-                        }
+                        let items = vec![
+                            (tr("Anzeigen", "Show"), TRAY_SHOW),
+                            (tr("Einstellungen", "Settings"), TRAY_SETTINGS),
+                            ("", 0),
+                            (tr("Beenden", "Quit"), TRAY_QUIT),
+                        ];
+                        tray::open_menu(hwnd, WM_TRAY_CHOICE, items);
                     }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_TRAY_CHOICE => {
+                match wparam.0 {
+                    TRAY_SHOW => push(Input::TrayShow),
+                    TRAY_SETTINGS => push(Input::TraySettings),
+                    TRAY_QUIT => push(Input::Close),
                     _ => {}
                 }
                 LRESULT(0)
@@ -4645,11 +4982,11 @@ fn model_shape(id: &str, settings: &Settings, aspect: f32) -> Shape {
                 .and_then(|name| m.farben.iter().find(|f| f.name == name))
                 .or(m.farben.first())
                 .copied();
-            Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color }
+            Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), android: None, inner: false, color }
         }
         None => {
             let style = Style::from_model(id);
-            Shape { style, aspect: modelle::start_form(style, aspect), model: None, inner: false, color: None }
+            Shape { style, aspect: modelle::start_form(style, aspect), model: None, android: modelle::Android::aus_kennung(id), inner: false, color: None }
         }
     }
 }
@@ -4769,5 +5106,10 @@ mod tests {
         let y = 600.0 * m.M22 + m.M32;
         assert!((x - 400.0).abs() < 0.01);
         assert!(y > 600.0);
+    }
+
+    #[test]
+    fn vorrang_klappt() {
+        assert!(vorrang() || std::env::var_os("WINEPREFIX").is_some());
     }
 }

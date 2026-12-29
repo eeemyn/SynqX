@@ -11,6 +11,16 @@ impl Spring {
         Spring { v, vel: 0.0 }
     }
 
+    /// Feder, die sich schon bewegt (`vel` je Sekunde)
+    pub const fn bewegt(v: f32, vel: f32) -> Self {
+        Spring { v, vel }
+    }
+
+    /// Geschwindigkeit je Sekunde
+    pub fn tempo(&self) -> f32 {
+        self.vel
+    }
+
     /// Sofort auf einen Wert setzen (ohne Animation)
     pub fn snap(&mut self, v: f32) {
         self.v = v;

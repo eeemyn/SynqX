@@ -3,7 +3,8 @@ Aufruf: python pin-pruefen.py Pfad/zu/airplay-bridge(.exe)      (braucht: pip in
 
 Der erste Teil geht den Weg eines echten iPhones: PIN eingeben, ausweisen, übertragen, später ohne PIN wiederkommen.
 Der zweite Teil versucht, ohne PIN zu übertragen, sie zu erraten oder den Dienst zum Absturz zu bringen.
-Zum Schluss: Wie schnell ist der Dienst wieder frei, wenn ein iPhone verschwindet, und hält er kaputte Bild-Pakete aus?"""
+Zum Schluss: Wie schnell ist der Dienst wieder frei, wenn ein iPhone verschwindet, hält er kaputte Bild-Pakete aus,
+und gibt er alles wieder frei?"""
 import hashlib
 import plistlib
 import secrets
@@ -122,11 +123,11 @@ class Phone:
         code, _ = self.ask("POST", "/pair-verify", bytes(4) + enc.update(self.key.sign(mine_pub + theirs)))
         return code == 200
 
-    def stream(self, clock=9):
+    def stream(self, clock=9, model="iPhone18,1"):
         """Übertragung anfragen. True = zugelassen (der Dienst meldet das Gerät der App)
         `clock`: UDP-Port, an dem das iPhone die Uhrzeit nennt"""
         code, _ = self.plist("SETUP", "rtsp://127.0.0.1/1", {
-            "deviceID": self.id, "name": "Test-iPhone", "model": "iPhone18,1", "eiv": bytes(16), "ekey": bytes(72),
+            "deviceID": self.id, "name": "Test-iPhone", "model": model, "eiv": bytes(16), "ekey": bytes(72),
             "timingPort": clock, "timingProtocol": "NTP"})
         return code != 401
 
@@ -219,6 +220,32 @@ def check_video(service):
     return ok
 
 
+def check_size(service):
+    """Jedes Modell erfährt seine eigene Breite, damit es quer in voller Auflösung schickt"""
+    for model, width in [("iPhone18,1", 2622), ("iPhone8,1", 2160), ("iPhone99,1", 2868), ("iPad99,1", 2752), ("Mac1,1", 2160)]:
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        phone.stream(model=model)
+        d = plistlib.loads(phone.ask("GET", "/info")[1])["displays"][0]
+        check(f"{model} soll {width} Pixel breit schicken", (d["width"], d["widthPixels"], d["height"]) == (width, width, 2160))
+
+
+def check_report(service):
+    """Messwerte, die das iPhone beim Spiegeln schickt, landen lesbar im Protokoll, kaputte schaden nicht"""
+    def packet(body):
+        return len(body).to_bytes(4, "little") + bytes([5, 0, 0, 0]), body
+    good = plistlib.dumps({"fps": 58, "test": {"mbit": 9.5, "stau": False}}, fmt=plistlib.FMT_BINARY)
+    ok = True
+    for name, body in [("vollständig", good), ("abgeschnitten", good[:-9]), ("Unsinn", bytes(range(256)))]:
+        ok = ok and survives(service, f"Messwerte vom Gerät, {name}: Dienst läuft weiter",
+                             broken_video(service, body, packet(body)[0]))
+    text = service.log.read_text(encoding="utf-8", errors="replace")
+    check("Messwerte vom Gerät stehen im Protokoll", "Angaben vom Gerät: fps=58" in text and "stau=nein" in text)
+    if sys.platform == "win32":
+        check("Bild-Pakete werden sofort bestätigt", "sofortige Bestätigung geht nicht" not in text)
+        check("Dienst wird nicht gedrosselt", "Vorrang nur teilweise" not in text)
+    return ok
+
+
 def check_goodbye(service):
     """Das iPhone verschwindet, während der Dienst auf seine Uhrzeit wartet: Ein neues Gerät muss sofort drankommen"""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as clock:
@@ -234,6 +261,94 @@ def check_goodbye(service):
         Phone(service.port, Ed25519PrivateKey.generate()).ask("OPTIONS", "*")
         took = time.time() - begin
     check(f"nächstes Gerät kommt sofort dran ({took:.1f} s)", took < 1.5)
+
+
+def open_handles(service):
+    """So viele Dateien und Sockets hat der Dienst gerade offen"""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        count = wintypes.DWORD()
+        ctypes.windll.kernel32.GetProcessHandleCount(wintypes.HANDLE(int(service.p._handle)), ctypes.byref(count))
+        return count.value
+    return len(list(Path(f"/proc/{service.p.pid}/fd").iterdir()))
+
+
+def check_sockets(service):
+    """Nach jedem Spiegeln muss alles wieder frei sein, auch wenn das iPhone nur die Verbindungen schließt"""
+    def mirror():
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        phone.stream()
+        _, r = phone.plist("SETUP", "rtsp://127.0.0.1/1", {"streams": [{"type": 110, "streamConnectionID": 1}]})
+        with socket.create_connection(("127.0.0.1", r["streams"][0]["dataPort"]), 5) as video:
+            video.sendall(bytes(4) + b"\2" + bytes(123))
+        time.sleep(0.1)
+        phone.s.close()
+
+    def twice():
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        for _ in range(3):
+            phone.stream()
+        phone.s.close()
+
+    def settled():
+        """Der Dienst räumt nebenbei auf: kleinster Wert innerhalb einer Sekunde"""
+        counts = []
+        for _ in range(10):
+            time.sleep(0.1)
+            counts.append(open_handles(service))
+        return min(counts)
+    for name, run in [("Spiegeln", mirror), ("doppelter Anfrage", twice)]:
+        run()
+        before = settled()
+        for _ in range(12):
+            run()
+        after = settled()
+        check(f"nach {name} bleibt nichts offen ({before} -> {after})", after - before < 6)
+
+
+def check_ports(service):
+    """Linux: README und Einrichtungshilfe nennen die Ports 7000 bis 7100 für die Firewall. Alles muss dort liegen."""
+    if sys.platform == "win32":
+        return
+    phone = Phone(service.port, Ed25519PrivateKey.generate())
+    phone.stream()
+    phone.plist("SETUP", "rtsp://127.0.0.1/1", {"streams": [
+        {"type": 110, "streamConnectionID": 1}, {"type": 96, "ct": 8, "spf": 352, "sr": 44100, "controlPort": 9, "usingScreen": True}]})
+    own = {str(f.readlink())[8:-1] for f in Path(f"/proc/{service.p.pid}/fd").iterdir() if str(f.readlink()).startswith("socket:")}
+    ports = {"tcp": set(), "udp": set()}
+    for kind in ports:
+        for line in Path(f"/proc/net/{kind}").read_text().splitlines()[1:]:
+            f = line.split()
+            if f[9] in own and (kind == "udp" or f[3] == "0A"):  # 0A = wartet auf Verbindungen
+                ports[kind].add(int(f[1].split(":")[1], 16))
+    phone.s.close()
+    ports["udp"].discard(5353)
+    good = all(7000 <= p <= 7100 for p in ports["tcp"] | ports["udp"])
+    check(f"alle Ports liegen im freigegebenen Bereich ({sorted(ports['tcp'])}, {sorted(ports['udp'])})",
+          good and len(ports["tcp"]) >= 2 and len(ports["udp"]) >= 3)
+
+
+def check_accept(exe, data):
+    """Kann der Dienst kurz keine Verbindung annehmen, muss er danach trotzdem wieder erreichbar sein (nur Linux:
+    Dort lassen sich die freien Sockets begrenzen)"""
+    if sys.platform == "win32":
+        return
+    import resource
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (14, limits[1]))
+    try:
+        # der Grenzwert gilt für den Dienst; dieses Programm bekommt seinen gleich zurück
+        service = Service(exe, data)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+    many = [socket.create_connection(("127.0.0.1", service.port), 5) for _ in range(12)]
+    time.sleep(1)
+    for s in many:
+        s.close()
+    time.sleep(0.3)
+    survives(service, "keine freien Sockets: Dienst ist danach wieder erreichbar", lambda p: None)
+    service.stop()
 
 
 def main(exe):
@@ -286,16 +401,21 @@ def main(exe):
             check("gekoppeltes iPhone darf trotz Pause", phone.verify() and phone.stream())
         check("Dienst beendet sich sauber", service.stop() == 0)
 
-        service = Service(exe, data)
+        service = Service(exe, data, "--size", "2160x2160", "--widths", "iPhone18,1=2622;iPhone8,1=1334")
         check("ohne PIN-Schutz ist die Übertragung frei", Phone(service.port, new()).stream())
         ok = survives(service, "PIN aus, Schritt 1: Dienst läuft weiter", lambda p: p.begin_pin())
         ok = ok and survives(service, "PIN aus, Schritt 2: Dienst läuft weiter",
                              lambda p: p.plist("POST", "/pair-setup-pin", {"pk": bytes(256), "proof": bytes(20)}))
         ok = ok and survives(service, "PIN aus, Schritt 3: Dienst läuft weiter", lambda p: p.confirm(bytes(40)))
+        check_size(service)
+        ok = ok and check_report(service)
         check_goodbye(service)
+        check_sockets(service)
+        check_ports(service)
         ok = ok and check_video(service)
         if ok:
             service.stop()
+        check_accept(exe, data)
     if failed:
         sys.exit(f"{len(failed)} Prüfungen fehlgeschlagen")
 

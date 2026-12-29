@@ -15,7 +15,8 @@ extern "C" {
     fn synqx_dec_close(d: *mut Raw);
     fn synqx_dec_hw(d: *const Raw) -> c_int;
     fn synqx_dec_decode(d: *mut Raw, data: *const u8, len: c_int, err: *mut c_char, errlen: c_int) -> c_int;
-    fn synqx_dec_rgba(d: *mut Raw, out: *mut *const u8, w: *mut c_int, h: *mut c_int, err: *mut c_char, errlen: c_int) -> c_int;
+    fn synqx_dec_size(d: *const Raw, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn synqx_dec_rgba(d: *mut Raw, tw: c_int, th: c_int, out: *mut *const u8, w: *mut c_int, h: *mut c_int, err: *mut c_char, errlen: c_int) -> c_int;
     fn synqx_dec_p3(d: *const Raw) -> c_int;
     fn synqx_dec_hevc_available() -> c_int;
 }
@@ -100,15 +101,22 @@ impl Decoder {
 
     /// Zuletzt dekodiertes Bild als RGBA (Deckkraft immer 255)
     pub fn rgba(&mut self) -> Result<Option<Frame>, String> {
-        self.with_rgba(|rgba, width, height| Frame { width, height, rgba: rgba.to_vec() })
+        self.with_rgba((0, 0), |rgba, width, height| Frame { width, height, rgba: rgba.to_vec() })
     }
 
-    /// Zuletzt dekodiertes Bild als RGBA ausleihen (ohne Kopie): `f(rgba, breite, höhe)`
-    pub fn with_rgba<T>(&mut self, f: impl FnOnce(&[u8], u32, u32) -> T) -> Result<Option<T>, String> {
+    /// Größe des zuletzt dekodierten Bildes, wie es das Gerät geschickt hat
+    pub fn size(&self) -> Option<(u32, u32)> {
+        let (mut w, mut h) = (0 as c_int, 0 as c_int);
+        (unsafe { synqx_dec_size(self.raw, &mut w, &mut h) } != 0 && w > 0 && h > 0).then_some((w as u32, h as u32))
+    }
+
+    /// Zuletzt dekodiertes Bild als RGBA ausleihen (ohne Kopie): `f(rgba, breite, höhe)`.
+    /// `ziel`: gleich scharf auf diese Größe verkleinern; (0, 0) oder größer als das Bild = Originalgröße
+    pub fn with_rgba<T>(&mut self, ziel: (u32, u32), f: impl FnOnce(&[u8], u32, u32) -> T) -> Result<Option<T>, String> {
         let mut err = [0 as c_char; 256];
         let mut p: *const u8 = std::ptr::null();
         let (mut w, mut h) = (0 as c_int, 0 as c_int);
-        let r = unsafe { synqx_dec_rgba(self.raw, &mut p, &mut w, &mut h, err.as_mut_ptr(), err.len() as c_int) };
+        let r = unsafe { synqx_dec_rgba(self.raw, ziel.0 as c_int, ziel.1 as c_int, &mut p, &mut w, &mut h, err.as_mut_ptr(), err.len() as c_int) };
         if r < 0 {
             return Err(err_text(&err));
         }
@@ -142,17 +150,37 @@ mod tests {
         assert!(d.decode(&[]).unwrap().is_none());
     }
 
+    /// Verkleinern ändert weder die Farben noch die gemeldete Größe; vergrößert wird nie
+    #[test]
+    fn verkleinert_farbtreu() {
+        let mut d = Decoder::new(true).unwrap();
+        assert!(d.size().is_none());
+        assert!(d.feed(include_bytes!("../tests/farben/h265-voll.h265")).unwrap());
+        let voll = d.rgba().unwrap().unwrap();
+        assert_eq!(d.with_rgba((400, 400), |_, w, h| (w, h)).unwrap(), Some((320, 320)));
+        let (klein, w, h) = d.with_rgba((144, 150), |p, w, h| (p.to_vec(), w, h)).unwrap().unwrap();
+        assert_eq!((w, h, d.size()), (144, 150, Some((320, 320))));
+        for i in 0..8 {
+            let (fx, fy) = ((i % 4) * 2 + 1, (i / 4) * 2 + 1); // Mitte des Farbfelds in Achteln bzw. Vierteln
+            let a = (fy * 80 * 320 + fx * 40) * 4;
+            let b = ((fy * 150 / 4) * 144 + fx * 144 / 8) * 4;
+            let off = (0..4).map(|k| voll.rgba[a + k].abs_diff(klein[b + k])).max().unwrap();
+            assert!(off <= 3, "Feld {i}: {:?} statt {:?}", &klein[b..b + 4], &voll.rgba[a..a + 4]);
+        }
+    }
+
     /// Ganze Kette mit bekannten Farben (Testvideos: 320 x 320, 8 Farbfelder, siehe auch `mf.rs`)
     #[test]
     fn farben_stimmen_nach_dem_dekodieren() {
         let want: [[u8; 3]; 8] =
             [[0, 0, 0], [255, 255, 255], [128, 128, 128], [40, 40, 42], [200, 40, 40], [40, 180, 70], [30, 90, 220], [230, 190, 150]];
-        let videos: [(&str, &[u8], bool, bool); 6] = [
+        let videos: [(&str, &[u8], bool, bool); 7] = [
             ("H.264 Vollbereich", include_bytes!("../tests/farben/h264-voll.h264"), false, false),
             ("H.264 begrenzt", include_bytes!("../tests/farben/h264-begrenzt.h264"), false, false),
             ("H.264 BT.601", include_bytes!("../tests/farben/h264-601.h264"), false, false),
             ("H.264 ohne Angabe", include_bytes!("../tests/farben/h264-ohne-angabe.h264"), false, false),
             ("H.265 Vollbereich", include_bytes!("../tests/farben/h265-voll.h265"), true, false),
+            ("H.265 ohne Angabe", include_bytes!("../tests/farben/h265-ohne-angabe.h265"), true, false),
             ("H.265 Display P3", include_bytes!("../tests/farben/h265-p3.h265"), true, true),
         ];
         for (name, data, hevc, p3) in videos {

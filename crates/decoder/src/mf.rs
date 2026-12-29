@@ -72,6 +72,9 @@ pub struct Decoder {
     time: i64,
     colors: Colors,
     hevc: bool,
+    /// gilt, wenn im Video nicht steht, ob es den vollen Bereich 0–255 nutzt
+    unknown_full: bool,
+    range_known: bool,
 }
 
 /// Sucht einen H.265-Decoder (HEVC-Erweiterung von Microsoft bzw. vom Hersteller).
@@ -98,12 +101,33 @@ pub fn hevc_available() -> bool {
     unsafe { find_hevc().is_some() }
 }
 
+/// Ob die Grafikkarte H.265 selbst dekodiert. Ohne sie müsste der Prozessor alles rechnen: Dann ist H.264 flüssiger.
+///
+/// # Safety
+/// `device` muss ein gültiges Direct3D-Gerät sein.
+pub unsafe fn hevc_on_gpu(device: &ID3D11Device) -> bool {
+    let Ok(video) = device.cast::<ID3D11VideoDevice>() else { return false };
+    (0..video.GetVideoDecoderProfileCount()).any(|i| video.GetVideoDecoderProfile(i).is_ok_and(|p| p == D3D11_DECODER_PROFILE_HEVC_VLD_MAIN))
+        && video.CheckVideoDecoderFormat(&D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, DXGI_FORMAT_NV12).is_ok_and(|ok| ok.as_bool())
+}
+
 /// Einmal pro Prozess aufrufen.
 pub fn startup() -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL)
     }
+}
+
+/// So oft darf der Decoder für ein Paket ein neues Format melden (üblich ist einmal)
+const MAX_CHANGES: u32 = 8;
+
+/// Zeilenlänge für ein NV12-Bild aus dem Speicher, falls es wirklich ganz in `len` Byte liegt.
+/// Ohne diese Prüfung läse die Grafikkarte bei falschen Angaben des Decoders über das Ende hinaus.
+fn nv12_pitch(stride: i32, w: u32, h: u32, len: u32) -> Option<u32> {
+    let pitch = if stride == 0 { w } else { u32::try_from(stride).ok()? };
+    let need = pitch as u128 * (h as u128 + h.div_ceil(2) as u128);
+    (w > 0 && h > 0 && pitch >= w && need <= len as u128).then_some(pitch)
 }
 
 impl Decoder {
@@ -173,6 +197,8 @@ impl Decoder {
                 time: 0,
                 colors: Colors { full_range: true, bt601: false, p3: false },
                 hevc,
+                unknown_full: hevc,
+                range_known: false,
             };
             dec.negotiate_output()?;
             dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
@@ -225,12 +251,12 @@ impl Decoder {
         self.width = w;
         self.height = h;
         // Das iPhone sendet „Vollbereich“ (0–255, BT.709) und gibt das im Video an. Falsch eingestellt wirkt das
-        // Bild zu kontrastreich, andersherum flach und grau. Ohne Angabe gilt bei H.264 laut Norm 16–235
-        // (manche Android-Handys); H.265 kommt nur vom iPhone, dort Vollbereich.
+        // Bild zu kontrastreich, andersherum flach und grau. Ohne Angabe: siehe `unknown_range`.
         let info = |key| cur.GetUINT32(key).map(|v| v as i32).unwrap_or(0);
         let range = info(&MF_MT_VIDEO_NOMINAL_RANGE);
+        self.range_known = range == MFNominalRange_0_255.0 || range == MFNominalRange_16_235.0;
         self.colors = Colors {
-            full_range: range == MFNominalRange_0_255.0 || (range != MFNominalRange_16_235.0 && self.hevc),
+            full_range: if self.range_known { range == MFNominalRange_0_255.0 } else { self.unknown_full },
             bt601: info(&MF_MT_YUV_MATRIX) == MFVideoTransferMatrix_BT601.0,
             p3: self.colors.p3, // steht nur im Videostrom, siehe `decode`
         };
@@ -240,6 +266,15 @@ impl Decoder {
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
             != 0;
         Ok(())
+    }
+
+    /// Was gilt, wenn das Video seinen Farbbereich nicht nennt: `full` = 0–255 (H.265 vom iPhone, so voreingestellt),
+    /// sonst laut Norm 16–235 (H.264, manche Android-Handys).
+    pub fn unknown_range(&mut self, full: bool) {
+        self.unknown_full = full;
+        if !self.range_known {
+            self.colors.full_range = full;
+        }
     }
 
     /// Eine Zugriffseinheit (ein Bild, Annex B) dekodieren.
@@ -282,6 +317,7 @@ impl Decoder {
 
     unsafe fn drain(&mut self) -> Result<Option<Frame>> {
         let mut last = None;
+        let mut changes = 0;
         loop {
             let mut out = [MFT_OUTPUT_DATA_BUFFER::default()];
             if !self.provides_samples {
@@ -304,7 +340,12 @@ impl Decoder {
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    // neue Größe (z. B. iPhone gedreht)
+                    // neue Größe (z. B. iPhone gedreht). Meldet ein Treiber das immer wieder, ohne je ein Bild zu
+                    // liefern, hinge hier die ganze App: als Fehler melden, dann wird der Decoder neu angelegt.
+                    changes += 1;
+                    if changes > MAX_CHANGES {
+                        return Err(e);
+                    }
                     self.negotiate_output()?;
                 }
                 Err(e) => return Err(e),
@@ -422,7 +463,7 @@ impl Decoder {
         let cur = self.mft.GetOutputCurrentType(0)?;
         let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let (w, h) = ((size >> 32) as u32, (size & 0xffff_ffff) as u32);
-        let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32 as u32).unwrap_or(w);
+        let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(0);
         let need_new = !matches!(&self.upload, Some((_, uw, uh)) if *uw == w && *uh == h);
         if need_new {
             let td = D3D11_TEXTURE2D_DESC {
@@ -441,13 +482,19 @@ impl Decoder {
             self.upload = Some((t.unwrap(), w, h));
         }
         let tex = self.upload.as_ref().unwrap().0.clone();
+        let ctx = self.device.GetImmediateContext()?;
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         buffer.Lock(&mut ptr, None, Some(&mut len))?;
-        let ctx = self.device.GetImmediateContext()?;
-        ctx.UpdateSubresource(&tex, 0, None, ptr as *const _, stride, 0);
+        let pitch = nv12_pitch(stride, w, h, len);
+        if let Some(p) = pitch {
+            ctx.UpdateSubresource(&tex, 0, None, ptr as *const _, p, 0);
+        }
         buffer.Unlock()?;
-        Ok(tex)
+        match pitch {
+            Some(_) => Ok(tex),
+            None => Err(Error::new(E_UNEXPECTED, format!("Bild passt nicht zur Größe {w}x{h} (Zeile {stride}, {len} Byte)"))),
+        }
     }
 }
 
@@ -476,6 +523,17 @@ mod tests {
         [30, 90, 220],
         [230, 190, 150],
     ];
+
+    #[test]
+    fn nv12_nur_wenn_alles_da_ist() {
+        assert_eq!(nv12_pitch(0, 1920, 1080, 1920 * 1620), Some(1920));
+        assert_eq!(nv12_pitch(2048, 1920, 1080, 2048 * 1620), Some(2048));
+        assert_eq!(nv12_pitch(0, 1920, 1080, 1920 * 1620 - 1), None);
+        assert_eq!(nv12_pitch(-1920, 1920, 1080, 1920 * 1620), None);
+        assert_eq!(nv12_pitch(1000, 1920, 1080, u32::MAX), None);
+        assert_eq!(nv12_pitch(0, u32::MAX, u32::MAX, u32::MAX), None);
+        assert_eq!(nv12_pitch(0, 0, 0, 0), None);
+    }
 
     unsafe fn device(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
         let mut d = None;
@@ -513,12 +571,14 @@ mod tests {
     /// Videoprozessor; ohne (z. B. auf GitHub) wird der Test übersprungen.
     #[test]
     fn farben_stimmen_nach_dem_dekodieren() {
-        let videos: [(&str, &[u8], bool, Colors); 6] = [
+        let videos: [(&str, &[u8], bool, Colors); 7] = [
             ("H.264 Vollbereich", include_bytes!("../tests/farben/h264-voll.h264"), false, Colors { full_range: true, bt601: false, p3: false }),
             ("H.264 begrenzt", include_bytes!("../tests/farben/h264-begrenzt.h264"), false, Colors { full_range: false, bt601: false, p3: false }),
             ("H.264 BT.601", include_bytes!("../tests/farben/h264-601.h264"), false, Colors { full_range: false, bt601: true, p3: false }),
             ("H.264 ohne Angabe", include_bytes!("../tests/farben/h264-ohne-angabe.h264"), false, Colors { full_range: false, bt601: false, p3: false }),
             ("H.265 Vollbereich", include_bytes!("../tests/farben/h265-voll.h265"), true, Colors { full_range: true, bt601: false, p3: false }),
+            // Android-Handy: Dort gilt ohne Angabe die Norm
+            ("H.265 ohne Angabe", include_bytes!("../tests/farben/h265-ohne-angabe.h265"), true, Colors { full_range: false, bt601: false, p3: false }),
             ("H.265 Display P3", include_bytes!("../tests/farben/h265-p3.h265"), true, Colors { full_range: true, bt601: false, p3: true }),
         ];
         unsafe {
@@ -540,6 +600,7 @@ mod tests {
                         continue;
                     }
                 };
+                dec.unknown_range(hevc && soll.full_range);
                 let mut frame = None;
                 for unit in units(data, hevc) {
                     match dec.decode(unit) {

@@ -18,6 +18,7 @@ add_subdirectory(${UXPLAY_DIR}/lib/fairplay_v2 ${CMAKE_BINARY_DIR}/ux/fairplay_v
 # eigene mDNS-Kopie: meldet sich auf allen Netzwerkkarten an (iPhone per USB-Hotspot)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/mdnsd ${CMAKE_BINARY_DIR}/ux/mdnsd)
 add_subdirectory(${UXPLAY_DIR}/lib            ${CMAKE_BINARY_DIR}/ux/lib)
+include(uxplay-korrekturen.cmake)
 
 find_package(PkgConfig REQUIRED)
 # FFmpeg: bevorzugt die schlanke statische Version aus ffmpeg-mini.sh (nur Ton-Decoder, keine DLLs),
@@ -37,7 +38,7 @@ endif()
 find_package(OpenSSL REQUIRED)
 include(CheckFunctionExists)
 
-add_executable(airplay-bridge bridge.c pin_schutz.c uxplay_schutz.c)
+add_executable(airplay-bridge bridge.c pin_schutz.c uxplay_schutz.c leitung.c)
 target_include_directories(airplay-bridge PRIVATE ${UXPLAY_DIR}/lib ${AV_INCLUDE_DIRS})
 target_link_libraries(airplay-bridge airplay ${AV_LIBS} OpenSSL::Crypto m)
 # UxPlay-Aufrufe, die über pin_schutz.c und uxplay_schutz.c laufen
@@ -57,9 +58,14 @@ foreach(f httpd_set_connection_type pairing_session_handshake pairing_session_fi
   target_link_options(airplay-bridge PRIVATE -Wl,--wrap=${f})
 endforeach()
 if(WIN32)
+  # Empfangsfenster und sofortige Bestätigung (leitung.c); accept kommt aus einer DLL, daher der Zeiger __imp_accept
+  target_link_options(airplay-bridge PRIVATE -Wl,--wrap=netutils_init_socket -Wl,--wrap=__imp_accept)
   # UTF-8 für Pfade und Befehlszeile: Windows-Benutzernamen wie „Işık“ passen nicht in die alte Zeichentabelle
   enable_language(RC)
   target_sources(airplay-bridge PRIVATE bridge.rc)
   target_link_libraries(airplay-bridge ws2_32 iphlpapi bcrypt)
   target_link_options(airplay-bridge PRIVATE -static-libgcc)
+else()
+  # alle Ports in dem Bereich, der in der Firewall freigegeben wird (uxplay_schutz.c)
+  target_link_options(airplay-bridge PRIVATE -Wl,--wrap=netutils_init_socket)
 endif()

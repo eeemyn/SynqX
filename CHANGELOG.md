@@ -1,5 +1,108 @@
 # Changelog / Änderungen
 
+## 2.2.0
+**English**
+- **Sharper picture in the window.** Shrinking the device's picture to the window cost fine lines and text up to half of their
+  contrast. Now most of it stays, with less flicker on fine patterns (measured on Windows: 82 instead of 48 percent for
+  the finest strokes). The Linux version got the same treatment and needs much less computing power for it.
+- **Every device in the resolution it really has.** SynqX knows the screen of each iPhone, iPad and iPhone Duo and asks for
+  exactly that instead of one size for all. Landscape pictures of iPhones are larger, too.
+- **Android in full resolution.** With H.265, phones send up to 3200 pixels over the cable and up to 2560 over Wi-Fi instead of
+  2160. If the phone or the PC cannot handle H.265, SynqX carries on with H.264 by itself without disconnecting.
+- **H.265 by itself where it helps.** "Auto" uses it when the graphics card decodes it (Linux: at least four processor
+  cores). It looks better at the same data rate. H.264 can still be chosen.
+- **Steadier frame rate over Wi-Fi.** The smoothing follows the real gaps of your network and catches up without
+  skipping. In a simulated Wi-Fi with radio pauses, visible stutters fell from 25 to 1 per minute, for about 25 milliseconds
+  more delay; in a good Wi-Fi it adds about 3 milliseconds.
+- **SynqX and its AirPlay service get priority** while another program keeps the PC busy, and Windows no longer slows them
+  down to save power.
+- Error reports now contain the frames received and shown per second, the data rate, the longest gap and what the device
+  itself reports, so the cause of a stutter can be found.
+- **Device frames that look real.** The metal edge now reflects light like the real thing: satin aluminum, brushed
+  titanium or polished steel, depending on the model. The glass has a rounded edge, buttons are curved, and antenna lines,
+  earpiece and camera look like on the device. For every iPhone, iPad, the iPhone Duo and Android phones.
+- **The light always comes from above,** also in landscape: reflections and shadow move along while the device turns.
+- **Android phones get their own shape.** SynqX asks the phone for its corner radius and size (Android 12 or newer) and
+  puts the buttons where they are on most phones, or on a Google Pixel.
+- Drawing the frame takes less work while mirroring: it is calculated once and then only shown.
+- **Clean edge between picture and frame.** The frame now lies on top of the picture and cuts it out smoothly, also while
+  turning. With the menu open or paused, the darkened area now follows the corners of the screen exactly.
+- **Smoother rotation.** The frame turns in one flowing movement, the old picture fades into the new one, and size and
+  side bar glide along, also in full screen. Turn the device back halfway and the frame follows without a stop. Corners of
+  an iPad no longer get cut off while turning.
+- **New: rotation direction "Automatic"** (default). Android phones report whether they were turned left or right, even
+  when flipped straight from one side to the other. iPhones and iPads do not report it, so SynqX reads it from the picture:
+  right after a turn they still send the old picture tilted for about a tenth of a second. If that is not possible (a black
+  screen, for example), SynqX uses the last direction, and iPads with the camera on the long side turn so that it is on
+  top. In landscape the rotate button turns the frame to the other side. "Left" and "Right" can still be set permanently.
+- **iPhone and iPad: the frame turns in step with the device.** SynqX follows the rotation animation inside the mirrored
+  picture, so the content stays upright while the frame turns around it.
+- **The picture comes back by itself.** If video data arrives but no picture appears, SynqX notices after about six
+  seconds and starts over instead of showing a frozen picture. With Android this happens without any action.
+- **The AirPlay service stays reachable.** Each mirroring session left connections open until the PC no longer accepted
+  any; after a single network error the PC was still listed on the iPhone but could not be reached. Both are fixed, and
+  so are three ways a faulty device could crash the service or slow down the PC.
+- **A device set to silent no longer mutes SynqX for good.** The volume you chose is kept for the next start.
+- **The picture keeps running** while the menu of the icon next to the clock is open (Windows).
+- **Clicking an option that is already selected** no longer drops the connection.
+- **Cable without hotspot restarts by itself** if its Windows service ever crashes.
+- **Linux: the firewall ports are now right.** SynqX uses 7000–7100 as described in the guide; before, it used random
+  ports, so an active firewall blocked it. The PC also no longer stays awake after a crash.
+- Settings survive if the file was saved with a different text encoding, and a clock change on the PC no longer ends the
+  connection.
+
+**Deutsch**
+- **Schärferes Bild im Fenster.** Beim Verkleinern auf Fenstergröße verloren feine Linien und Schrift bis zur Hälfte ihres
+  Kontrasts. Jetzt bleibt das meiste erhalten, und feine Muster flimmern weniger (unter Windows gemessen: 82 statt 48 Prozent
+  bei den feinsten Strichen). Die Linux-Version macht es genauso und braucht dafür deutlich weniger Rechenleistung.
+- **Jedes Gerät in seiner echten Auflösung.** SynqX kennt den Bildschirm jedes iPhones, iPads und des iPhone Duo und fordert
+  genau diese Größe an statt einer für alle. Auch Querformat-Bilder von iPhones sind größer.
+- **Android in voller Auflösung.** Mit H.265 schicken Handys übers Kabel bis zu 3200 und im WLAN bis zu 2560 Bildpunkte statt
+  2160. Schafft das Handy oder der PC kein H.265, geht es ohne Trennen von selbst mit H.264 weiter.
+- **H.265 von selbst, wo es hilft.** „Auto“ nutzt es, wenn die Grafikkarte es dekodiert (Linux: ab vier Prozessorkernen).
+  Bei gleicher Datenrate sieht es besser aus. H.264 lässt sich weiter fest einstellen.
+- **Gleichmäßigere Bildrate im WLAN.** Die Glättung richtet sich nach den echten Lücken im Netz und holt auf, ohne zu
+  springen. In einem simulierten WLAN mit Funkpausen sank die Zahl sichtbarer Ruckler von 25 auf 1 pro Minute, bei rund
+  25 Millisekunden mehr Verzögerung; in gutem WLAN sind es etwa 3 Millisekunden.
+- **SynqX und sein AirPlay-Dienst haben Vorrang,** wenn ein anderes Programm den PC auslastet, und Windows bremst sie nicht mehr
+  zum Stromsparen.
+- Der Fehlerbericht enthält jetzt empfangene und gezeigte Bilder je Sekunde, Datenrate, längste Lücke und die Angaben des
+  Geräts selbst, damit sich die Ursache eines Rucklers finden lässt.
+- **Geräterahmen, die echt aussehen.** Die Metallkante spiegelt Licht jetzt wie beim echten Gerät: seidenmattes
+  Aluminium, gebürstetes Titan oder polierter Stahl, je nach Modell. Das Glas hat eine gerundete Kante, die Tasten sind
+  gewölbt, Antennenstreifen, Hörer und Kamera sehen aus wie am Gerät. Für alle iPhones, iPads, das iPhone Duo und Android.
+- **Das Licht kommt immer von oben,** auch im Querformat: Lichtreflexe und Schatten wandern beim Drehen mit.
+- **Android-Handys bekommen ihre eigene Form.** SynqX fragt das Handy nach Eckradius und Größe (ab Android 12) und setzt
+  die Tasten dorthin, wo sie bei den meisten Handys bzw. beim Google Pixel sitzen.
+- Der Rahmen kostet beim Spiegeln weniger Rechenzeit: Er wird einmal berechnet und dann nur noch gezeigt.
+- **Saubere Kante zwischen Bild und Rahmen.** Der Rahmen liegt jetzt über dem Bild und schneidet es glatt aus, auch
+  während der Drehung. Bei offenem Menü und in der Pause passt die abgedunkelte Fläche genau in die Bildschirmecken.
+- **Flüssigere Drehung.** Der Rahmen dreht sich in einer durchgehenden Bewegung, das alte Bild geht weich in das neue
+  über, Größe und Seitenleiste gleiten mit, auch im Vollbild. Dreht man das Gerät auf halbem Weg zurück, folgt der Rahmen
+  ohne Halt. Beim iPad werden während der Drehung keine Ecken mehr abgeschnitten.
+- **Neu: Drehrichtung „Automatisch“** (Standard). Android-Handys melden, ob sie nach links oder rechts gedreht wurden, auch
+  wenn man sie direkt von einer Seite auf die andere dreht. iPhones und iPads melden das nicht, darum liest SynqX es aus dem
+  Bild: Direkt nach dem Drehen schicken sie für etwa eine Zehntelsekunde noch das alte Bild, zur Seite gekippt. Geht das
+  nicht (z. B. bei schwarzem Bildschirm), nimmt SynqX die letzte Richtung, und iPads mit der Kamera auf der langen Seite
+  drehen so, dass sie oben liegt. Quer dreht der Knopf „Drehen“ den Rahmen auf die andere Seite. „Links“ und „Rechts“
+  gehen weiterhin fest.
+- **iPhone und iPad: Der Rahmen dreht im Gleichschritt mit dem Gerät.** SynqX folgt der Drehanimation im gespiegelten
+  Bild, der Inhalt bleibt dabei aufrecht, während sich der Rahmen darum dreht.
+- **Das Bild kommt von selbst zurück.** Kommen Videodaten an, aber es erscheint kein Bild, merkt SynqX das nach rund
+  sechs Sekunden und setzt neu an, statt ein stehendes Bild zu zeigen. Bei Android geschieht das ganz ohne Zutun.
+- **Der AirPlay-Dienst bleibt erreichbar.** Jedes Spiegeln ließ Verbindungen offen, bis der PC keine mehr annahm; nach
+  einem einzigen Netzwerkfehler stand der PC noch in der Liste am iPhone, war aber nicht mehr zu erreichen. Beides ist
+  behoben, ebenso drei Wege, auf denen ein fehlerhaftes Gerät den Dienst abstürzen lassen oder den PC ausbremsen konnte.
+- **Ein lautlos gestelltes Gerät macht SynqX nicht mehr dauerhaft stumm.** Die gewählte Lautstärke gilt beim nächsten
+  Start wieder.
+- **Das Bild läuft weiter,** während das Menü am Symbol neben der Uhr offen ist (Windows).
+- **Ein Klick auf eine schon gewählte Einstellung** trennt die Verbindung nicht mehr.
+- **Kabel ohne Hotspot startet von selbst neu,** falls der Windows-Dienst dafür einmal abstürzt.
+- **Linux: Die Ports für die Firewall stimmen jetzt.** SynqX benutzt 7000–7100, wie es in der Anleitung steht; bisher
+  waren es zufällige, und eine aktive Firewall blockierte sie. Nach einem Absturz bleibt der PC auch nicht mehr wach.
+- Einstellungen bleiben erhalten, wenn die Datei in einer anderen Textkodierung gespeichert wurde, und eine Zeitumstellung
+  am PC beendet die Verbindung nicht mehr.
+
 ## 2.1.0
 **English**
 - **The PIN now really protects.** Before, a manipulated device on the same network could skip the PIN and show its

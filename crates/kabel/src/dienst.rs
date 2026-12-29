@@ -201,7 +201,13 @@ fn install() -> std::result::Result<(), String> {
     stop_service()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if me != exe {
-        std::fs::copy(&me, &exe).map_err(|e| format!("Kopieren: {e}"))?;
+        if let Err(e) = std::fs::copy(&me, &exe) {
+            // Update klappt nicht: dann wenigstens mit der bisherigen Fassung weitermachen
+            if let Ok(s) = open_service(SERVICE_START) {
+                let _ = unsafe { StartServiceW(s.0, None) };
+            }
+            return Err(format!("Kopieren: {e}"));
+        }
     }
     firewall(true, &exe);
     set_state(State::Idle);
@@ -233,10 +239,26 @@ fn install() -> std::result::Result<(), String> {
             .collect();
         let d = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(text.as_mut_ptr()) };
         let _ = ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, Some(&d as *const _ as *const _));
+        restart_on_crash(&s);
         StartServiceW(s.0, None).map_err(|e| format!("Dienst starten: {e}"))?;
     }
     log("Kabel ohne Hotspot eingerichtet");
     Ok(())
+}
+
+/// Stürzt der Dienst ab, startet ihn Windows von selbst neu (nach 1, 5 und dann immer 30 s).
+/// Sonst bliebe das Kabel ohne Hotspot bis zum nächsten Neustart des PCs aus.
+fn restart_on_crash(s: &Sc) {
+    let mut steps = [1_000u32, 5_000, 30_000].map(|ms| SC_ACTION { Type: SC_ACTION_RESTART, Delay: ms });
+    let f = SERVICE_FAILURE_ACTIONSW {
+        dwResetPeriod: 3600, // nach einer Stunde ohne Absturz wieder von vorne zählen
+        cActions: steps.len() as u32,
+        lpsaActions: steps.as_mut_ptr(),
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&f as *const _ as *const _)) } {
+        log(&format!("Neustart nach Absturz nicht eingerichtet: {e}"));
+    }
 }
 
 fn remove() -> std::result::Result<(), String> {
@@ -297,6 +319,8 @@ unsafe extern "system" fn control(code: u32, event: u32, _: *mut c_void, _: *mut
 unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     let Ok(h) = RegisterServiceCtrlHandlerExW(NAME, Some(control), None) else { return };
     HANDLE_.store(h.0 as isize, Ordering::Relaxed);
+    // Absturz ins Protokoll (kommt mit in den Fehlerbericht)
+    std::panic::set_hook(Box::new(|info| log(&format!("ABSTURZ: {info}"))));
     report(SERVICE_RUNNING);
     run();
     report(SERVICE_STOPPED);

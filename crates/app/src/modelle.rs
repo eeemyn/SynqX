@@ -118,6 +118,11 @@ pub enum Kamera {
 }
 
 impl Anzeige {
+    /// Kamera auf der langen Seite (neuere iPads)
+    pub fn kamera_laengs(&self) -> bool {
+        matches!(self.kamera, Kamera::Rahmen { laengs: true })
+    }
+
     /// Bildschirm Höhe/Breite
     pub fn aspect(&self) -> f32 {
         self.px.1 as f32 / self.px.0 as f32
@@ -158,14 +163,56 @@ pub struct Taste {
     pub buendig: bool,
 }
 
+/// Was ein Android-Gerät über sich verrät (siehe `model_id` in crates/android)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Android {
+    /// Eckradius des Bildschirms ÷ Bildschirmbreite
+    pub ecke: f32,
+    /// Bildschirmbreite in mm (hochkant)
+    pub breite: f32,
+    /// Ein/Aus-Taste über der Lautstärke (Google), sonst darunter
+    pub ein_aus_oben: bool,
+}
+
+impl Android {
+    /// übliches Handy, solange nichts bekannt ist
+    pub const STANDARD: Android = Android { ecke: 0.0975, breite: 67.5, ein_aus_oben: false };
+
+    /// aus `Android:<Eckradius>:<Breite in mm>:<Hersteller>`, fehlende Angaben wie bei `STANDARD`
+    pub fn aus_kennung(id: &str) -> Option<Android> {
+        let mut t = id.strip_prefix("Android")?.split(':').skip(1);
+        let mut zahl = |von: f32, bis: f32| t.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| (von..=bis).contains(v));
+        let (ecke, breite) = (zahl(0.0, 0.25), zahl(45.0, 260.0));
+        let s = Self::STANDARD;
+        Some(Android { ecke: ecke.unwrap_or(s.ecke), breite: breite.unwrap_or(s.breite), ein_aus_oben: t.next() == Some("google") })
+    }
+
+    /// Rand um den Bildschirm in mm (geschätzt, das Gerät verrät ihn nicht): Handy schmal, Tablet breiter
+    fn rand(&self) -> f32 {
+        if self.breite > 105.0 { 8.0 } else { 2.0 }
+    }
+
+    /// Gehäusebreite in mm
+    pub fn gehaeuse(&self) -> f32 {
+        self.breite + 2.0 * self.rand()
+    }
+
+    pub fn geo(&self) -> Geo {
+        let w = self.gehaeuse();
+        let ecke = (self.ecke * self.breite + self.rand()).max(5.0);
+        Geo::even(self.rand() / w, 0.0, ecke / w, self.ecke, METALL / w)
+    }
+}
+
 /// Tasten eines Geräts, dessen Modell nicht in der Liste steht (`w` × `h` = Gehäuse in mm)
-pub fn tasten_ohne_modell(style: Style, w: f32, h: f32) -> Vec<Taste> {
+pub fn tasten_ohne_modell(style: Style, w: f32, h: f32, android: Option<Android>) -> Vec<Taste> {
     use Seite::*;
     let t = |seite, von, bis| Taste { seite, von, bis, vor: 0.45, buendig: false };
     match style {
         Style::Generic => vec![],
-        // Lautstärkewippe und Ein/Aus-Taste rechts
-        Style::Android => vec![t(Rechts, h * 0.20, h * 0.26), t(Rechts, h * 0.30, h * 0.42)],
+        // Lautstärkewippe und Ein/Aus-Taste rechts, bei Google umgekehrt
+        Style::Android if android.is_some_and(|a| a.ein_aus_oben) => vec![t(Rechts, h * 0.27, h * 0.335), t(Rechts, h * 0.375, h * 0.51)],
+        Style::Android => vec![t(Rechts, h * 0.225, h * 0.36), t(Rechts, h * 0.405, h * 0.475)],
         s if s.is_ipad() => vec![t(Oben, w - 27.5, w - 15.5), t(Rechts, 20.6, 28.5), t(Rechts, 32.7, 40.6)],
         _ => {
             let mut v = vec![t(Links, 30.8, 37.7), t(Links, 42.8, 54.0), t(Links, 57.0, 68.2), t(Rechts, 46.7, 64.4)];
@@ -177,7 +224,42 @@ pub fn tasten_ohne_modell(style: Style, w: f32, h: f32) -> Vec<Taste> {
     }
 }
 
+/// Oberfläche der Metallkante
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metall {
+    /// gestrahltes, eloxiertes Aluminium: weicher, breiter Reflex
+    Matt,
+    /// gebürstetes Titan
+    Titan,
+    /// Edelstahl und hochglänzendes Titan: scharfe Spiegelung
+    Poliert,
+}
+
+/// Querschnitt der Kante
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bauart {
+    /// rund bis zum Glas
+    Rund,
+    /// flache Seite mit schmaler Fase (iPhone 12 bis 14, iPads)
+    Kantig,
+}
+
 impl Modell {
+    /// Material und Form der Metallkante
+    pub fn metall(&self) -> (Metall, Bauart) {
+        let n = self.name;
+        let reihe = |v: &[&str]| v.iter().any(|p| n.starts_with(p));
+        let art = if n == "iPhone X" || self.innen.is_some() || reihe(&["iPhone XS", "iPhone 11 Pro", "iPhone 12 Pro", "iPhone 13 Pro", "iPhone 14 Pro", "iPhone Air"]) {
+            Metall::Poliert
+        } else if reihe(&["iPhone 15 Pro", "iPhone 16 Pro"]) {
+            Metall::Titan
+        } else {
+            Metall::Matt
+        };
+        let kantig = reihe(&["iPhone 12", "iPhone 13", "iPhone 14", "iPhone 16e", "iPhone 17e"]) || self.style == Style::IPad;
+        (art, if kantig { Bauart::Kantig } else { Bauart::Rund })
+    }
+
     /// Größe der Notch (Breite × Höhe in mm). Drei Bauformen:
     /// X/XS/11 Pro/12 (ca. 34,8 mm), XR/11 (LCD, etwas größer) und ab iPhone 13 (20 % schmaler, etwas höher).
     pub fn notch_mm(&self) -> (f32, f32) {
@@ -268,6 +350,10 @@ impl Modell {
             // Kamerasteuerung: schließt bündig mit dem Gehäuse ab
             v.push(Taste { buendig: true, ..mitte(Rechts, y, 8.55) });
         }
+        if n.starts_with("iPhone 17 Pro") || n.starts_with("iPhone 18 Pro") {
+            // stehen beim Alu-Gehäuse weiter heraus (gemessen an Produktfotos)
+            v.iter_mut().filter(|t| !t.buendig).for_each(|t| t.vor = 0.65);
+        }
         v
     }
 }
@@ -342,9 +428,9 @@ const F_16P: &[Farbe] = &[f("Titan Schwarz", 0x3c3c3d), f("Titan Weiß", 0xf2f1e
 const F_16E: &[Farbe] = &[f("Schwarz", 0x2c2c2e), f("Weiß", 0xf5f5f0)];
 const F_17: &[Farbe] = &[f("Schwarz", 0x2b2c2e), f("Weiß", 0xf5f5f5), f("Nebelblau", 0x96aed1), f("Lavendel", 0xdfcee9), f("Salbei", 0xa9b689)];
 const F_AIR: &[Farbe] = &[f("Space Schwarz", 0x2e2e30), f("Wolkenweiß", 0xf3f3f1), f("Hellgold", 0xebd9b8), f("Himmelblau", 0xbfd7ea)];
-const F_17P: &[Farbe] = &[f("Cosmic Orange", 0xf77e2d), f("Tiefblau", 0x3b4a6b), f("Silber", 0xe3e4e6)];
+const F_17P: &[Farbe] = &[f("Cosmic Orange", 0xf77e2d), f("Tiefblau", 0x4a5574), f("Silber", 0xe3e4e6)];
 const F_17E: &[Farbe] = &[f("Schwarz", 0x2c2c2e), f("Weiß", 0xf5f5f0), f("Zartrosa", 0xf2d6d6)];
-const F_18P: &[Farbe] = &[f("Schwarz", 0x2b2b2d), f("Silber", 0xe3e4e6), f("Gletscher", 0xcfe0e8), f("Burgunder", 0x6d2333)];
+const F_18P: &[Farbe] = &[f("Schwarz", 0x2b2b2d), f("Silber", 0xe3e4e6), f("Gletscher", 0xc4d1e4), f("Burgunder", 0x703f49)];
 const F_DUO: &[Farbe] = &[f("Nachthimmel", 0x1e2533), f("Sternenweiß", 0xf2f1ee)];
 
 // iPad (mit Home-Taste: Silber/Gold/Roségold mit weißer Vorderseite)
@@ -424,7 +510,7 @@ pub static MODELLE: &[Modell] = &[
             px: (1398, 2034),
             zoll: 5.4,
             ecke: 0.115,
-            rand: Some(Rand { scharnier: 4.17, seite: 2.75, oben: 2.75, ecke_scharnier: 0.03 }),
+            rand: Some(Rand { scharnier: 4.17, seite: 2.75, oben: 2.75, ecke_scharnier: 0.016 }),
             kamera: Kamera::Loch { x: 0.897, y: 0.07, d: 6.07 },
         },
         innen: Some(Anzeige {
@@ -480,6 +566,13 @@ pub static MODELLE: &[Modell] = &[
 /// Modell zur AirPlay-Kennung (z. B. "iPhone18,1")
 pub fn finden(id: &str) -> Option<&'static Modell> {
     MODELLE.iter().find(|m| m.ids.contains(&id))
+}
+
+/// Längste Bildschirmseite je Kennung für den AirPlay-Dienst („iPhone18,1=2622;…“). Beim iPhone Duo zählt der
+/// größere Innenbildschirm: Es kann während der Verbindung aufgeklappt werden.
+pub fn breiten() -> String {
+    let lang = |m: &Modell| m.innen.iter().map(|i| i.px).chain([m.aussen.px]).map(|(w, h)| w.max(h)).max().unwrap_or(0);
+    MODELLE.iter().flat_map(|m| m.ids.iter().map(move |id| format!("{id}={}", lang(m)))).collect::<Vec<_>>().join(";")
 }
 
 /// Bauform eines iPads, dessen Kennung nicht in der Liste steht (ältere und künftige Modelle)
@@ -552,9 +645,9 @@ impl Geo {
     }
 }
 
-/// Sichtbare Metallkante in mm. In der Draufsicht sind es gut 1 mm bis zum Glas, die Kante ist aber gerundet und
-/// kippt weg: Von vorn wirkt sie schmaler.
-const METALL: f32 = 0.7;
+/// Sichtbare Metallkante in mm, samt dunkler Fuge vor dem Glas (gemessen an Produktfotos: 1,1 bis 1,3 mm).
+/// Außen ist sie abgedunkelt, weil sie dort wegkippt: Von vorn wirkt sie schmaler.
+const METALL: f32 = 1.15;
 
 impl Anzeige {
     pub fn geo(&self) -> Geo {
@@ -573,14 +666,14 @@ impl Anzeige {
                 rim: METALL / self.w,
                 hinge,
                 screen_r_hinge: r.ecke_scharnier,
-                body_r_hinge: r.ecke_scharnier * sw + side,
+                body_r_hinge: if hinge > 0.0 { 1.6 / self.w } else { self.ecke * sw + side },
             }
         } else if self.ecke == 0.0 {
             // Home-Taste: Bildschirmbreite aus der Diagonale
             let sw = self.zoll * 25.4 / (1.0 + asp * asp).sqrt();
             let side = ((self.w - sw) / 2.0).max(1.0);
             let chin = ((self.h - sw * asp) / 2.0 - side).max(0.0);
-            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.5 / self.w)
+            Geo::even(side / self.w, chin / self.w, 0.16, 0.0, 0.9 / self.w)
         } else {
             // gleichmäßiger Rand rundum, so dass Bildschirm-Seitenverhältnis und Gehäusemaße passen
             let side = ((asp * self.w - self.h) / (2.0 * (asp - 1.0))).clamp(1.2, 6.0);
@@ -635,6 +728,22 @@ mod tests {
                     assert!(a.seite != b.seite || a.bis < b.von || b.bis < a.von, "{}: {a:?} / {b:?}", m.name);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn android_aus_der_kennung() {
+        let s = Android::STANDARD;
+        assert_eq!(Android::aus_kennung("Android"), Some(s));
+        assert_eq!(Android::aus_kennung("Android:::samsung"), Some(s));
+        assert_eq!(Android::aus_kennung("Android:0.0944:64.0:google"), Some(Android { ecke: 0.0944, breite: 64.0, ein_aus_oben: true }));
+        assert_eq!(Android::aus_kennung("Android:nan:-3:x"), Some(s));
+        assert_eq!(Android::aus_kennung("iPhone18,1"), None);
+        // eckiger Bildschirm (älteres Handy) und Tablet: Maße bleiben sinnvoll
+        for a in [Android { ecke: 0.0, ..s }, Android { breite: 150.0, ecke: 0.02, ..s }] {
+            let g = a.geo();
+            assert!(g.screen_w() > 0.88 && g.body_r > 0.03 && g.rim < g.side, "{a:?}: {g:?}");
+            assert!((g.screen_w() * a.gehaeuse() - a.breite).abs() < 0.01);
         }
     }
 
@@ -698,6 +807,24 @@ mod tests {
         assert_eq!(ipad_form(None, 1.4317, 2752.0 / 2160.0), None);
         assert!(start_form(Style::DynamicIsland, 1.33) > 2.0);
         assert_eq!(start_form(Style::Android, 2.2), 2.2);
+    }
+
+    #[test]
+    fn gemeldete_groesse_sieht_nie_wie_der_bildschirm_aus() {
+        let text = breiten();
+        assert!(text.contains("iPhone18,1=2622;") && text.contains("iPhone19,4=2670;") && text.contains("iPad13,18=2360"));
+        assert!(text.is_ascii() && text.len() < 8000);
+        // Im Foto-Modus schickt iOS die ganze gemeldete Fläche. Hätte sie dieselbe Form wie der Bildschirm,
+        // würde sich der Rahmen bei jedem Foto drehen.
+        for m in MODELLE {
+            for a in m.innen.iter().chain([&m.aussen]) {
+                let id = m.ids[0];
+                let w: f32 = text.split(';').find_map(|e| e.strip_prefix(&format!("{id}="))).unwrap().parse().unwrap();
+                let form = w.max(2160.0) / 2160.0;
+                let tol = if m.innen.is_some() || m.style.is_ipad() { FORM_TOL_ENG } else { 0.06 };
+                assert!((form - a.aspect()).abs() >= tol, "{}: {form} / {}", m.name, a.aspect());
+            }
+        }
     }
 
     #[test]

@@ -43,13 +43,16 @@ floating window that looks exactly like your device. View only – no remote con
 ### Features
 - **Low latency** – hardware decoding on the GPU on Windows (Media Foundation + Direct3D 11), FFmpeg decoding on
   Linux, up to 120 fps, optional smoothing against Wi-Fi jitter, H.264 or H.265.
+- **Sharp picture** – every iPhone and iPad is asked for its real screen resolution (Android up to 3200 pixels over
+  the cable), and the picture is scaled to the window without losing fine text.
 - **Sound** with volume control; the iPhone's volume buttons work too. The audio buffer adapts
   automatically to unstable Wi-Fi.
 - **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max (including the foldable iPhone Duo),
   with the real notch / Dynamic Island size and selectable case color.
 - **iPad too** – every iPad from 2017 on (iPad, mini, Air, Pro) with its real proportions, bezels and colors, in portrait
   and landscape. Older and future iPads get a matching generic frame.
-- **Rotates automatically** with your phone; photos and videos fill the window.
+- **Rotates automatically** with your phone; photos and videos fill the window. SynqX also recognizes whether
+  the device was turned left or right, and the rotate button turns the frame to the other side.
 - **Android via USB or Wi-Fi** – plug in the phone or pair once with a QR code. Picture and, from
   Android 11, sound.
 - **iPhone and iPad via USB cable** – AirPlay runs over the cable instead of Wi-Fi, with Personal Hotspot or, on
@@ -235,13 +238,16 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
 ### Funktionen
 - **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Windows) bzw. mit FFmpeg (Linux), bis 120 Bilder/s, optionale
   Glättung gegen WLAN-Schwankungen, H.264 oder H.265.
+- **Scharfes Bild:** Jedes iPhone und iPad wird nach seiner echten Bildschirmauflösung gefragt (Android bis 3200 Punkte
+  übers Kabel), und beim Anpassen ans Fenster bleibt feine Schrift erhalten.
 - **Ton** mit Lautstärkeregler, die Lautstärketasten des iPhones steuern mit. Der Ton-Puffer passt sich
   automatisch an wackliges WLAN an.
 - **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max (auch das faltbare iPhone Duo),
   mit echter Notch/Dynamic Island und wählbarer Gehäusefarbe.
 - **Auch fürs iPad:** alle iPads ab 2017 (iPad, mini, Air, Pro) mit echten Maßen, Rändern und Farben, hochkant und
   quer. Ältere und künftige iPads bekommen einen passenden allgemeinen Rahmen.
-- **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt.
+- **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt. SynqX erkennt auch, ob nach
+  links oder rechts gedreht wurde, und der Knopf „Drehen“ dreht den Rahmen auf die andere Seite.
 - **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
 - **iPhone und iPad per USB-Kabel:** AirPlay läuft über das Kabel statt übers WLAN, mit persönlichem Hotspot oder unter
   Windows 11 auch ohne. So können auch iPads ohne Mobilfunk das Kabel nutzen.
