@@ -4743,6 +4743,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
                 let mini = LAYOUT.with(|l| l.get()).is_some_and(|l| l.mini);
                 mmi.ptMinTrackSize = if mini { POINT { x: 48, y: 48 } } else { POINT { x: 160, y: 200 } };
+                // beim Drehen kann das (durchsichtige) Fenster kurz größer sein als der Bildschirm
+                mmi.ptMaxTrackSize = POINT { x: 16384, y: 16384 };
                 LRESULT(0)
             }
             WM_CLOSE => {
