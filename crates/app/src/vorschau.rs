@@ -126,11 +126,13 @@ fn zustand<'a>(menue: Option<&'a MenuState>, quer: bool) -> DrawState<'a> {
         angle: if quer { 90.0 } else { 0.0 },
         turn: 90.0,
         landscape: quer,
+        vorbild: None,
         paused: false,
         volume: 0.8,
         muted: false,
         bar_alpha: 1.0,
         can_rotate: false,
+        flip: false,
         tooltip: None,
         fullscreen_on: false,
         video: None,
@@ -189,6 +191,72 @@ fn layout(skala: f32, pw: f32, form: Shape, quer: bool, m: Option<&MenuState>) -
         l.menu_step = m.step;
     }
     l
+}
+
+/// Testbild mit Verlauf, Streifen oben und farbigem Feld oben links: zeigt Lage, Verzerrung und Überblendung
+unsafe fn testbild(f: &Flaeche, w: u32, h: u32, ton: u32) -> ID2D1Bitmap1 {
+    let mut px = vec![0u32; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let hell = 60 + 120 * y / h;
+            let mut c = 0xff000000 | hell << 16 | (hell / 2 + ton) << 8 | (200 - hell / 2);
+            if y < h / 16 {
+                c = 0xffffffff;
+            }
+            if x < w / 5 && y < h / 5 {
+                c = 0xffe03030;
+            }
+            if x.is_multiple_of(200) || y.is_multiple_of(200) {
+                c = 0xff101010;
+            }
+            px[(y * w + x) as usize] = c;
+        }
+    }
+    let format = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        ..Default::default()
+    };
+    f.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as *const _), w * 4, &format).unwrap()
+}
+
+/// Einzelbilder der Drehung je Geräteart, so wie die App sie rechnet (`SYNQX_VORSCHAU` wie oben)
+#[test]
+#[ignore = "schreibt Bilder; nur von Hand und in der CI"]
+fn vorschau_drehung() {
+    let ziel = std::env::var_os("SYNQX_VORSCHAU").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vorschau"));
+    std::fs::create_dir_all(&ziel).unwrap();
+    unsafe {
+        let f = Flaeche::neu().unwrap();
+        for (name, id, pw, turn, zoom) in [
+            ("iphone", "iPhone18,1", 260.0f32, -90.0f32, 1.0f32),
+            ("ipad", "iPad13,18", 330.0, 90.0, 1.25),
+            ("duo", "iPhone19,4", 260.0, 90.0, 1.0),
+            ("android", "", 250.0, -90.0, 1.0),
+        ] {
+            let form = if id.is_empty() { Shape { style: ui::Style::Android, aspect: 20.0 / 9.0, model: None, inner: false, color: None } } else { form(id) };
+            let (hw, hh) = (900u32, (900.0 * form.aspect) as u32);
+            let (hoch, quer) = (testbild(&f, hw, hh, 0), testbild(&f, hh, hw, 60));
+            let mut d = crate::drehung::Drehung::default();
+            d.nach(turn, zoom);
+            let (w, h) = Layout::window_size_turning(1.0, pw * zoom.max(1.0), form.ratio());
+            let vorher = crate::Vorbild { bitmap: hoch, width: hw, height: hh, crop: None, landscape: false, turn: 0.0, seit: std::time::Instant::now() };
+            let mut n = 0;
+            loop {
+                let mut l = Layout::new(w.ceil(), h.ceil(), 1.0, pw, form, true, false, false);
+                l.set_drehung(d.grad(), d.zoom());
+                if n % 4 == 0 {
+                    let st = DrawState { angle: d.grad(), turn, vorbild: Some((&vorher, 1.0 - d.blende())), video: Some((&quer, hh, hw)), ..zustand(None, true) };
+                    f.bild(&l, &st, [0x50, 0x54, 0x5c], &ziel.join(format!("drehung-{name}-{n:02}.bmp"))).unwrap();
+                }
+                if n > 28 || d.schritt(1.0 / 60.0) {
+                    break;
+                }
+                n += 1;
+            }
+        }
+    }
 }
 
 #[test]

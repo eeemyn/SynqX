@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use airplay::lang::tr;
 
+use crate::lage::Lage;
 use crate::ton::Resampler;
 use crate::{adb, list_devices, lock, Active, Config, Ctx, End, Event, Phone, DEVICE_JAR, SERVER_VERSION};
 
@@ -233,7 +234,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
     adb::push(serial, &jar, DEVICE_JAR, Duration::from_secs(10)).map_err(|e| step("Übertragen aufs Handy", e))?;
     let scid = crate::random() as u32 & 0x7fff_ffff;
     let cmd = format!(
-        "shell:CLASSPATH={DEVICE_JAR} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} scid={scid:08x} log_level=info \
+        "shell:CLASSPATH={DEVICE_JAR} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} scid={scid:08x} log_level=verbose \
          tunnel_forward=true control=false video_codec=h264 audio={} audio_codec=raw max_fps={} max_size={} video_bit_rate={} stay_awake={}",
         p.audio, p.fps, p.size, p.rate, p.stay_awake
     );
@@ -241,14 +242,15 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
     // Ausgabe des Servers protokollieren; ihr Ende heißt: Server beendet
     let exited = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
+    let lage = Lage::neu(ctx.emit.clone());
     {
-        let (out, exited, log, done) = (server.try_clone()?, exited.clone(), ctx.log.clone(), done.clone());
+        let (out, exited, log, done, lage) = (server.try_clone()?, exited.clone(), ctx.log.clone(), done.clone(), lage.clone());
         std::thread::Builder::new().name("android-log".into()).spawn(move || {
             let over = || done.load(Ordering::SeqCst);
             let Ok(out) = Line::new(out, &over, None) else { return };
             for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
                 let line = String::from_utf8_lossy(&line);
-                if !line.trim().is_empty() {
+                if !line.trim().is_empty() && !lage.zeile(&line) {
                     log(&format!("[scrcpy] {}", line.trim()));
                 }
             }
@@ -263,6 +265,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
             return Err(step("Weiterleitung", e));
         }
     };
+    lage.erfragen(serial);
     let _cleanup = Cleanup { serial, port, server, done: done.clone() };
     let bytes = AtomicU64::new(0);
     let gone = || ctx.stopped() || lock(&ctx.active).as_ref().is_none_or(|a| a.end.is_some());
@@ -314,7 +317,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
             sc.spawn(move || audio_loop(ctx, a, bytes));
         }
         sc.spawn(|| guard(ctx, phone, run, bytes, &done, stall));
-        let res = video_loop(ctx, &mut video, phone, &name, run, p.rate, bytes, stall, shown);
+        let res = video_loop(ctx, &mut video, phone, &name, run, p.rate, bytes, stall, shown, &lage);
         // Wächter und Ton-Thread beenden, bevor es weitergeht
         done.store(true, Ordering::SeqCst);
         res
@@ -369,7 +372,7 @@ impl Read for Line<'_> {
 
 /// Bild lesen, bis die Leitung zu ist
 #[allow(clippy::too_many_arguments)]
-fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut bool) -> io::Result<bool> {
+fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut bool, lage: &Lage) -> io::Result<bool> {
     let mut frames = false;
     let mut size = (0u32, 0u32);
     let mut config: Option<Vec<u8>> = None;
@@ -414,6 +417,7 @@ fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, 
                 let px = |v: u32| v.min(u16::MAX as u32) as u16;
                 (ctx.emit)(Event::Codec { h265: false, width: px(size.0), height: px(size.1) });
             }
+            lage.frei();
             stall.set(false);
         }
         let pts_us = pts_flags & ((1 << 61) - 1);

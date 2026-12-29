@@ -19,6 +19,7 @@ mod absturz;
 mod anim;
 mod bericht;
 mod dreh;
+mod drehung;
 mod drehtest;
 mod farbe;
 mod kabel;
@@ -47,6 +48,7 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -811,7 +813,14 @@ pub struct App {
     /// Breite des Handy-Körpers im Hochformat, in Pixeln.
     phone_w: f32,
     landscape: bool,
-    angle: f32,
+    /// Lage des Geräts samt laufender Dreh-Animation
+    dreh: drehung::Drehung,
+    /// Seite, auf die sich das Gerät quer dreht (−90 = links herum, 90 = rechts herum)
+    turn: f32,
+    /// Lage, die das Gerät selbst meldet (nur Android) oder von Hand gewählt, in Vierteldrehungen im Uhrzeigersinn
+    lage: Option<i8>,
+    /// Bild vor dem letzten Formatwechsel: wird beim Drehen weich überblendet
+    vorbild: Option<Vorbild>,
     /// zuletzt gesehene Bildgröße (für das Log)
     last_size: (u32, u32),
     /// Foto-/Video-Modus von iOS: sichtbarer Ausschnitt ohne schwarze Ränder
@@ -856,13 +865,10 @@ pub struct App {
     stat_frames: u32,
     stat_gap: f32,
     stat_last: Option<Instant>,
-    rot_anim: Option<Anim>,
     verkleinerer: dreh::Verkleinerer,
     drehtest: drehtest::Drehtest,
     /// Handygröße beim Drehen (begrenzt auf den Bildschirm, danach wieder wie gewünscht)
     rot_size: anim::DrehGroesse,
-    /// Größe vor der Drehung ÷ Größe danach: gleitet während der Dreh-Animation auf 1
-    rot_zoom: f32,
     paused: bool,
     fullscreen: bool,
     saved_rect: RECT,
@@ -965,7 +971,7 @@ pub struct App {
     present: bool,
     /// Fensterrechteck und Gehäusehöhe vor dem Präsentationsmodus (für die Rückkehr)
     present_saved: (RECT, f32),
-    /// Handybreite im Präsentationsmodus (gleitet weich bei Drehung / anderem Modell)
+    /// Handybreite im Präsentationsmodus (gleitet weich bei anderem Modell)
     present_pw: anim::Spring,
     /// Einschaltzeit für den kurzen Hinweis „Esc zum Beenden“
     present_hint: Option<Instant>,
@@ -1014,6 +1020,18 @@ pub struct App {
     setup_check: SetupCheck,
     /// zuletzt gesehener Netzwerk-Status (Einrichtungshilfe prüft bei einer Änderung neu)
     setup_net_seen: Option<String>,
+}
+
+/// Letztes Bild vor einem Formatwechsel (siehe `App::vorbild`)
+pub struct Vorbild {
+    pub bitmap: ID2D1Bitmap1,
+    pub width: u32,
+    pub height: u32,
+    pub crop: Option<[f32; 4]>,
+    /// Lage, in der es zu sehen war
+    pub landscape: bool,
+    pub turn: f32,
+    seit: Instant,
 }
 
 struct Video {
@@ -1097,7 +1115,10 @@ impl App {
             scale,
             phone_w: 300.0 * scale,
             landscape: false,
-            angle: 0.0,
+            dreh: Default::default(),
+            turn: settings.turn,
+            lage: None,
+            vorbild: None,
             last_size: (0, 0),
             crop: None,
             menu: None,
@@ -1124,11 +1145,9 @@ impl App {
             stat_frames: 0,
             stat_gap: 0.0,
             stat_last: None,
-            rot_anim: None,
             verkleinerer: Default::default(),
             drehtest: Default::default(),
             rot_size: Default::default(),
-            rot_zoom: 1.0,
             paused: false,
             fullscreen: false,
             saved_rect: RECT::default(),
@@ -1220,8 +1239,7 @@ impl App {
 
     fn layout(&self) -> Layout {
         let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
-        let zoom = self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
-        let mut l = Layout::new(w, h, self.scale, self.phone_w * zoom, self.shape, self.landscape, self.fullscreen, self.collapsed);
+        let mut l = Layout::new(w, h, self.scale, self.phone_w, self.shape, self.landscape, self.fullscreen, self.collapsed);
         l.menu = self.menu.is_some();
         l.menu_page = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.page).unwrap_or(0);
         l.menu_step = self.menu.as_ref().or(self.menu_ghost.as_ref()).map(|m| m.step).unwrap_or(0);
@@ -1231,6 +1249,9 @@ impl App {
             l.set_mini();
         } else if self.present {
             l.set_present();
+        }
+        if self.dreh.laeuft() {
+            l.set_drehung(self.dreh.grad(), self.dreh.zoom());
         }
         l
     }
@@ -1253,6 +1274,7 @@ impl App {
 
     /// Fenstergröße zurücksetzen: Handy ca. 75 % der Bildschirmhöhe, Handy mittig auf dem aktuellen Monitor
     unsafe fn reset_size(&mut self) -> Result<()> {
+        self.stop_rotation();
         if self.mini {
             self.exit_mini()?;
         }
@@ -1280,6 +1302,7 @@ impl App {
 
     /// An Bildschirm anpassen: Handy so groß wie möglich, bis knapp über die Taskleiste, genau mittig auf dem aktuellen Monitor
     unsafe fn fit_screen(&mut self) -> Result<()> {
+        self.stop_rotation();
         if self.mini {
             self.exit_mini()?;
         }
@@ -1452,8 +1475,8 @@ impl App {
             return Ok(());
         }
         // Nach dem Trennen wieder hochkant
-        if !self.connected && self.video.is_none() && self.landscape && self.rot_anim.is_none() {
-            self.toggle_rotation()?;
+        if !self.connected && self.video.is_none() && self.landscape {
+            self.rotate_to(false)?;
         }
         if let Some(t) = self.restart_at {
             if Instant::now() >= t {
@@ -1685,19 +1708,16 @@ impl App {
             busy = true;
         }
 
-        if let Some(anim) = &self.rot_anim {
-            let (v, done) = anim.value();
-            self.angle = v;
-            if done {
-                self.rot_anim = None;
+        if self.dreh.laeuft() {
+            if self.dreh.schritt(dt) {
+                self.vorbild = None;
                 if !self.fullscreen && !self.mini && !self.present {
                     // Endgröße des Fensters setzen, Mittelpunkt bleibt.
                     let (w, h) = self.window_size_for(self.landscape);
                     self.resize_window_centered(w, h)?;
                 }
-            } else {
-                busy = true;
             }
+            busy = true;
         }
 
         busy |= self.step_fx(dt);
@@ -1788,40 +1808,99 @@ impl App {
         busy
     }
 
+    /// Fenstergröße ändern, das Handy bleibt dabei auf den Pixel genau stehen
     unsafe fn resize_window_centered(&mut self, w: i32, h: i32) -> Result<()> {
         let mut rc = RECT::default();
         GetWindowRect(self.hwnd, &mut rc)?;
-        let cx = (rc.left + rc.right) / 2;
-        let cy = (rc.top + rc.bottom) / 2;
-        SetWindowPos(
-            self.hwnd,
-            None,
-            cx - w / 2,
-            cy - h / 2,
-            w,
-            h,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW,
-        )?;
+        // Bei ungerader Differenz läge die Mitte um einen halben Pixel daneben: dann ein Pixel mehr
+        let w = w + ((rc.right - rc.left - w) & 1);
+        let h = h + ((rc.bottom - rc.top - h) & 1);
+        let (x, y) = ((rc.left + rc.right - w) / 2, (rc.top + rc.bottom - h) / 2);
+        // Erst fertig zeichnen, dann Bild und Fenster direkt nacheinander gleich nach einem Bildwechsel übergeben:
+        // Beides erscheint zusammen. Sonst springt das Handy für einen Augenblick an die alte Stelle im neuen Fenster.
+        self.gfx.resize(w as u32, h as u32)?;
+        self.paint()?;
+        let _ = DwmFlush();
+        self.gfx.swapchain.Present(0, DXGI_PRESENT(0)).ok()?;
+        SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW)?;
+        // Windows kann eine andere Größe durchgesetzt haben
         self.apply_pending_resize()?;
-        // Sofort neu zeichnen, damit das Handy beim Verschieben des Fensters nicht kurz springt
-        self.render(false)
+        if (self.gfx.width, self.gfx.height) != (w as u32, h as u32) {
+            self.render(false)?;
+        }
+        Ok(())
     }
 
-    unsafe fn toggle_rotation(&mut self) -> Result<()> {
+    /// Aktuelles Bild kopieren (der Decoder überschreibt es mit dem nächsten)
+    unsafe fn copy_picture(&self) -> Result<Option<Vorbild>> {
+        let Some(v) = &self.video else { return Ok(None) };
+        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: v.bitmap.GetPixelFormat(), dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+        let bitmap = self.gfx.dc.CreateBitmap(v.bitmap.GetPixelSize(), None, 0, &props)?;
+        bitmap.CopyFromBitmap(None, &v.bitmap, None)?;
+        Ok(Some(Vorbild { bitmap, width: v.width, height: v.height, crop: self.crop, landscape: self.landscape, turn: self.turn, seit: Instant::now() }))
+    }
+
+    /// Laufende Drehung sofort beenden (andere Fenstergröße oder anderer Modus)
+    fn stop_rotation(&mut self) {
+        self.dreh.beenden();
+        self.vorbild = None;
+    }
+
+    /// iPad mit Kamera auf der langen Seite: Quer gehört sie nach oben
+    fn camera_long_side(&self) -> bool {
+        self.shape.display().is_some_and(|d| d.kamera_laengs())
+    }
+
+    /// Seite, auf die sich das Gerät quer dreht
+    fn side(&self) -> f32 {
+        let fest = (!self.settings.turn_auto).then_some(self.settings.turn);
+        drehung::seite(fest, self.lage, self.camera_long_side(), self.settings.turn)
+    }
+
+    /// Von Hand auf die andere Seite drehen: nur quer, und nur wenn das Gerät die Seite nicht selbst meldet
+    fn can_flip(&self) -> bool {
+        self.landscape && self.settings.turn_auto && self.connected && (!self.android_on || self.lage.is_none())
+    }
+
+    /// Andere Seite gemeldet oder eingestellt: Liegt das Gerät schon quer, dreht es sich gleich um.
+    unsafe fn update_side(&mut self) -> Result<()> {
+        if self.landscape && self.side() != self.turn {
+            self.rotate_to(true)?;
+        }
+        Ok(())
+    }
+
+    /// Gerät weich hochkant oder quer drehen. Geht jederzeit, auch mitten in einer laufenden Drehung.
+    unsafe fn rotate_to(&mut self, landscape: bool) -> Result<()> {
+        let quer = std::mem::replace(&mut self.landscape, landscape);
+        if landscape {
+            let seite = self.side();
+            if quer && !self.dreh.laeuft() {
+                // von quer nach quer: Das Bild bleibt gleich groß, das neue steht gegenüber dem alten auf dem Kopf
+                self.vorbild = self.copy_picture().unwrap_or_default();
+            }
+            self.turn = seite;
+        }
+        let grad = if landscape { self.turn } else { 0.0 };
         if self.mini {
             // Mini-Fenster: ohne Dreh-Animation, Fenster nimmt sofort das neue Format an
-            self.landscape = !self.landscape;
-            self.angle = if self.landscape { self.settings.turn } else { 0.0 };
-            self.rot_anim = None;
+            self.dreh.setzen(grad);
+            self.vorbild = None;
             return self.resize_mini();
         }
-        self.landscape = !self.landscape;
-        let to = if self.landscape { self.settings.turn } else { 0.0 };
         // aktuelle (evtl. noch gleitende) Größe, damit nichts springt
-        let shown = self.phone_w * self.rot_anim.as_ref().map_or(1.0, |a| a.mix(self.rot_zoom, 1.0));
-        self.rot_zoom = 1.0;
-        self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
-        if !self.fullscreen && !self.present {
+        let shown = self.phone_w * self.dreh.zoom();
+        let mut zoom = self.dreh.zoom();
+        if self.fullscreen {
+            // Vollbild: quer ist der Bildschirminhalt größer als hochkant, auch das gleitet
+            let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
+            zoom *= Layout::full_scale(w, h, self.shape.aspect, quer) / Layout::full_scale(w, h, self.shape.aspect, landscape);
+        } else if self.present {
+            let pw = Layout::present_phone_w(self.gfx.width as f32, self.gfx.height as f32, self.scale, self.shape.ratio(), landscape);
+            self.present_pw.snap(pw);
+            self.phone_w = pw;
+            zoom = shown / pw;
+        } else if quer != landscape {
             // Passt das Gerät in der neuen Lage nicht auf den Bildschirm (z. B. iPad quer angepasst,
             // dann ein Hochformat-Foto), wird es kleiner und beim Zurückdrehen wieder so groß wie vorher.
             let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1830,18 +1909,23 @@ impl App {
                 let (ww, wh) = ((mi.rcWork.right - mi.rcWork.left) as f32, (mi.rcWork.bottom - mi.rcWork.top) as f32);
                 let max = Layout::fit_phone_w(self.scale, ww, wh, self.shape.ratio(), self.landscape);
                 self.phone_w = self.rot_size.drehen(self.phone_w, max);
-                self.rot_zoom = shown / self.phone_w;
+                zoom = shown / self.phone_w;
             }
-            // Während der Drehung: Fenster groß genug für beide Lagen und beide Größen.
-            let big = shown.max(self.phone_w);
-            let (pw, ph) = Layout::window_size(self.scale, big, self.shape.ratio(), false);
-            let (lw, lh) = Layout::window_size(self.scale, big, self.shape.ratio(), true);
-            self.resize_window_centered(pw.max(lw).round() as i32, ph.max(lh).round() as i32)?;
         }
+        self.dreh.nach(grad, zoom);
+        if !self.fullscreen && !self.present {
+            // Während der Drehung: Fenster groß genug für jeden Winkel und beide Größen
+            let (w, h) = Layout::window_size_turning(self.scale, shown.max(self.phone_w), self.shape.ratio());
+            self.resize_window_centered(w.ceil() as i32, h.ceil() as i32)?;
+        }
+        // Die Animation beginnt erst jetzt: Das Vergrößern des Fensters soll keinen Teil davon verschlucken
+        self.last_frame = Instant::now();
+        self.dirty = true;
         Ok(())
     }
 
     unsafe fn toggle_fullscreen(&mut self) -> Result<()> {
+        self.stop_rotation();
         if self.mini {
             // aus dem Mini-Modus direkt ins Vollbild
             self.exit_mini()?;
@@ -1996,6 +2080,7 @@ impl App {
             Input::Wheel(x, y, delta, true) if !self.fullscreen && !self.present => {
                 // Strg + Mausrad: Fenster samt Handy größer/kleiner
                 let _ = (x, y);
+                self.stop_rotation();
                 let k = 1.06f32.powf(delta as f32 / 120.0);
                 let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -2071,7 +2156,7 @@ impl App {
                 self.apply_pending_resize()?;
             }
             Input::Resized => {
-                if !self.fullscreen && !self.present && self.rot_anim.is_none() {
+                if !self.fullscreen && !self.present && !self.dreh.laeuft() {
                     // Größe vom Benutzer geändert: Handybreite aus Fenstergröße ableiten.
                     let mut rc = RECT::default();
                     GetClientRect(self.hwnd, &mut rc)?;
@@ -2169,12 +2254,11 @@ impl App {
                     }
                     (3, o) => {
                         restart = false;
-                        self.settings.turn = if o == 0 { -90.0 } else { 90.0 };
-                        if self.landscape {
-                            // sofort in die neue Richtung drehen
-                            let to = self.settings.turn;
-                            self.rot_anim = Some(Anim { from: self.angle, to, start: Instant::now(), dur: 0.32 });
+                        self.settings.turn_auto = o == 0;
+                        if o > 0 {
+                            self.settings.turn = if o == 1 { -90.0 } else { 90.0 };
                         }
+                        self.update_side()?; // sofort in die neue Richtung drehen
                     }
                     (5, o) => self.settings.pin = o == 0,
                     (7, o) => self.settings.h265 = o == 1,
@@ -2593,10 +2677,7 @@ impl App {
             self.close_menu();
         }
         self.cancel_pairing();
-        // laufende Drehung sofort beenden
-        if let Some(a) = self.rot_anim.take() {
-            self.angle = a.to;
-        }
+        self.stop_rotation();
         let mut rc = RECT::default();
         GetWindowRect(self.hwnd, &mut rc)?;
         self.mini_saved = (rc, self.phone_w);
@@ -2722,6 +2803,7 @@ impl App {
         if self.present {
             return Ok(());
         }
+        self.stop_rotation();
         // aus Mini-Modus oder Vollbild: erst zur normalen Fenstergröße zurück, die wird gemerkt
         if self.mini {
             self.exit_mini()?;
@@ -2753,6 +2835,7 @@ impl App {
         if !self.present {
             return Ok(());
         }
+        self.stop_rotation();
         self.present = false;
         self.present_hint = None;
         self.present_refit = false;
@@ -2838,7 +2921,7 @@ impl App {
             return false;
         }
         let mut busy = false;
-        // Handy füllt die Höhe; bei Drehung oder anderem Modell gleitet die Größe mit
+        // Handy füllt die Höhe; bei anderem Modell gleitet die Größe (beim Drehen siehe `rotate_to`)
         let target = Layout::present_phone_w(self.gfx.width as f32, self.gfx.height as f32, self.scale, self.shape.ratio(), self.landscape);
         busy |= self.present_pw.step(target, dt, 0.36, 1.0);
         self.phone_w = self.present_pw.v;
@@ -3230,10 +3313,18 @@ impl App {
             }
             Button::Collapse => self.collapsed = !self.collapsed,
             Button::Rotate => {
-                // Nur im Foto-/Video-Modus: iOS verrät dort nicht, wie das Handy gehalten wird
-                if self.media_mode && self.rot_anim.is_none() {
+                // Im Foto-/Video-Modus verrät iOS nicht, wie das Handy gehalten wird, sonst quer nicht, auf welcher Seite
+                if self.media_mode {
                     self.manual_rot = true;
-                    self.toggle_rotation()?;
+                    self.rotate_to(!self.landscape)?;
+                } else if self.can_flip() {
+                    self.lage = Some(if self.turn > 0.0 { -1 } else { 1 });
+                    // fürs nächste Mal merken, außer die Kameraseite gibt die Richtung schon vor
+                    if !self.camera_long_side() {
+                        self.settings.turn = -self.turn;
+                        self.settings.save();
+                    }
+                    self.update_side()?;
                 }
             }
         }
@@ -3370,6 +3461,14 @@ impl App {
     }
 
     unsafe fn draw_window(&mut self, new_frame: bool) -> Result<()> {
+        self.paint()?;
+        // Neues Videobild: sofort abgeben, nicht auf V-Sync warten. Beim Drehen zählt der gleichmäßige Takt mehr.
+        let sync = if new_frame && !self.dreh.laeuft() { 0 } else { 1 };
+        self.gfx.swapchain.Present(sync, DXGI_PRESENT(0)).ok()
+    }
+
+    /// Fensterinhalt zeichnen, ohne ihn anzuzeigen
+    unsafe fn paint(&mut self) -> Result<()> {
         let layout = self.layout();
         // Trefferprüfung von Windows (WM_NCHITTEST) immer mit dem gezeichneten Stand füttern,
         // sonst greift z. B. nach dem Seitenwechsel im Menü noch die alte Menügröße
@@ -3384,14 +3483,16 @@ impl App {
         let state = ui::DrawState {
             fx,
             pair_qr: self.pair_qr.as_ref(),
-            angle: self.angle,
-            turn: self.settings.turn,
+            angle: self.dreh.grad(),
+            turn: self.turn,
+            vorbild: self.vorbild.as_ref().filter(|_| self.dreh.laeuft()).map(|v| (v, 1.0 - self.dreh.blende())),
             landscape: self.landscape,
             paused: self.paused,
             volume: if self.muted { 0.0 } else { self.volume },
             muted: self.muted,
             bar_alpha: self.bar_alpha,
-            can_rotate: self.media_mode,
+            can_rotate: self.media_mode || self.can_flip(),
+            flip: !self.media_mode && self.can_flip(),
             tooltip: self.tip_btn.map(|b| (b, fx.tip.clamp(0.0, 1.0))),
             fullscreen_on: self.fullscreen,
             video: self.video.as_ref().map(|v| (&v.bitmap, v.width, v.height)),
@@ -3430,11 +3531,7 @@ impl App {
         // EndDraw auch nach einem Fehler, sonst scheitert jedes weitere Bild
         let drawn = ui::draw(dc, &self.gfx.dwrite, &layout, &state);
         dc.EndDraw(None, None)?;
-        drawn?;
-        // Neues Videobild: sofort abgeben, nicht auf V-Sync warten
-        let sync = if new_frame { 0 } else { 1 };
-        self.gfx.swapchain.Present(sync, DXGI_PRESENT(0)).ok()?;
-        Ok(())
+        drawn
     }
 
     // -----------------------------------------------------------------------
@@ -3646,6 +3743,7 @@ impl App {
         self.last_size = (0, 0);
         self.media_mode = false;
         self.manual_rot = false;
+        self.lage = None;
         self.connected = false;
         self.audio_session = false;
         self.client_name = None;
@@ -3934,6 +4032,10 @@ impl App {
                     self.link = Some(l);
                 }
                 airplay::Event::Connected => self.connected = true,
+                airplay::Event::Turned(l) => {
+                    self.lage = Some(l);
+                    self.update_side()?;
+                }
                 airplay::Event::Stall(on) => {
                     if on && self.connected && !self.stalled {
                         self.settings.log("Verbindung stockt (keine Rückmeldung vom iPhone)");
@@ -4080,6 +4182,20 @@ impl App {
             return Ok(()); // Pause: letztes Bild stehen lassen
         }
         let reuse = matches!(&self.video, Some(v) if v.texture == f.texture);
+        if self.vorbild.as_ref().is_some_and(|v| !self.dreh.laeuft() && v.seit.elapsed() > Duration::from_millis(500)) {
+            self.vorbild = None;
+        }
+        if let Some(v) = self.video.as_ref().filter(|v| (v.width, v.height) != (f.width, f.height)) {
+            self.vorbild = Some(Vorbild {
+                bitmap: v.bitmap.clone(),
+                width: v.width,
+                height: v.height,
+                crop: self.crop,
+                landscape: self.landscape,
+                turn: self.turn,
+                seit: Instant::now(),
+            });
+        }
         if !reuse {
             let surface: IDXGISurface = f.texture.cast()?;
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -4151,9 +4267,8 @@ impl App {
             self.manual_rot = false;
             self.crop = None;
             self.crop_at = None;
-            let rotated = landscape;
-            if rotated != self.landscape && self.rot_anim.is_none() {
-                self.toggle_rotation()?; // automatische Dreh-Animation
+            if landscape != self.landscape {
+                self.rotate_to(landscape)?; // automatische Dreh-Animation
             }
         } else {
             // Foto-/Video-Modus: nicht drehen, schwarze Ränder abschneiden und groß anzeigen
@@ -4170,13 +4285,13 @@ impl App {
             }
             // Das iPhone verrät in diesem Modus nicht, wie es gehalten wird. Darum richtet sich
             // der Rahmen nach dem Inhalt: Querformat-Foto → quer, Hochformat-Foto → hochkant.
-            if self.settings.media_rotate && !self.manual_rot && self.rot_anim.is_none() {
+            if self.settings.media_rotate && !self.manual_rot {
                 if let Some([_, _, cw, ch]) = self.crop {
                     let r = cw / ch.max(1.0);
                     let want = if r > 1.15 { Some(true) } else if r < 0.87 { Some(false) } else { None };
                     if let Some(want) = want {
                         if want != self.landscape {
-                            self.toggle_rotation()?;
+                            self.rotate_to(want)?;
                         }
                     }
                 }
@@ -4304,7 +4419,7 @@ impl App {
         self.clamp_to_screen();
         if self.mini {
             self.resize_mini()?;
-        } else if !self.fullscreen && !self.present && self.rot_anim.is_none() {
+        } else if !self.fullscreen && !self.present && !self.dreh.laeuft() {
             let (w, h) = self.window_size_for(self.landscape);
             self.resize_window_centered(w, h)?;
         } else {

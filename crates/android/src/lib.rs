@@ -14,6 +14,7 @@
 //! Die Ereignisse sind dieselben wie bei AirPlay, damit die App Bild und Ton gleich behandelt.
 
 mod adb;
+mod lage;
 mod sitzung;
 mod ton;
 mod wlan;

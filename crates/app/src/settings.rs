@@ -6,7 +6,8 @@
 //!                             hochkant und quer in hoher Auflösung sendet)
 //!   fps=120                   maximale Bildrate (das iPhone schickt so viel, wie es kann)
 //!   pin=an                    beim ersten Verbinden PIN abfragen (an/aus)
-//!   drehrichtung=rechts       Richtung, in die sich der Rahmen bei Querformat dreht (links/rechts)
+//!   drehrichtung=auto         Richtung, in die sich der Rahmen bei Querformat dreht (auto/links/rechts)
+//!   drehrichtung_zuletzt=rechts  Rückfall für auto, solange das Gerät die Richtung nicht verrät
 //!   glaettung=auto            Puffer gegen WLAN-Schwankungen (aus/auto/stark), auto passt sich an
 //!   fotos_drehen=an           Fotos/Videos im Querformat quer anzeigen (an/aus)
 //!   protokoll=normal          „ausführlich“ schreibt alles vom AirPlay-Dienst mit (Fehlersuche)
@@ -36,7 +37,9 @@ pub struct Settings {
     pub size: (u32, u32),
     pub fps: u32,
     pub pin: bool,
-    /// Querlage: -90 (links herum) oder 90 (rechts herum)
+    /// Drehrichtung selbst erkennen; sonst gilt immer `turn`
+    pub turn_auto: bool,
+    /// Querlage: -90 (links herum) oder 90 (rechts herum). Bei `turn_auto` nur, solange das Gerät nichts verrät
     pub turn: f32,
     /// Glättung: 0 = aus, 1 = auto (passt sich an), 2 = stark
     pub smooth: u8,
@@ -100,6 +103,11 @@ fn is_on(v: &str) -> bool {
     matches!(v.to_lowercase().as_str(), "an" | "ein" | "ja" | "1" | "on" | "true" | "yes")
 }
 
+/// Drehrichtung in Grad
+fn turn_of(v: &str) -> f32 {
+    if matches!(v.to_lowercase().as_str(), "links" | "left") { -90.0 } else { 90.0 }
+}
+
 /// Tastenkürzel aus „Umschalttasten,Tastencode“ lesen (z. B. „1,77“ = Strg + M)
 fn parse_key(v: &str) -> Option<(u8, u16)> {
     let (m, k) = v.split_once(',')?;
@@ -115,7 +123,7 @@ name=SynqX\n\
 aufloesung=auto\n\
 fps=120\n\
 pin=an\n\
-drehrichtung=rechts\n\
+drehrichtung=auto\n\
 glaettung=auto\n\
 fotos_drehen=an\n";
 
@@ -183,7 +191,7 @@ impl Settings {
             text = text
                 .replace("aufloesung=1920x1080", "aufloesung=auto")
                 .replace("fps=60", "fps=120");
-            text.push_str("drehrichtung=rechts\n");
+            text.push_str("drehrichtung=auto\n");
             let _ = fs::write(&file, &text);
         }
         Self::parse(dir, &text, fresh)
@@ -191,10 +199,11 @@ impl Settings {
 
     /// Inhalt von `einstellungen.txt` auswerten (fehlende oder unbekannte Schlüssel = Standardwerte)
     fn parse(dir: PathBuf, text: &str, fresh: bool) -> Self {
-        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, vivid: true, setup_done: false };
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn_auto: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, vivid: true, setup_done: false };
         // Bestehende Installation (Datei schon von einer älteren Version gespeichert, die „einrichtung“ noch
         // nicht kannte): keine Einrichtungshilfe mehr. Neue Versionen schreiben immer einrichtung=fertig/offen.
         let mut setup_seen = !fresh && text.contains("lautstaerke=");
+        let (mut alt_turn, mut letzte_turn) = (None, None);
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -219,8 +228,10 @@ impl Settings {
                 "fps" => s.fps = v.parse().unwrap_or(60).clamp(15, 120),
                 "pin" => s.pin = !matches!(v.to_lowercase().as_str(), "aus" | "off" | "nein" | "0"),
                 "drehrichtung" => {
-                    s.turn = if matches!(v.to_lowercase().as_str(), "links" | "left") { -90.0 } else { 90.0 }
+                    alt_turn = Some(turn_of(v));
+                    s.turn_auto = v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("automatisch");
                 }
+                "drehrichtung_zuletzt" => letzte_turn = Some(turn_of(v)),
                 "glaettung" => {
                     s.smooth = match v.to_lowercase().as_str() {
                         "aus" | "0" => 0,
@@ -277,6 +288,10 @@ impl Settings {
             }
         }
         s.setup_done = setup_seen;
+        // Bis 2.1 gab es nur links/rechts, und gespeichert wurde immer etwas, auch ohne bewusste Wahl.
+        // Solche Dateien kennen „zuletzt“ noch nicht: ab jetzt automatisch, der alte Wert bleibt als Rückfall.
+        s.turn_auto |= letzte_turn.is_none();
+        s.turn = if s.turn_auto { letzte_turn.or(alt_turn) } else { alt_turn }.unwrap_or(90.0);
         // änderbare Kürzel dürfen die festen Kürzel (Strg + I, Strg + T) nicht verdecken
         if [PERF_KEY, TOPMOST_KEY].contains(&s.mini_key) {
             s.mini_key = MINI_KEY_DEFAULT;
@@ -302,14 +317,16 @@ impl Settings {
             AUTO_SIZE => "auto".to_string(),
             (w, h) => format!("{w}x{h}"),
         };
+        let turn = if self.turn < 0.0 { "links" } else { "rechts" };
         let text = format!(
             "# Einstellungen für SynqX (werden auch im Menü in der App geändert)\n\
-             name={}\naufloesung={}\nfps={}\npin={}\ndrehrichtung={}\nglaettung={}\nfotos_drehen={}\nlautstaerke={}\n{}",
+             name={}\naufloesung={}\nfps={}\npin={}\ndrehrichtung={}\ndrehrichtung_zuletzt={}\nglaettung={}\nfotos_drehen={}\nlautstaerke={}\n{}",
             self.name,
             size,
             self.fps,
             if self.pin { "an" } else { "aus" },
-            if self.turn < 0.0 { "links" } else { "rechts" },
+            if self.turn_auto { "auto" } else { turn },
+            turn,
             ["aus", "auto", "stark"][self.smooth.min(2) as usize],
             if self.media_rotate { "an" } else { "aus" },
             (self.volume * 100.0).round() as i32,
@@ -363,7 +380,7 @@ impl Settings {
             res,
             fps,
             self.smooth.min(2),
-            if self.turn < 0.0 { 0 } else { 1 },
+            if self.turn_auto { 0 } else if self.turn < 0.0 { 1 } else { 2 },
             self.media_rotate as u8,
             if self.pin { 0 } else { 1 },
             if self.updates { 0 } else { 1 },
@@ -459,6 +476,18 @@ mod tests {
         assert_eq!(parse("aufloesung=0x0\n").size, AUTO_SIZE);
         assert_eq!(parse("aufloesung=99999x1080\n").size, AUTO_SIZE);
         assert_eq!(parse("aufloesung=2560x1440\n").size, (2560, 1440));
+    }
+
+    #[test]
+    fn drehrichtung_automatisch_oder_fest() {
+        // Datei einer älteren Version: automatisch, der alte Wert ist der Rückfall
+        let s = parse("drehrichtung=links\n");
+        assert_eq!((s.turn_auto, s.turn, s.menu_choices()[3]), (true, -90.0, 0));
+        assert_eq!((parse("").turn_auto, parse("").turn), (true, 90.0));
+        for (auto, turn, wahl) in [(true, -90.0, 0), (true, 90.0, 0), (false, -90.0, 1), (false, 90.0, 2)] {
+            let r = parse(&Settings { turn_auto: auto, turn, ..parse("") }.to_text());
+            assert_eq!((r.turn_auto, r.turn, r.menu_choices()[3]), (auto, turn, wahl));
+        }
     }
 
     #[test]
