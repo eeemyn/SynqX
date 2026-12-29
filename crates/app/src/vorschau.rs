@@ -235,7 +235,7 @@ fn vorschau_drehung() {
             ("duo", "iPhone19,4", 260.0, 90.0, 1.0),
             ("android", "", 250.0, -90.0, 1.0),
         ] {
-            let form = if id.is_empty() { Shape { style: ui::Style::Android, aspect: 20.0 / 9.0, model: None, inner: false, color: None } } else { form(id) };
+            let form = if id.is_empty() { Shape { style: ui::Style::Android, aspect: 20.0 / 9.0, model: None, color: None, ..form("iPhone18,1") } } else { form(id) };
             let (hw, hh) = (900u32, (900.0 * form.aspect) as u32);
             let (hoch, quer) = (testbild(&f, hw, hh, 0), testbild(&f, hh, hw, 60));
             let mut d = crate::drehung::Drehung::default();
