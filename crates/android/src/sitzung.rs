@@ -75,6 +75,11 @@ impl Stall<'_> {
 /// Err = kam gar nicht erst zustande. `fails`: bisherige Fehlversuche mit diesem Handy.
 pub(crate) fn mirror(ctx: &Ctx, first: Phone, fails: u32) -> io::Result<()> {
     *lock(&ctx.active) = Some(Active { id: first.info.id.clone(), run: 0, end: None });
+    // Hat in genau diesem Moment ein iPhone angefangen, lief `Android::hold` noch ins Leere: warten statt mitspiegeln
+    if ctx.hold.load(Ordering::SeqCst) {
+        *lock(&ctx.active) = None;
+        return Ok(());
+    }
     let stall = Stall { ctx, on: Mutex::new(false) };
     let mut shown = false;
     let res = keep_going(ctx, first, fails, &stall, &mut shown);
@@ -569,6 +574,7 @@ fn audio_loop(ctx: &Ctx, mut s: Line, bytes: &AtomicU64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Info, Pairing, Tools};
     use std::io::Write;
 
     #[test]
@@ -584,6 +590,35 @@ mod tests {
         assert_eq!(params(cfg, true, None, 0).rate, RATE_WIFI);
         // schon gesenkte Datenrate wird nicht wieder erhöht
         assert_eq!(params(cfg, true, Some(RATE_MIN), 2).rate, RATE_MIN);
+    }
+
+    /// iPhone fängt an, während das Android-Handy gerade verbunden werden soll: warten, nicht nebenher mitlaufen
+    #[test]
+    fn iphone_kommt_dazwischen() {
+        let events = std::sync::Arc::new(Mutex::new(0));
+        let seen = events.clone();
+        let ctx = Ctx {
+            tools: Tools { adb: "gibt-es-nicht".into(), server: "gibt-es-nicht".into() },
+            now_ns: || 0,
+            emit: std::sync::Arc::new(move |_| *lock(&seen) += 1),
+            pcm: std::sync::Arc::new(|_| ()),
+            log: std::sync::Arc::new(|t| panic!("sollte gar nicht erst verbinden: {t}")),
+            stop: Default::default(),
+            hold: AtomicBool::new(true),
+            urgent: Default::default(),
+            started_server: Default::default(),
+            cfg: Mutex::new(Config { max_fps: 60, max_size: 1920 }),
+            pairing: Mutex::new(Pairing::None),
+            active: Default::default(),
+            skip: Default::default(),
+            notice: Default::default(),
+            infos: Default::default(),
+            seen_wifi: Default::default(),
+        };
+        let phone = Phone { serial: "x".into(), info: Info { id: "x".into(), name: None }, wireless: false };
+        assert!(mirror(&ctx, phone, 0).is_ok());
+        assert!(lock(&ctx.active).is_none());
+        assert_eq!(*lock(&events), 0);
     }
 
     /// Gegenstelle hält die Leitung offen und schickt nichts mehr: Lesen endet trotzdem, wenn die Übertragung vorbei ist

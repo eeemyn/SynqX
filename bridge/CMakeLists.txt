@@ -18,6 +18,7 @@ add_subdirectory(${UXPLAY_DIR}/lib/fairplay_v2 ${CMAKE_BINARY_DIR}/ux/fairplay_v
 # eigene mDNS-Kopie: meldet sich auf allen Netzwerkkarten an (iPhone per USB-Hotspot)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/mdnsd ${CMAKE_BINARY_DIR}/ux/mdnsd)
 add_subdirectory(${UXPLAY_DIR}/lib            ${CMAKE_BINARY_DIR}/ux/lib)
+include(uxplay-korrekturen.cmake)
 
 find_package(PkgConfig REQUIRED)
 # FFmpeg: bevorzugt die schlanke statische Version aus ffmpeg-mini.sh (nur Ton-Decoder, keine DLLs),

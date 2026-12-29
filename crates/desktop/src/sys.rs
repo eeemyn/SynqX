@@ -37,21 +37,27 @@ pub fn already_running(dir: &Path) -> bool {
 #[derive(Default)]
 pub struct Awake {
     child: Option<Child>,
+    on: bool,
 }
 
 impl Awake {
     pub fn set(&mut self, on: bool) {
-        if on == self.child.is_some() {
+        // gewünschten Zustand merken: Fehlt systemd-inhibit, nicht bei jedem Bild erneut versuchen
+        if on == std::mem::replace(&mut self.on, on) {
             return;
         }
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if !on {
             return;
         }
         let mut cmd = Command::new("systemd-inhibit");
-        cmd.args(["--what=idle:sleep", "--who=SynqX", "--why=iPhone wird gespiegelt", "--mode=block", "sleep", "infinity"]);
-        self.child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
+        cmd.args(["--what=idle:sleep", "--who=SynqX", "--why=iPhone wird gespiegelt", "--mode=block", "cat"]);
+        // `cat` endet von selbst, sobald diese App weg ist (auch nach einem Absturz). Ein „sleep infinity“
+        // bliebe dann übrig und hielte den Computer für immer wach.
+        self.child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
     }
 }
 

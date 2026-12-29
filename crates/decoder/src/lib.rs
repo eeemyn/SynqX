@@ -21,4 +21,4 @@ pub use farben::{Look, Table, LUT_N};
 mod hevc_sps;
 
 mod recovery;
-pub use recovery::Recovery;
+pub use recovery::{Recovery, Silence};

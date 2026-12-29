@@ -106,6 +106,17 @@ pub fn startup() -> Result<()> {
     }
 }
 
+/// So oft darf der Decoder für ein Paket ein neues Format melden (üblich ist einmal)
+const MAX_CHANGES: u32 = 8;
+
+/// Zeilenlänge für ein NV12-Bild aus dem Speicher, falls es wirklich ganz in `len` Byte liegt.
+/// Ohne diese Prüfung läse die Grafikkarte bei falschen Angaben des Decoders über das Ende hinaus.
+fn nv12_pitch(stride: i32, w: u32, h: u32, len: u32) -> Option<u32> {
+    let pitch = if stride == 0 { w } else { u32::try_from(stride).ok()? };
+    let need = pitch as u128 * (h as u128 + h.div_ceil(2) as u128);
+    (w > 0 && h > 0 && pitch >= w && need <= len as u128).then_some(pitch)
+}
+
 impl Decoder {
     /// `device` muss mit D3D11_CREATE_DEVICE_VIDEO_SUPPORT erzeugt sein.
     pub fn new_h264(device: &ID3D11Device) -> Result<Self> {
@@ -282,6 +293,7 @@ impl Decoder {
 
     unsafe fn drain(&mut self) -> Result<Option<Frame>> {
         let mut last = None;
+        let mut changes = 0;
         loop {
             let mut out = [MFT_OUTPUT_DATA_BUFFER::default()];
             if !self.provides_samples {
@@ -304,7 +316,12 @@ impl Decoder {
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    // neue Größe (z. B. iPhone gedreht)
+                    // neue Größe (z. B. iPhone gedreht). Meldet ein Treiber das immer wieder, ohne je ein Bild zu
+                    // liefern, hinge hier die ganze App: als Fehler melden, dann wird der Decoder neu angelegt.
+                    changes += 1;
+                    if changes > MAX_CHANGES {
+                        return Err(e);
+                    }
                     self.negotiate_output()?;
                 }
                 Err(e) => return Err(e),
@@ -422,7 +439,7 @@ impl Decoder {
         let cur = self.mft.GetOutputCurrentType(0)?;
         let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let (w, h) = ((size >> 32) as u32, (size & 0xffff_ffff) as u32);
-        let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32 as u32).unwrap_or(w);
+        let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(0);
         let need_new = !matches!(&self.upload, Some((_, uw, uh)) if *uw == w && *uh == h);
         if need_new {
             let td = D3D11_TEXTURE2D_DESC {
@@ -441,13 +458,19 @@ impl Decoder {
             self.upload = Some((t.unwrap(), w, h));
         }
         let tex = self.upload.as_ref().unwrap().0.clone();
+        let ctx = self.device.GetImmediateContext()?;
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
         buffer.Lock(&mut ptr, None, Some(&mut len))?;
-        let ctx = self.device.GetImmediateContext()?;
-        ctx.UpdateSubresource(&tex, 0, None, ptr as *const _, stride, 0);
+        let pitch = nv12_pitch(stride, w, h, len);
+        if let Some(p) = pitch {
+            ctx.UpdateSubresource(&tex, 0, None, ptr as *const _, p, 0);
+        }
         buffer.Unlock()?;
-        Ok(tex)
+        match pitch {
+            Some(_) => Ok(tex),
+            None => Err(Error::new(E_UNEXPECTED, format!("Bild passt nicht zur Größe {w}x{h} (Zeile {stride}, {len} Byte)"))),
+        }
     }
 }
 
@@ -476,6 +499,17 @@ mod tests {
         [30, 90, 220],
         [230, 190, 150],
     ];
+
+    #[test]
+    fn nv12_nur_wenn_alles_da_ist() {
+        assert_eq!(nv12_pitch(0, 1920, 1080, 1920 * 1620), Some(1920));
+        assert_eq!(nv12_pitch(2048, 1920, 1080, 2048 * 1620), Some(2048));
+        assert_eq!(nv12_pitch(0, 1920, 1080, 1920 * 1620 - 1), None);
+        assert_eq!(nv12_pitch(-1920, 1920, 1080, 1920 * 1620), None);
+        assert_eq!(nv12_pitch(1000, 1920, 1080, u32::MAX), None);
+        assert_eq!(nv12_pitch(0, u32::MAX, u32::MAX, u32::MAX), None);
+        assert_eq!(nv12_pitch(0, 0, 0, 0), None);
+    }
 
     unsafe fn device(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
         let mut d = None;

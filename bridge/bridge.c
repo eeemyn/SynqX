@@ -556,6 +556,10 @@ static void *stdin_watch(void *arg) {
     char buf[256];
     while (fread(buf, 1, sizeof(buf), stdin) > 0) {}
     quit = true; /* App wurde beendet */
+    /* Normal ist hier nach gut einer Sekunde Schluss. Hängt irgendwo etwas, trotzdem gehen: sonst hielte der
+     * verwaiste Dienst Port und Namen fest, und der nächste Start käme nicht mehr durch. */
+    usleep(4000 * 1000);
+    _exit(0);
     return NULL;
 }
 

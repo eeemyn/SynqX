@@ -25,6 +25,7 @@ mod modelle;
 mod netz;
 mod rahmen;
 mod settings;
+mod tray;
 mod ui;
 mod update;
 #[cfg(test)]
@@ -415,6 +416,8 @@ unsafe fn app_icon(size: i32) -> HICON {
 }
 
 const WM_TRAY: u32 = WM_APP + 1;
+/// Wahl im Menü am Symbol neben der Uhr (WPARAM = TRAY_…)
+const WM_TRAY_CHOICE: u32 = WM_APP + 0x51;
 const TRAY_SHOW: usize = 1;
 const TRAY_SETTINGS: usize = 2;
 const TRAY_QUIT: usize = 3;
@@ -483,8 +486,9 @@ unsafe fn already_running() -> bool {
     };
     if absturz::other_running(taken) {
         if let Ok(h) = FindWindowW(w!("SynqXWindow"), None) {
-            let _ = ShowWindow(h, SW_SHOW);
-            let _ = ShowWindow(h, SW_RESTORE);
+            // „Async“: Hängt die laufende App gerade, soll dieser Start nicht mit ihr hängen
+            let _ = ShowWindowAsync(h, SW_SHOW);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
             let _ = SetForegroundWindow(h);
         }
         return true;
@@ -915,6 +919,8 @@ pub struct App {
     decoder_used: bool,
     /// hängenden Decoder erkennen und neu anlegen
     dec_recovery: decoder::Recovery,
+    /// Pakete ohne ein einziges Bild
+    silence: decoder::Silence,
     video: Option<Video>,
     pin: Option<(String, Instant)>,
     client_name: Option<String>,
@@ -1160,6 +1166,7 @@ impl App {
             decoder: None,
             decoder_used: false,
             dec_recovery: Default::default(),
+            silence: Default::default(),
             video: None,
             pin: None,
             client_name: None,
@@ -1423,13 +1430,20 @@ impl App {
         }
         self.adopt_restore_hide();
         let inputs: Vec<Input> = INPUTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
+        // Ein Fehler bei einer Eingabe darf die übrigen nicht verschlucken (z. B. „Schließen“)
+        let mut failed = None;
         for i in inputs {
-            self.handle(i)?;
+            if let Err(e) = self.handle(i) {
+                failed.get_or_insert(e);
+            }
             self.dirty = true;
         }
         // Fenster geschlossen / Beenden: sofort raus, nicht erst zeichnen und warten
         if !self.running {
             return Ok(());
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         let new_frame = self.process_events()?;
         self.housekeeping();
@@ -1530,6 +1544,7 @@ impl App {
             if let Err(e) = self.step() {
                 // Fehler nicht die ganze App beenden lassen: protokollieren und weitermachen
                 self.settings.log(&format!("Fehler: {e}"));
+                self.dirty = true; // gleich noch einmal zeichnen, statt mit altem Bild zu schlafen
                 let code = e.code();
                 let lost = code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET || code == D2DERR_RECREATE_TARGET;
                 // auch andere Grafikfehler dürfen kein eingefrorenes Fenster hinterlassen
@@ -2128,6 +2143,7 @@ impl App {
             }
             Choice(row, opt) => {
                 self.finish_name_edit(true);
+                let before = self.settings.service();
                 let mut restart = true;
                 match (row, opt) {
                     (0, 0) => self.settings.size = settings::AUTO_SIZE,
@@ -2186,7 +2202,8 @@ impl App {
                     }
                     _ => restart = false,
                 }
-                self.apply_settings(restart);
+                // schon Gewähltes noch einmal angeklickt: dafür nicht die Verbindung trennen
+                self.apply_settings(restart && self.settings.service() != before);
                 if (row, opt) == (7, 1) && !decoder::hevc_available() {
                     if let Some(m) = self.menu.as_mut() {
                         m.note = tr("H.265 braucht die HEVC-Videoerweiterung aus dem Microsoft Store", "H.265 needs the HEVC Video Extensions from the Microsoft Store").into();
@@ -3506,11 +3523,7 @@ impl App {
             debug: self.settings.debug_log,
             dll_dirs,
         };
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.settings.dir.join("airplay.log"))
-            .ok();
+        let log = self.settings.open_log("airplay.log");
         self.generation += 1;
         let gen = self.generation;
         let tx = self.event_tx.clone();
@@ -3629,6 +3642,7 @@ impl App {
         self.stream_h265 = false;
         self.decoder_failed = false;
         self.dec_recovery.clear();
+        self.silence.restart();
         self.jitter_ns = 17_000_000.0;
         self.paused = false;
         self.stalled = false;
@@ -3756,18 +3770,7 @@ impl App {
                     self.decoder_failed = true;
                     self.settings.log(&format!("Video-Decoder: {e}"));
                     if self.stream_h265 {
-                        // automatisch auf H.264 zurück: Dienst ohne H.265 neu starten, iPhone verbindet neu
-                        self.settings.log("H.265 geht nicht, weiter mit H.264");
-                        self.hevc_broken = true;
-                        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
-                        self.bridge = None;
-                        self.on_disconnected();
-                        self.pair_note = Some((
-                            ui::WaitIcon::Warning,
-                            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
-                            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
-                            Instant::now(),
-                        ));
+                        self.hevc_failed();
                     } else {
                         self.problem = Some(format!("Video-Decoder: {e}"));
                     }
@@ -3778,7 +3781,12 @@ impl App {
         let dec = self.decoder.as_mut()?;
         self.decoder_used = true;
         let data = self.dec_recovery.prepare(data, self.stream_h265);
-        match dec.decode(&data) {
+        let decoded = dec.decode(&data);
+        if self.silence.packet(Instant::now(), matches!(decoded, Ok(Some(_)))) && !self.device_lost() {
+            self.no_picture();
+            return None;
+        }
+        match decoded {
             Ok(Some(f)) => {
                 self.dec_recovery.frame();
                 self.count_frame();
@@ -3802,6 +3810,48 @@ impl App {
                 None
             }
         }
+    }
+
+    /// H.265 lässt sich hier nicht abspielen: Dienst ohne H.265 neu starten, das iPhone verbindet dann mit H.264 neu
+    fn hevc_failed(&mut self) {
+        self.settings.log("H.265 geht nicht, weiter mit H.264");
+        self.hevc_broken = true;
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.bridge = None;
+        self.on_disconnected();
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
+            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
+    }
+
+    /// Seit Sekunden kommen Videodaten, aber kein Bild: neues Schlüsselbild besorgen
+    fn no_picture(&mut self) {
+        self.settings.log("Videodaten ohne Bild, Verbindung wird neu aufgebaut");
+        if self.android_on {
+            self.vq.clear();
+            self.decoder = None;
+            if let Some(a) = &self.android {
+                a.refresh();
+            }
+            return;
+        }
+        if self.stream_h265 && self.video.is_none() {
+            // von Anfang an kein Bild: Der H.265-Decoder taugt hier nichts, meldet es aber nicht
+            return self.hevc_failed();
+        }
+        // Das iPhone schickt nur am Anfang ein Schlüsselbild: Verbindung trennen, damit es neu beginnt
+        self.bridge = None;
+        self.on_disconnected();
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("Es kam kein Bild an", "No picture arrived").into(),
+            tr("Bitte am Gerät neu verbinden.", "Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
     }
 
     /// Ereignisse vom iPhone abarbeiten. Gibt zurück, ob ein neues Bild da ist.
@@ -3972,6 +4022,7 @@ impl App {
                     self.need_hevc = false;
                     self.stream_size = (width as u32, height as u32);
                     self.decoder_failed = false;
+                    self.silence.restart();
                     self.settings.log(if h265 { "Videoformat: H.265" } else { "Videoformat: H.264" });
                     let fits = self.decoder.as_ref().is_some_and(|d| d.is_hevc() == h265);
                     if !fits || self.decoder_used {
@@ -4001,8 +4052,11 @@ impl App {
                     self.vq.push_back((remote_ns, arrival, data));
                 }
                 airplay::Event::Volume(v) => {
-                    self.volume = v;
+                    // „lautlos“ am Gerät nur als stumm merken: sonst bliebe auch der nächste Start ohne Ton
                     self.muted = v <= 0.0;
+                    if !self.muted {
+                        self.volume = v;
+                    }
                     self.apply_volume();
                 }
                 airplay::Event::Exited(why) => self.on_bridge_exited(&why),
@@ -4599,25 +4653,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 match (lparam.0 & 0xFFFF) as u32 {
                     WM_LBUTTONUP => push(Input::TrayShow),
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
-                        if let Ok(menu) = CreatePopupMenu() {
-                            let item = |de: &'static str, en: &'static str| HSTRING::from(tr(de, en));
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SHOW, &item("Anzeigen", "Show"));
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_SETTINGS, &item("Einstellungen", "Settings"));
-                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-                            let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT, &item("Beenden", "Quit"));
-                            let mut p = POINT::default();
-                            let _ = GetCursorPos(&mut p);
-                            let _ = SetForegroundWindow(hwnd);
-                            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), hwnd, None);
-                            let _ = DestroyMenu(menu);
-                            match cmd.0 as usize {
-                                TRAY_SHOW => push(Input::TrayShow),
-                                TRAY_SETTINGS => push(Input::TraySettings),
-                                TRAY_QUIT => push(Input::Close),
-                                _ => {}
-                            }
-                        }
+                        let items = vec![
+                            (tr("Anzeigen", "Show"), TRAY_SHOW),
+                            (tr("Einstellungen", "Settings"), TRAY_SETTINGS),
+                            ("", 0),
+                            (tr("Beenden", "Quit"), TRAY_QUIT),
+                        ];
+                        tray::open_menu(hwnd, WM_TRAY_CHOICE, items);
                     }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_TRAY_CHOICE => {
+                match wparam.0 {
+                    TRAY_SHOW => push(Input::TrayShow),
+                    TRAY_SETTINGS => push(Input::TraySettings),
+                    TRAY_QUIT => push(Input::Close),
                     _ => {}
                 }
                 LRESULT(0)

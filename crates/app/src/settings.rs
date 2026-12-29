@@ -129,7 +129,40 @@ pub fn config_base() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"))
 }
 
+/// Zu großes Protokoll nach `.alt.log` verschieben
+fn rotate(dir: &std::path::Path, name: &str) {
+    let f = dir.join(name);
+    if fs::metadata(&f).map(|m| m.len() > MAX_LOG).unwrap_or(false) {
+        let _ = fs::rename(&f, dir.join(name.replace(".log", ".alt.log")));
+    }
+}
+
+/// Textdatei lesen, auch wenn sie von Hand in einer anderen Kodierung gespeichert wurde (UTF-16, Windows-1252):
+/// Sonst gälten Standardwerte, und das nächste Speichern überschriebe alle Einstellungen damit.
+fn read_text(file: &std::path::Path) -> Option<String> {
+    let b = fs::read(file).ok()?;
+    Some(match b.as_slice() {
+        [0xff, 0xfe, rest @ ..] => String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => match String::from_utf8(b) {
+            Ok(t) => t,
+            Err(e) => e.into_bytes().iter().map(|c| *c as char).collect(), // Latin-1
+        },
+    })
+}
+
 impl Settings {
+    /// Alles, was einen Neustart des AirPlay-Dienstes braucht, wenn es sich ändert
+    pub fn service(&self) -> impl PartialEq {
+        (self.size, self.fps, self.pin, self.h265)
+    }
+
+    /// Protokoll zum Anhängen öffnen. Läuft die App wochenlang, wird es auch dabei nicht größer als erlaubt.
+    pub fn open_log(&self, name: &str) -> Option<fs::File> {
+        rotate(&self.dir, name);
+        fs::OpenOptions::new().create(true).append(true).open(self.dir.join(name)).ok()
+    }
+
     /// Alten Datenordner übernehmen (umbenennen; klappt das nicht, z. B. weil eine Datei offen ist,
     /// werden die Dateien kopiert). Wichtig sind einstellungen.txt, gekoppelte_iphones.txt und
     /// server.pem (Schlüssel, mit dem das iPhone den PC wiedererkennt).
@@ -167,17 +200,14 @@ impl Settings {
         let _ = fs::create_dir_all(&dir);
         // Protokolle klein halten: über 5 MB → in .alt.log verschieben
         for name in ["airplay.log", "app.log"] {
-            let f = dir.join(name);
-            if fs::metadata(&f).map(|m| m.len() > MAX_LOG).unwrap_or(false) {
-                let _ = fs::rename(&f, dir.join(name.replace(".log", ".alt.log")));
-            }
+            rotate(&dir, name);
         }
         let file = dir.join("einstellungen.txt");
         let fresh = !file.exists();
         if fresh {
             let _ = fs::write(&file, DEFAULT);
         }
-        let mut text = fs::read_to_string(&file).unwrap_or_else(|_| DEFAULT.to_string());
+        let mut text = read_text(&file).unwrap_or_else(|| DEFAULT.to_string());
         // Alte Standardwerte (vor 09.12.2026) auf die neuen umstellen
         if text.contains("aufloesung=1920x1080") && text.contains("fps=60") && !text.contains("drehrichtung") {
             text = text
@@ -228,7 +258,7 @@ impl Settings {
                         _ => 1,
                     }
                 }
-                "lautstaerke" => s.volume = v.parse::<f32>().map(|x| x / 100.0).unwrap_or(0.8).clamp(0.0, 1.0),
+                "lautstaerke" => s.volume = v.parse::<f32>().ok().filter(|x| x.is_finite()).map_or(0.8, |x| x / 100.0).clamp(0.0, 1.0),
                 "protokoll" => s.debug_log = v.to_lowercase().starts_with("ausf"),
                 "videoformat" => s.h265 = v.to_lowercase().replace('.', "").contains("265") || v.eq_ignore_ascii_case("hevc"),
                 "sprache" | "language" => {
@@ -262,13 +292,13 @@ impl Settings {
                 "vordergrund" => s.topmost = is_on(v),
                 "farben" => s.vivid = !v.to_lowercase().starts_with("nat"),
                 "mini_fenster" => {
-                    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).filter(|x: &f32| x.is_finite()).collect();
                     if p.len() == 3 && p[2] > 40.0 {
                         s.mini = Some((p[0] as i32, p[1] as i32, p[2]));
                     }
                 }
                 "fenster" => {
-                    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let p: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).filter(|x: &f32| x.is_finite()).collect();
                     if p.len() == 3 && p[2] > 50.0 {
                         s.window = Some((p[0] as i32, p[1] as i32, p[2]));
                     }
@@ -452,6 +482,43 @@ mod tests {
         assert_eq!(parse(&t).name, "Büro");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "keine Zwischendatei übrig");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fremde_kodierung_behaelt_die_einstellungen() {
+        let dir = std::env::temp_dir().join(format!("synqx-kodierung-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("einstellungen.txt");
+        let text = "name=Büro\nfps=60\npin=aus\n";
+        let latin1: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let bom: Vec<u8> = [0xef, 0xbb, 0xbf].into_iter().chain(text.bytes()).collect();
+        for b in [text.as_bytes().to_vec(), latin1, utf16, bom] {
+            fs::write(&f, b).unwrap();
+            let s = parse(&read_text(&f).unwrap());
+            assert_eq!((s.name.as_str(), s.fps, s.pin), ("Büro", 60, false));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn protokoll_wird_beim_oeffnen_begrenzt() {
+        let dir = std::env::temp_dir().join(format!("synqx-protokoll-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let s = Settings::parse(dir.clone(), "", false);
+        fs::write(dir.join("airplay.log"), vec![b'x'; MAX_LOG as usize + 1]).unwrap();
+        let f = s.open_log("airplay.log").unwrap();
+        assert_eq!(f.metadata().unwrap().len(), 0);
+        assert_eq!(fs::metadata(dir.join("airplay.alt.log")).unwrap().len(), MAX_LOG + 1);
+        drop(f);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unsinnige_zahlen() {
+        assert_eq!(parse("lautstaerke=nan\n").volume, 0.8);
+        assert_eq!(parse("lautstaerke=inf\n").volume, 0.8);
+        assert_eq!(parse("fenster=1,2,inf\n").window, None);
     }
 
     #[test]

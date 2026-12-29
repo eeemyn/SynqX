@@ -1352,6 +1352,7 @@ impl App {
                 self.apply_settings(true);
             }
             Action::Choice(row, opt) => {
+                let before = self.settings.service();
                 let mut restart = true;
                 match (row, opt) {
                     (0, 0) => self.settings.size = settings::AUTO_SIZE,
@@ -1408,7 +1409,8 @@ impl App {
                     }
                     _ => restart = false,
                 }
-                self.apply_settings(restart);
+                // schon Gewähltes noch einmal angeklickt: dafür nicht die Verbindung trennen
+                self.apply_settings(restart && self.settings.service() != before);
                 if (row, opt) == (7, 1) && !self.hevc_ok {
                     self.note(tr("H.265 lässt sich auf diesem Computer nicht abspielen", "H.265 cannot be played on this computer"));
                 }
@@ -1720,7 +1722,7 @@ impl App {
             debug: self.settings.debug_log,
             dll_dirs: vec![],
         };
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(self.settings.dir.join("airplay.log")).ok();
+        let log = self.settings.open_log("airplay.log");
         self.generation += 1;
         let gen = self.generation;
         let tx = Mutex::new(self.event_tx.clone());
@@ -1941,17 +1943,7 @@ impl App {
                     self.dec_hevc = None;
                     self.settings.log(&format!("Video-Decoder: {error}"));
                     if hevc {
-                        self.settings.log("H.265 geht nicht, weiter mit H.264");
-                        self.hevc_broken = true;
-                        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
-                        self.bridge = None;
-                        self.on_disconnected();
-                        self.pair_note = Some((
-                            ui::WaitIcon::Warning,
-                            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
-                            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
-                            Instant::now(),
-                        ));
+                        self.hevc_failed();
                     } else {
                         self.problem = Some(format!("Video-Decoder: {error}"));
                     }
@@ -1971,6 +1963,7 @@ impl App {
                         }
                     }
                 }
+                Note::NoPicture { epoch } if epoch == self.epoch => self.no_picture(),
                 _ => {}
             }
         }
@@ -1979,6 +1972,48 @@ impl App {
             self.count_frame();
             self.pending_frame = Some(f);
         }
+    }
+
+    /// H.265 lässt sich hier nicht abspielen: Dienst ohne H.265 neu starten, das iPhone verbindet dann mit H.264 neu
+    fn hevc_failed(&mut self) {
+        self.settings.log("H.265 geht nicht, weiter mit H.264");
+        self.hevc_broken = true;
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.bridge = None;
+        self.on_disconnected();
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
+            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
+    }
+
+    /// Seit Sekunden kommen Videodaten, aber kein Bild: neues Schlüsselbild besorgen
+    fn no_picture(&mut self) {
+        self.settings.log("Videodaten ohne Bild, Verbindung wird neu aufgebaut");
+        if self.android_on {
+            self.vq.clear();
+            self.open_decoder(self.stream_h265);
+            if let Some(a) = &self.android {
+                a.refresh();
+            }
+            return;
+        }
+        if self.stream_h265 && self.video.is_none() {
+            // von Anfang an kein Bild: Der H.265-Decoder taugt hier nichts, meldet es aber nicht
+            return self.hevc_failed();
+        }
+        // Das iPhone schickt nur am Anfang ein Schlüsselbild: Verbindung trennen, damit es neu beginnt
+        self.bridge = None;
+        self.on_disconnected();
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("Es kam kein Bild an", "No picture arrived").into(),
+            tr("Bitte am Gerät neu verbinden.", "Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
     }
 
     /// Ereignisse vom iPhone/Android abarbeiten
@@ -2153,8 +2188,11 @@ impl App {
                     self.vq.push_back((remote_ns, arrival, data));
                 }
                 airplay::Event::Volume(v) => {
-                    self.volume = v;
+                    // „lautlos“ am Gerät nur als stumm merken: sonst bliebe auch der nächste Start ohne Ton
                     self.muted = v <= 0.0;
+                    if !self.muted {
+                        self.volume = v;
+                    }
                     self.apply_volume();
                 }
                 airplay::Event::Exited(why) => self.on_bridge_exited(&why),

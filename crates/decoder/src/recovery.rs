@@ -85,6 +85,50 @@ impl Recovery {
     }
 }
 
+/// Pakete kommen an, aber es entsteht kein einziges Bild, und der Decoder meldet nicht einmal Fehler (z. B. fehlt ihm
+/// das erste Schlüsselbild). Vom iPhone kommt von selbst keins mehr: Ohne Eingreifen bliebe das Bild für immer stehen.
+#[derive(Debug, Default)]
+pub struct Silence {
+    /// Pakete ohne ein fertiges Bild und seit wann
+    packets: u32,
+    since: Option<Instant>,
+    /// Eingriffe ohne ein einziges Bild dazwischen
+    tries: u32,
+}
+
+impl Silence {
+    /// so viele Pakete in Folge …
+    pub const PACKETS: u32 = 60;
+    /// … über mindestens diese Zeit ohne ein Bild
+    pub const AFTER: Duration = Duration::from_secs(6);
+    /// höchstens so oft eingreifen, wenn es nie hilft
+    pub const MAX_TRIES: u32 = 3;
+
+    /// Paket verarbeitet; `picture`: ein Bild kam dabei heraus.
+    /// true = bitte jetzt ein neues Schlüsselbild besorgen (Verbindung neu aufbauen)
+    pub fn packet(&mut self, now: Instant, picture: bool) -> bool {
+        if picture {
+            *self = Self::default();
+            return false;
+        }
+        self.packets = self.packets.saturating_add(1);
+        let since = *self.since.get_or_insert(now);
+        if self.tries >= Self::MAX_TRIES || self.packets < Self::PACKETS || now.saturating_duration_since(since) < Self::AFTER {
+            return false;
+        }
+        self.tries += 1;
+        self.packets = 0;
+        self.since = None;
+        true
+    }
+
+    /// Neuer Videostrom: neu zählen, die bisherigen Eingriffe aber nicht vergessen
+    pub fn restart(&mut self) {
+        self.packets = 0;
+        self.since = None;
+    }
+}
+
 /// NAL-Einheiten eines Annex-B-Pakets: (Startcode-Beginn, Nutzdaten-Beginn)
 fn nal_starts(data: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut i = 0;
@@ -194,6 +238,27 @@ mod tests {
             }
         }
         assert_eq!(n, Recovery::MAX_RESETS);
+    }
+
+    #[test]
+    fn pakete_ohne_bild() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // 60 Pakete/s ohne Bild: nach 6 s einmal eingreifen, insgesamt höchstens dreimal
+        let mut s = Silence::default();
+        let hits: Vec<u64> = (0..60 * 60).map(|i| i * 1000 / 60).filter(|t| s.packet(ms(*t), false)).collect();
+        assert_eq!(hits.len() as u32, Silence::MAX_TRIES);
+        assert!((6000..6100).contains(&hits[0]), "{hits:?}");
+        // auch nach einem Neustart des Stroms gilt die Grenze weiter, erst ein Bild hebt sie auf
+        s.restart();
+        assert!(!(0..600).any(|i| s.packet(ms(70_000 + i * 16), false)));
+        s.packet(ms(90_000), true);
+        assert!((0..600).any(|i| s.packet(ms(90_000 + i * 16), false)));
+        // regelmäßig ein Bild oder nur wenige Pakete (Standbild): nie
+        let mut s = Silence::default();
+        assert!(!(0..6000u64).any(|i| s.packet(ms(i * 16), i % 30 == 0)));
+        let mut s = Silence::default();
+        assert!(!(0..Silence::PACKETS as u64 - 1).any(|i| s.packet(ms(i * 1000), false)));
     }
 
     #[test]
