@@ -1308,6 +1308,15 @@ impl App {
         c
     }
 
+    /// Menü wird mitten in der Namenseingabe geschlossen: neuen Namen behalten (wie unter Windows)
+    fn keep_name(&mut self) {
+        let Some(n) = self.menu.as_ref().map(|m| m.name.trim().to_string()) else { return };
+        if !n.is_empty() && n != self.settings.name {
+            self.settings.name = n;
+            self.apply_settings(true);
+        }
+    }
+
     fn close_menu(&mut self) {
         if self.menu.as_ref().is_some_and(|m| m.page == 2) && !self.settings.setup_done {
             self.settings.setup_done = true;
@@ -1346,7 +1355,10 @@ impl App {
             }
         }
         match a {
-            Action::Close => self.close_menu(),
+            Action::Close => {
+                self.keep_name();
+                self.close_menu();
+            }
             Action::Name(n) => {
                 self.settings.name = n;
                 self.apply_settings(true);
@@ -1611,6 +1623,7 @@ impl App {
                     self.exit_mini();
                 }
                 if self.menu.is_some() {
+                    self.keep_name();
                     self.close_menu();
                 } else {
                     self.menu = Some(self.new_menu());

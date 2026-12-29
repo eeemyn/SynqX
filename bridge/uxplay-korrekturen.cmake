@@ -35,12 +35,24 @@ endfunction()
 #    freien Sockets) beendete ihn. Der Dienst lief weiter und stand am iPhone in der Liste, nahm aber nie wieder
 #    eine Verbindung an. Jetzt versucht er es weiter; hilft das 5 s lang nicht, beendet sich der Dienst, und die
 #    App startet ihn neu.
+#    Dazu die Uhr: Stellt Windows die Uhrzeit um mehr als eine Minute vor (Abgleich nach dem Start), hielt der
+#    Dienst laufende Verbindungen für tot und trennte sie.
 uxplay_korrigieren(httpd.c
 [=[#include "utils.h"
 ]=] [=[#include "utils.h"
 #include <unistd.h>
+#include <time.h>
 
 static int accept_errors = 0;
+
+/* Uhr, die niemand verstellt: für „seit 60 s still“ */
+static time_t httpd_seconds(void)
+{
+    struct timespec t = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec;
+}
+#define time(ignored) httpd_seconds()
 
 /* ohne diesen Thread ist der Dienst sichtbar, aber nicht erreichbar: beenden, die App startet ihn neu */
 static void httpd_give_up(logger_t *logger, const char *why)
