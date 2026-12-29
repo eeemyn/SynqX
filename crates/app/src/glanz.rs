@@ -429,6 +429,7 @@ impl<T: Clone> Speicher<T> {
     /// anderer Größe (während der Drehung ändert sich die Größe laufend, neu rechnen würde ruckeln).
     /// `laden` bringt ein neues Bild auf die Grafikkarte.
     pub fn geraet<E>(&mut self, k: &Masse, mm: f32, g: &Geraet, viertel: i32, genau: bool, laden: impl FnOnce(Bild) -> Result<T, E>) -> Result<Fertig<T>, E> {
+        let viertel = viertel.rem_euclid(4); // −270° ist dieselbe Lage wie 90°
         if self.geraet.as_ref() != Some(g) {
             self.bilder.clear();
             self.geraet = Some(*g);
@@ -1206,6 +1207,22 @@ mod tests {
         assert!(a == 0 && b.is_some_and(|(v, d)| v == 1 && (d - 0.5).abs() < 1e-5));
         let (a, b) = mischung(-30.0);
         assert!(a == -1 && b.is_some_and(|(v, d)| v == 0 && (d - 2.0 / 3.0).abs() < 1e-5));
+    }
+
+    /// Direkt von quer nach quer geht es über −180° bis −270°: dieselben Lagen wie sonst, nichts neu rechnen
+    #[test]
+    fn umdrehen_nutzt_vorhandene_bilder() {
+        let (k, mm, g) = aufbau(finden("iPhone18,1").unwrap(), false, 120.0);
+        let mut sp: Speicher<i32> = Speicher::neu();
+        let mut n = 0;
+        for viertel in [0, 1, 2, -1, -2, -3, -4] {
+            sp.geraet(&k, mm, &g, viertel, false, |_| -> Result<i32, ()> {
+                n += 1;
+                Ok(n)
+            })
+            .unwrap();
+        }
+        assert_eq!((n, sp.bilder.len()), (4, 4));
     }
 
     #[test]
