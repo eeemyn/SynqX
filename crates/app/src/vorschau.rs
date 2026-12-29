@@ -325,6 +325,16 @@ fn vorschau() {
         };
         let bild = f.dc.CreateBitmap(D2D_SIZE_U { width: bw, height: bh }, Some(grau.as_ptr() as *const _), bw * 4, &format).unwrap();
         sichern("duo-bild", &duo, &DrawState { video: Some((&bild, bw, bh)), ..zustand(None, false) }, DUNKEL);
+        // Ausschnitt des Bildes im Seitenverhältnis des Geräts
+        let ausschnitt = |l: &Layout| {
+            let w = (bh as f32 / l.shape.aspect).min(bw as f32);
+            [0.0, 0.0, w, (w * l.shape.aspect).min(bh as f32)]
+        };
+        // Menü und Pause über dem laufenden Bild: Milchglas und Abdunkeln müssen genau in die Bildschirmecken passen
+        let m = menue(0, 0);
+        let lm = layout(1.5, 370.0, handy, false, Some(&m));
+        sichern("menue-bild", &lm, &DrawState { video: Some((&bild, bw, bh)), crop: Some(ausschnitt(&lm)), ..zustand(Some(&m), false) }, HELL);
+        sichern("pause-bild", &l, &DrawState { video: Some((&bild, bw, bh)), crop: Some(ausschnitt(&l)), paused: true, ..zustand(None, false) }, HELL);
         // Geräterahmen je Bauform mit Bild darin, auch quer und klein
         for (name, id, pw, quer) in [
             ("rahmen-17pro", "iPhone18,1", 370.0, false),
@@ -343,7 +353,7 @@ fn vorschau() {
         ] {
             let l = layout(1.5, pw, form(id), quer, None);
             sichern(name, &l, &zustand(None, quer), DUNKEL);
-            sichern(&format!("{name}-bild"), &l, &DrawState { video: Some((&bild, bw, bh)), crop: (!quer).then(|| [0.0, 0.0, bh as f32 / l.shape.aspect, bh as f32]), ..zustand(None, quer) }, HELL);
+            sichern(&format!("{name}-bild"), &l, &DrawState { video: Some((&bild, bw, bh)), crop: (!quer).then(|| ausschnitt(&l)), ..zustand(None, quer) }, HELL);
         }
         // Android (Modell unbekannt), iPhone Duo aufgeklappt, mitten in der Drehung
         let android = Shape { style: crate::ui::Style::Android, aspect: 2.22, android: crate::modelle::Android::aus_kennung("Android:0.0944:64.0:google"), ..Shape::DEFAULT };

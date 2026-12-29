@@ -25,6 +25,8 @@
 - **Android phones get their own shape.** SynqX asks the phone for its corner radius and size (Android 12 or newer) and
   puts the buttons where they are on most phones, or on a Google Pixel.
 - Drawing the frame takes less work while mirroring: it is calculated once and then only shown.
+- **Clean edge between picture and frame.** The frame now lies on top of the picture and cuts it out smoothly, also while
+  turning. With the menu open or paused, the darkened area now follows the corners of the screen exactly.
 - **Smoother rotation.** The frame turns in one flowing movement, the old picture fades into the new one, and size and
   side bar glide along, also in full screen. Turn the device back halfway and the frame follows without a stop. Corners of
   an iPad no longer get cut off while turning.
@@ -70,6 +72,8 @@
 - **Android-Handys bekommen ihre eigene Form.** SynqX fragt das Handy nach Eckradius und Größe (ab Android 12) und setzt
   die Tasten dorthin, wo sie bei den meisten Handys bzw. beim Google Pixel sitzen.
 - Der Rahmen kostet beim Spiegeln weniger Rechenzeit: Er wird einmal berechnet und dann nur noch gezeigt.
+- **Saubere Kante zwischen Bild und Rahmen.** Der Rahmen liegt jetzt über dem Bild und schneidet es glatt aus, auch
+  während der Drehung. Bei offenem Menü und in der Pause passt die abgedunkelte Fläche genau in die Bildschirmecken.
 - **Flüssigere Drehung.** Der Rahmen dreht sich in einer durchgehenden Bewegung, das alte Bild geht weich in das neue
   über, Größe und Seitenleiste gleiten mit, auch im Vollbild. Dreht man das Gerät auf halbem Weg zurück, folgt der Rahmen
   ohne Halt. Beim iPad werden während der Drehung keine Ecken mehr abgeschnitten.

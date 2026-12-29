@@ -773,7 +773,8 @@ fn ausschnitt(lw: &mut Leinwand, k: &Masse, ecke: &Ecke) {
 fn notch(lw: &mut Leinwand, k: &Masse, modell: Option<&Modell>, mm: f32, li: &Licht) {
     let (cx, top) = (k.mitte.0, k.mitte.1 - k.sh / 2.0);
     let (w_mm, h_mm) = modell.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
-    let (halb, h) = (w_mm * mm / 2.0, h_mm * mm);
+    // auf ganze Bildpunkte, damit die geraden Kanten scharf sind
+    let (halb, h) = ((w_mm * mm / 2.0).round(), (h_mm * mm).round());
     // Rundung unten, Übergang zum Rahmen oben
     let (r, e) = (h * 0.66, h * 0.15);
     let (xs, ys) = lw.bereich((cx - halb - e - 1.0, top, cx + halb + e + 1.0, top + h + 1.0));
