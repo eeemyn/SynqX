@@ -41,6 +41,53 @@ static __thread int size = -1;
 static __thread const unsigned char *params;   /* Anfang der Kopfdaten, NULL = noch nicht gelesen */
 static __thread int params_len;
 
+/* ---- TESTFASSUNG: unbekannte Felder rund um eine Drehung ins Protokoll schreiben ---- */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <plist/plist.h>
+
+static __thread int berichte = 0;
+static __thread unsigned char alt[2][4];
+
+static void drehtest_kopf(const unsigned char *b) {
+    int art = b[4], neu = art < 2 && memcmp(alt[art], b + 4, 4);
+    if (art == 1 || neu || (art != 0 && art != 5)) {
+        char s[3 * 124 + 1];
+        for (int i = 0; i < 124; i++) snprintf(s + 3 * i, 4, "%02x ", b[4 + i]);
+        fprintf(stderr, "DREHTEST %ld kopf %s %s\n", (long) time(NULL), getenv("SYNQX_DREHTEST_B") ? "B" : "A", s);
+        fflush(stderr);
+    }
+    if (art < 2) memcpy(alt[art], b + 4, 4);
+    if (art == 1) berichte = 3;
+}
+
+void __real_plist_dict_set_item(plist_t node, const char *key, plist_t item);
+void __wrap_plist_dict_set_item(plist_t node, const char *key, plist_t item) {
+    if (key && !strcmp(key, "rotation") && getenv("SYNQX_DREHTEST_B")) plist_set_bool_val(item, 1);
+    __real_plist_dict_set_item(node, key, item);
+}
+
+plist_err_t __real_plist_from_bin(const char *data, uint32_t len, plist_t *out);
+plist_err_t __wrap_plist_from_bin(const char *data, uint32_t len, plist_t *out) {
+    plist_err_t e = __real_plist_from_bin(data, len, out);
+    /* nur die Berichte im Bild-Datenstrom, keine Anmeldedaten */
+    if (size >= 0 && berichte > 0 && out && *out) {
+        berichte--;
+        char *xml = NULL;
+        uint32_t n = 0;
+        plist_to_xml(*out, &xml, &n);
+        if (xml) {
+            for (uint32_t i = 0; i < n; i++) if (xml[i] == '\n' || xml[i] == '\t') xml[i] = ' ';
+            fprintf(stderr, "DREHTEST %ld bericht %.6000s\n", (long) time(NULL), xml);
+            fflush(stderr);
+            free(xml);
+        }
+    }
+    return e;
+}
+
 uint32_t __wrap_byteutils_get_int(unsigned char *b, int offset) {
     uint32_t v = __real_byteutils_get_int(b, offset);
     if (offset == 0) {
@@ -48,6 +95,7 @@ uint32_t __wrap_byteutils_get_int(unsigned char *b, int offset) {
         size = (int) v;
         params = NULL;
         params_len = 0;
+        drehtest_kopf(b);
     }
     return v;
 }

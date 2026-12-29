@@ -647,6 +647,7 @@ int main(int argc, char *argv[]) {
     for (int b = 0; b < 32; b++) dnssd_set_airplay_features(dnssd, b, 0);
     for (size_t k = 0; k < sizeof(on) / sizeof(on[0]); k++) dnssd_set_airplay_features(dnssd, on[k], 1);
     dnssd_set_airplay_features(dnssd, 27, pin_enabled ? 1 : 0); /* Legacy-Pairing für PIN */
+    dnssd_set_airplay_features(dnssd, 8, getenv("SYNQX_DREHTEST_B") ? 1 : 0); /* TESTFASSUNG */
     dnssd_set_airplay_features(dnssd, 42, h265_enabled ? 1 : 0); /* SupportsScreenMultiCodec: H.265 */
 
     raop_callbacks_t cbs;
