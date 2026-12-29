@@ -11,6 +11,8 @@ use std::time::Instant;
 
 use egui::{Color32, ColorImage};
 
+use crate::drehbild::Abbild;
+
 pub enum Cmd {
     /// neuen Decoder anlegen (H.265 oder H.264); der alte wird verworfen
     Open { hevc: bool, epoch: u32 },
@@ -30,6 +32,8 @@ pub struct Frame {
     pub image: ColorImage,
     /// Bereich ohne schwarze Ränder [x, y, Breite, Höhe] (für den Foto-Modus), höchstens alle 100 ms neu
     pub crop: Option<[f32; 4]>,
+    /// für die Dreherkennung
+    pub klein: Abbild,
 }
 
 pub enum Note {
@@ -156,10 +160,12 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
                 Some((_, t)) => rgba.chunks_exact(4).map(|p| t.apply(p[0], p[1], p[2])).map(|[r, g, b]| Color32::from_rgb(r, g, b)).collect(),
                 None => rgba.chunks_exact(4).map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect(),
             };
-            (ColorImage::new([w as usize, h as usize], pixels), found)
+            let hell = |i: usize| (pixels[i].r() as u32 * 77 + pixels[i].g() as u32 * 150 + pixels[i].b() as u32 * 29) >> 8;
+            let klein = Abbild::aus_bild(width, height, w as usize, h as usize, hell);
+            (ColorImage::new([w as usize, h as usize], pixels), found, klein)
         });
         match r {
-            Ok(Some((image, found))) => {
+            Ok(Some((image, found, klein))) => {
                 if scan {
                     crop_at = Some(Instant::now());
                     if let Some(c) = found {
@@ -170,7 +176,7 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
                         }
                     }
                 }
-                slot.lock().unwrap_or_else(|e| e.into_inner()).frame = Some(Frame { epoch, width, height, image, crop });
+                slot.lock().unwrap_or_else(|e| e.into_inner()).frame = Some(Frame { epoch, width, height, image, crop, klein });
                 wake();
             }
             Ok(None) => {}

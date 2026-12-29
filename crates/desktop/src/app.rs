@@ -14,6 +14,7 @@ use airplay::cable::{Cable, Device};
 use airplay::lang::{english, tr};
 use egui::{pos2, vec2, CursorIcon, Event, Key, Pos2, Rect, ResizeDirection, TextureHandle, TextureOptions, Vec2, ViewportCommand};
 
+use crate::drehbild::{self, Abbild, Fund};
 use crate::menu::{self, Action, MenuState};
 use crate::settings::{self, log_line, Settings};
 use crate::ui::{self, Button, Hit, Layout, Shape, Style};
@@ -339,10 +340,14 @@ pub struct App {
     dreh: drehung::Drehung,
     /// Seite, auf die sich das Gerät quer dreht (−90 = links herum, 90 = rechts herum)
     turn: f32,
-    /// Lage, die das Gerät selbst meldet (nur Android) oder von Hand gewählt, in Vierteldrehungen im Uhrzeigersinn
+    /// Lage, die das Gerät selbst meldet (nur Android), im Bild erkannt (iPhone, iPad) oder von Hand gewählt, in Vierteldrehungen im Uhrzeigersinn
     lage: Option<i8>,
     /// Bild vor dem letzten Formatwechsel: wird beim Drehen weich überblendet
     vorbild: Option<(TextureHandle, ui::Vorbild, Instant)>,
+    /// Drehrichtung aus dem Bild (iPhone und iPad), Abbild des letzten Bildes und Uhr dafür
+    erkenner: drehbild::Erkenner,
+    klein: Option<Abbild>,
+    erkenner_uhr: Instant,
     /// Handygröße beim Drehen (begrenzt auf den Bildschirm, danach wieder wie gewünscht)
     rot_size: anim::DrehGroesse,
     paused: bool,
@@ -527,6 +532,9 @@ impl App {
             turn: settings.turn,
             lage: None,
             vorbild: None,
+            erkenner: Default::default(),
+            klein: None,
+            erkenner_uhr: Instant::now(),
             rot_size: Default::default(),
             paused: false,
             fullscreen: false,
@@ -805,6 +813,100 @@ impl App {
         self.landscape && self.settings.turn_auto && self.connected && (!self.android_on || self.lage.is_none())
     }
 
+    /// iPhone und iPad melden nicht, auf welcher Seite sie liegen: am Bild erkennen. Android meldet es.
+    fn read_side(&self) -> bool {
+        self.connected && !self.android_on
+    }
+
+    /// Seite im Bild erkannt: fürs nächste Mal merken (gespeichert wird beim Beenden)
+    fn set_side(&mut self, grad: f32) {
+        self.lage = Some(grad.signum() as i8);
+        if self.settings.turn_auto && !self.camera_long_side() {
+            self.settings.turn = grad;
+        }
+    }
+
+    /// Das Gerät schickt Bilder in der neuen Lage (`alt`, `neu`: letztes Bild davor und erstes danach)
+    fn turned(&mut self, landscape: bool, alt: Option<Abbild>, neu: &Abbild) {
+        self.erkenner.leeren();
+        if let Some(alt) = alt.filter(|_| self.read_side()) {
+            self.erkenner.wechsel(alt);
+            if let Fund::Viertel { richtung, steht } = self.erkenner.viertel(neu) {
+                self.turned_by(landscape, richtung, steht);
+                return;
+            }
+        }
+        self.rotate_to(landscape);
+    }
+
+    /// Vierteldrehung im Bild erkannt (`richtung`: 1 = im Uhrzeigersinn)
+    fn turned_by(&mut self, landscape: bool, richtung: i8, steht: bool) {
+        let weg = 90.0 * richtung as f32;
+        // zurück nach hochkant verrät die Richtung, auf welcher Seite das Gerät vorher lag
+        let seite = if landscape { weg } else { -weg };
+        self.set_side(seite);
+        self.settings.log(&format!("Drehrichtung erkannt: {}", if seite < 0.0 { "links" } else { "rechts" }));
+        if !landscape && self.settings.turn_auto && self.turn != seite && !self.dreh.laeuft() {
+            // lag anders als angenommen (z. B. quer verbunden)
+            self.turn = seite;
+            self.dreh.setzen(seite);
+        }
+        // fest eingestellte Seite, die nicht zur echten passt: überblenden statt mitdrehen
+        let passt = (if landscape { self.side() } else { self.turn }) == seite;
+        self.rotate(landscape, passt.then_some(weg));
+        if passt && !steht {
+            self.dreh.los(drehung::BEGINN);
+        }
+    }
+
+    /// Weitere Bilder in derselben Lage: Beginnt die Animation, war die Richtung noch offen, wurde quer umgedreht?
+    fn watch_turn(&mut self, neu: Abbild) {
+        if !self.read_side() {
+            return;
+        }
+        if self.erkenner.wartet() {
+            match self.erkenner.viertel(&neu) {
+                Fund::Los => self.dreh.los(drehung::BEGINN),
+                Fund::Viertel { richtung, .. } => {
+                    // erst jetzt erkannt, das Gerät dreht sich schon
+                    self.set_side(if self.landscape { 90.0 } else { -90.0 } * richtung as f32);
+                    self.update_side();
+                }
+                _ => {}
+            }
+            return;
+        }
+        // Quer umgedreht? Das Format bleibt dabei gleich, also jedes Bild ansehen.
+        if !self.landscape || !self.settings.turn_auto || (self.dreh.laeuft() && !self.erkenner.kopfstand()) {
+            if self.landscape {
+                self.erkenner.leeren();
+            }
+            return;
+        }
+        let ms = self.erkenner_uhr.elapsed().as_millis() as u64;
+        match self.erkenner.halb(neu, ms) {
+            Fund::Kopf => {
+                self.set_side(-self.turn);
+                self.rotate(true, Some(-180.0));
+            }
+            Fund::Halb { grad } => {
+                // iOS dreht sein Bild, der Rahmen hält dagegen
+                if grad < 0.0 {
+                    self.dreh.andersherum();
+                }
+                self.settings.log("Quer umgedreht");
+                let dauer = drehung::ios_dauer(self.shape.style.is_ipad(), 180.0);
+                self.dreh.los(drehung::ios_zeit(grad, 180.0, dauer));
+            }
+            Fund::Zurueck => {
+                self.set_side(-self.turn);
+                self.turn = -self.turn;
+                self.dreh.nach(self.turn, 1.0); // steht schon dort, das Fenster bekommt wieder seine Größe
+            }
+            _ => {}
+        }
+    }
+
     /// Andere Seite gemeldet oder eingestellt: Liegt das Gerät schon quer, dreht es sich gleich um.
     fn update_side(&mut self) {
         if self.landscape && self.side() != self.turn {
@@ -827,9 +929,19 @@ impl App {
 
     /// Gerät weich hochkant oder quer drehen. Geht jederzeit, auch mitten in einer laufenden Drehung.
     fn rotate_to(&mut self, landscape: bool) {
+        self.rotate(landscape, None);
+    }
+
+    /// `mit`: im Gleichschritt mit der Animation im Bild des Geräts, um so viel Grad ab der bisherigen Lage
+    fn rotate(&mut self, landscape: bool, mit: Option<f32>) {
+        let bisher = if self.landscape { self.turn } else { 0.0 };
+        if mit.is_some() {
+            // das neue Bild schließt nahtlos an das alte an
+            self.vorbild = None;
+        }
         if landscape {
             let seite = self.side();
-            if self.landscape && !self.dreh.laeuft() {
+            if self.landscape && !self.dreh.laeuft() && mit.is_none() {
                 // von quer nach quer: Das Bild bleibt gleich groß, das neue steht gegenüber dem alten auf dem Kopf
                 self.keep_picture();
             }
@@ -862,7 +974,13 @@ impl App {
             self.phone_w = self.rot_size.drehen(self.phone_w, max);
             zoom = shown / self.phone_w;
         }
-        self.dreh.nach(grad, zoom);
+        match mit {
+            Some(weg) => {
+                let halt = if quer == landscape { drehbild::WARTEN_MS as f32 / 1000.0 + 0.1 } else { drehung::HALT };
+                self.dreh.folgen(bisher + weg, zoom, drehung::ios_dauer(self.shape.style.is_ipad(), weg), halt);
+            }
+            None => self.dreh.nach(grad, zoom),
+        }
         if !self.fullscreen && !self.present {
             // Während der Drehung: Fenster groß genug für jeden Winkel und beide Größen
             let (w, h) = Layout::window_size_turning(shown.max(self.phone_w), self.shape.ratio());
@@ -1931,6 +2049,8 @@ impl App {
         self.manual_rot = false;
         self.lage = None;
         self.vorbild = None;
+        self.erkenner.leeren();
+        self.klein = None;
         self.connected = false;
         self.audio_session = false;
         self.client_name = None;
@@ -2369,6 +2489,7 @@ impl App {
             None => self.texture = Some(self.ctx.load_texture("video", f.image, TextureOptions::LINEAR)),
         }
         self.video = Some((w, h));
+        let alt = self.klein.replace(f.klein.clone());
         let landscape = w > h;
         let aspect = w.max(h) as f32 / w.min(h).max(1) as f32;
         if self.last_size != (w, h) {
@@ -2397,7 +2518,9 @@ impl App {
             self.manual_rot = false;
             self.crop = None;
             if landscape != self.landscape {
-                self.rotate_to(landscape);
+                self.turned(landscape, alt, &f.klein);
+            } else {
+                self.watch_turn(f.klein);
             }
         } else {
             if f.crop.is_some() {

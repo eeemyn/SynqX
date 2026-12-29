@@ -26,6 +26,9 @@ mod leistung;
 #[cfg(unix)]
 mod menu;
 #[cfg(unix)]
+#[path = "../../app/src/drehbild.rs"]
+mod drehbild;
+
 #[path = "../../app/src/drehung.rs"]
 mod drehung;
 #[cfg(unix)]
