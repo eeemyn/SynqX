@@ -9,6 +9,19 @@
 - **Android phones get their own shape.** SynqX asks the phone for its corner radius and size (Android 12 or newer) and
   puts the buttons where they are on most phones, or on a Google Pixel.
 - Drawing the frame takes less work while mirroring: it is calculated once and then only shown.
+- **The picture comes back by itself.** If video data arrives but no picture appears, SynqX notices after about six
+  seconds and starts over instead of showing a frozen picture. With Android this happens without any action.
+- **The AirPlay service stays reachable.** Each mirroring session left connections open until the PC no longer accepted
+  any; after a single network error the PC was still listed on the iPhone but could not be reached. Both are fixed, and
+  so are three ways a faulty device could crash the service or slow down the PC.
+- **A device set to silent no longer mutes SynqX for good.** The volume you chose is kept for the next start.
+- **The picture keeps running** while the menu of the icon next to the clock is open (Windows).
+- **Clicking an option that is already selected** no longer drops the connection.
+- **Cable without hotspot restarts by itself** if its Windows service ever crashes.
+- **Linux: the firewall ports are now right.** SynqX uses 7000–7100 as described in the guide; before, it used random
+  ports, so an active firewall blocked it. The PC also no longer stays awake after a crash.
+- Settings survive if the file was saved with a different text encoding, and a clock change on the PC no longer ends the
+  connection.
 
 **Deutsch**
 - **Geräterahmen, die echt aussehen.** Die Metallkante spiegelt Licht jetzt wie beim echten Gerät: seidenmattes
@@ -18,6 +31,20 @@
 - **Android-Handys bekommen ihre eigene Form.** SynqX fragt das Handy nach Eckradius und Größe (ab Android 12) und setzt
   die Tasten dorthin, wo sie bei den meisten Handys bzw. beim Google Pixel sitzen.
 - Der Rahmen kostet beim Spiegeln weniger Rechenzeit: Er wird einmal berechnet und dann nur noch gezeigt.
+- **Das Bild kommt von selbst zurück.** Kommen Videodaten an, aber es erscheint kein Bild, merkt SynqX das nach rund
+  sechs Sekunden und setzt neu an, statt ein stehendes Bild zu zeigen. Bei Android geschieht das ganz ohne Zutun.
+- **Der AirPlay-Dienst bleibt erreichbar.** Jedes Spiegeln ließ Verbindungen offen, bis der PC keine mehr annahm; nach
+  einem einzigen Netzwerkfehler stand der PC noch in der Liste am iPhone, war aber nicht mehr zu erreichen. Beides ist
+  behoben, ebenso drei Wege, auf denen ein fehlerhaftes Gerät den Dienst abstürzen lassen oder den PC ausbremsen konnte.
+- **Ein lautlos gestelltes Gerät macht SynqX nicht mehr dauerhaft stumm.** Die gewählte Lautstärke gilt beim nächsten
+  Start wieder.
+- **Das Bild läuft weiter,** während das Menü am Symbol neben der Uhr offen ist (Windows).
+- **Ein Klick auf eine schon gewählte Einstellung** trennt die Verbindung nicht mehr.
+- **Kabel ohne Hotspot startet von selbst neu,** falls der Windows-Dienst dafür einmal abstürzt.
+- **Linux: Die Ports für die Firewall stimmen jetzt.** SynqX benutzt 7000–7100, wie es in der Anleitung steht; bisher
+  waren es zufällige, und eine aktive Firewall blockierte sie. Nach einem Absturz bleibt der PC auch nicht mehr wach.
+- Einstellungen bleiben erhalten, wenn die Datei in einer anderen Textkodierung gespeichert wurde, und eine Zeitumstellung
+  am PC beendet die Verbindung nicht mehr.
 
 ## 2.1.0
 **English**

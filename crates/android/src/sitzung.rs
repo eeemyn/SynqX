@@ -615,7 +615,7 @@ mod tests {
             infos: Default::default(),
             seen_wifi: Default::default(),
         };
-        let phone = Phone { serial: "x".into(), info: Info { id: "x".into(), name: None }, wireless: false };
+        let phone = Phone { serial: "x".into(), info: Info { id: "x".into(), name: None, model: "Android".into() }, wireless: false };
         assert!(mirror(&ctx, phone, 0).is_ok());
         assert!(lock(&ctx.active).is_none());
         assert_eq!(*lock(&events), 0);
