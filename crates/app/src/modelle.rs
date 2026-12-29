@@ -118,6 +118,11 @@ pub enum Kamera {
 }
 
 impl Anzeige {
+    /// Kamera auf der langen Seite (neuere iPads)
+    pub fn kamera_laengs(&self) -> bool {
+        matches!(self.kamera, Kamera::Rahmen { laengs: true })
+    }
+
     /// Bildschirm Höhe/Breite
     pub fn aspect(&self) -> f32 {
         self.px.1 as f32 / self.px.0 as f32

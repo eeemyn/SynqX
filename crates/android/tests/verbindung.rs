@@ -32,6 +32,8 @@ struct Fake {
     starts: Mutex<Vec<String>>,
     pushed: Mutex<Vec<u8>>,
     links: Mutex<Vec<(String, TcpStream)>>,
+    /// Ausgabe des laufenden scrcpy-Servers
+    out: Mutex<Option<TcpStream>>,
 }
 
 impl Fake {
@@ -89,6 +91,9 @@ fn client(f: Arc<Fake>, mut s: TcpStream) {
             f.starts.lock().unwrap().push(service.clone());
         }
         let _ = s.write_all(b"OKAY");
+        if service.contains("scrcpy.Server") {
+            *f.out.lock().unwrap() = Some(s.try_clone().unwrap());
+        }
         if service == "sync:" {
             let mut data = vec![];
             loop {
@@ -108,6 +113,8 @@ fn client(f: Arc<Fake>, mut s: TcpStream) {
             let _ = s.write_all(b"OKAY\0\0\0\0");
         } else if service.contains("getprop") {
             let _ = s.write_all(format!("\r\n\r\n\r\nGoogle\r\nPixel 8\r\n{USB}\r\n16\r\n").as_bytes());
+        } else if service.contains("dumpsys display") {
+            let _ = s.write_all(b"    mOverrideDisplayInfo=DisplayInfo{\"Built-in Screen\", displayId 0, real 972 x 2160, rotation 0, density 420, layerStack 0}\r\n");
         } else if service.contains("echo") {
             let _ = s.write_all(b"ok\r\n");
         } else if service.contains("scrcpy.Server") {
@@ -227,6 +234,8 @@ impl Seen {
                 Event::Video { data, .. } if data == b"CONFIGBILD" => "Schlüsselbild".into(),
                 Event::Video { .. } => "Bild".into(),
                 Event::Notice(_) => continue,
+                // Lage beim Start: kommt je nach Tempo vor oder nach dem ersten Bild
+                Event::Turned(0) if last != "Turned(0)" => continue,
                 e => format!("{e:?}"),
             };
             if v.last() != Some(&t) {
@@ -244,7 +253,7 @@ impl Seen {
     /// alles, was in dieser Zeit kommt, außer Bildern
     fn other(&self, secs: u64) -> Vec<String> {
         std::thread::sleep(Duration::from_secs(secs));
-        self.0.try_iter().filter(|e| !matches!(e, Event::Video { .. } | Event::Notice(_))).map(|e| format!("{e:?}")).collect()
+        self.0.try_iter().filter(|e| !matches!(e, Event::Video { .. } | Event::Notice(_) | Event::Turned(0))).map(|e| format!("{e:?}")).collect()
     }
 }
 
@@ -287,6 +296,18 @@ fn ablaeufe() {
     println!("Bild {} ms nach dem Einstecken", plugged.elapsed().as_millis());
     assert_eq!(f.pushed.lock().unwrap().len(), 100_000);
     assert!(f.last_start().contains("video_bit_rate=20000000") && f.last_start().contains("max_fps=120"));
+
+    step("Drehen: Das Handy meldet die Richtung, auch von quer nach quer");
+    std::thread::sleep(Duration::from_millis(200));
+    seen.drain();
+    for (zeile, soll) in [
+        ("972x2160 [rotation=0] -> 2160x972 [rotation=1]", "Turned(-1)"),
+        ("2160x972 [rotation=1] -> 2160x972 [rotation=3]", "Turned(1)"),
+        ("2160x972 [rotation=3] -> 972x2160 [rotation=0]", "Turned(0)"),
+    ] {
+        f.out.lock().unwrap().as_mut().unwrap().write_all(format!("[server] VERBOSE: DisplayMonitor: {zeile}\n").as_bytes()).unwrap();
+        seen.until(soll, 2);
+    }
 
     step("Bild steht still: kein falscher Alarm");
     f.still.store(true, Ordering::SeqCst);

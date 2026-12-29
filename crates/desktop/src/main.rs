@@ -26,6 +26,9 @@ mod leistung;
 #[cfg(unix)]
 mod menu;
 #[cfg(unix)]
+#[path = "../../app/src/drehung.rs"]
+mod drehung;
+#[cfg(unix)]
 #[path = "../../app/src/modelle.rs"]
 mod modelle;
 #[cfg(unix)]

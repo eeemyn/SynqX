@@ -9,6 +9,13 @@
 - **Android phones get their own shape.** SynqX asks the phone for its corner radius and size (Android 12 or newer) and
   puts the buttons where they are on most phones, or on a Google Pixel.
 - Drawing the frame takes less work while mirroring: it is calculated once and then only shown.
+- **Smoother rotation.** The frame turns in one flowing movement, the old picture fades into the new one, and size and
+  side bar glide along, also in full screen. Turn the device back halfway and the frame follows without a stop. Corners of
+  an iPad no longer get cut off while turning.
+- **New: rotation direction "Automatic"** (default). Android phones report whether they were turned left or right, even
+  when flipped straight from one side to the other. iPhones and iPads do not report it: SynqX then uses the last direction,
+  and iPads with the camera on the long side turn so that it is on top. In landscape the rotate button turns the frame to
+  the other side, and SynqX remembers that. "Left" and "Right" can still be set permanently.
 - **The picture comes back by itself.** If video data arrives but no picture appears, SynqX notices after about six
   seconds and starts over instead of showing a frozen picture. With Android this happens without any action.
 - **The AirPlay service stays reachable.** Each mirroring session left connections open until the PC no longer accepted
@@ -31,6 +38,13 @@
 - **Android-Handys bekommen ihre eigene Form.** SynqX fragt das Handy nach Eckradius und Größe (ab Android 12) und setzt
   die Tasten dorthin, wo sie bei den meisten Handys bzw. beim Google Pixel sitzen.
 - Der Rahmen kostet beim Spiegeln weniger Rechenzeit: Er wird einmal berechnet und dann nur noch gezeigt.
+- **Flüssigere Drehung.** Der Rahmen dreht sich in einer durchgehenden Bewegung, das alte Bild geht weich in das neue
+  über, Größe und Seitenleiste gleiten mit, auch im Vollbild. Dreht man das Gerät auf halbem Weg zurück, folgt der Rahmen
+  ohne Halt. Beim iPad werden während der Drehung keine Ecken mehr abgeschnitten.
+- **Neu: Drehrichtung „Automatisch“** (Standard). Android-Handys melden, ob sie nach links oder rechts gedreht wurden, auch
+  wenn man sie direkt von einer Seite auf die andere dreht. iPhones und iPads melden das nicht: SynqX nimmt dann die
+  letzte Richtung, und iPads mit der Kamera auf der langen Seite drehen so, dass sie oben liegt. Quer dreht der Knopf
+  „Drehen“ den Rahmen auf die andere Seite, und SynqX merkt sich das. „Links“ und „Rechts“ gehen weiterhin fest.
 - **Das Bild kommt von selbst zurück.** Kommen Videodaten an, aber es erscheint kein Bild, merkt SynqX das nach rund
   sechs Sekunden und setzt neu an, statt ein stehendes Bild zu zeigen. Bei Android geschieht das ganz ohne Zutun.
 - **Der AirPlay-Dienst bleibt erreichbar.** Jedes Spiegeln ließ Verbindungen offen, bis der PC keine mehr annahm; nach

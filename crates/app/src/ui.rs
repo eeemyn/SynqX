@@ -206,6 +206,9 @@ pub struct Layout {
     pub mini: bool,
     /// Präsentationsmodus: ganzer Monitor, Handy mit Rahmen mittig vor ruhigem Hintergrund
     pub present: bool,
+    /// Vergrößerung des fertig gezeichneten Handys, während es sich dreht (sonst 1). Bewusst nicht über die
+    /// Gehäusemaße: Die werden auf ganze Pixel gerundet, beim Größerwerden würde der Rahmen zittern.
+    pub zoom: f32,
 }
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
@@ -323,6 +326,34 @@ impl Layout {
             pair: false,
             mini: false,
             present: false,
+            zoom: 1.0,
+        }
+    }
+
+    /// Vergrößerung, mit der der Bildschirm (kurze Seite 1, lange Seite `aspect`) ein Vollbild `w` × `h` ausfüllt
+    pub fn full_scale(w: f32, h: f32, aspect: f32, landscape: bool) -> f32 {
+        let (aw, ah) = if landscape { (aspect, 1.0) } else { (1.0, aspect) };
+        (w / aw).min(h / ah)
+    }
+
+    /// Fenstergröße während der Drehung: Platz für jeden Winkel, auch wenn eine Ecke gerade nach oben oder außen zeigt
+    pub fn window_size_turning(scale: f32, phone_w: f32, ratio: f32) -> (f32, f32) {
+        let d = phone_w * ratio.hypot(1.0) + 2.0 * MARGIN * scale;
+        (d + (GAP + BAR_W) * scale, d)
+    }
+
+    /// Laufende Drehung: Die Leiste gleitet neben dem Handy mit, statt an den Fensterrand zu springen
+    pub fn set_drehung(&mut self, grad: f32, zoom: f32) {
+        self.zoom = zoom;
+        if self.fullscreen || self.mini || self.present {
+            return;
+        }
+        let q = grad.to_radians().sin().abs();
+        let halb = (self.phone_w + (self.phone_h - self.phone_w) * q) / 2.0 * zoom;
+        let dx = self.cx + halb + GAP * self.scale - self.bar_open.left;
+        for r in [&mut self.bar, &mut self.bar_open, &mut self.bar_closed] {
+            r.left += dx;
+            r.right += dx;
         }
     }
 
@@ -384,7 +415,7 @@ impl Layout {
     pub fn screen_rect(&self) -> D2D_RECT_F {
         let (cw, ch) = if self.fullscreen || self.mini {
             let (aw, ah) = if self.landscape { (self.shape.aspect, 1.0) } else { (1.0, self.shape.aspect) };
-            let k = (self.w / aw).min(self.h / ah);
+            let k = Self::full_scale(self.w, self.h, self.shape.aspect, self.landscape);
             (aw * k, ah * k)
         } else {
             let g = self.shape.geo();
@@ -663,12 +694,16 @@ pub struct DrawState<'a> {
     /// Winkel der Querlage (-90 = gegen den Uhrzeigersinn, 90 = mit)
     pub turn: f32,
     pub landscape: bool,
+    /// Bild vor der laufenden Drehung und seine Deckkraft
+    pub vorbild: Option<(&'a crate::Vorbild, f32)>,
     pub paused: bool,
     pub volume: f32,
     pub muted: bool,
     pub bar_alpha: f32,
     /// Drehen-Knopf aktiv (nur im Foto-/Video-Modus von iOS)
     pub can_rotate: bool,
+    /// quer: „Drehen“ dreht das Gerät auf die andere Seite
+    pub flip: bool,
     /// Hinweistext neben einem Knopf (Knopf, Deckkraft 0..1)
     pub tooltip: Option<(Button, f32)>,
     pub fullscreen_on: bool,
@@ -893,6 +928,64 @@ unsafe fn draw_rahmen(dc: &ID2D1DeviceContext, l: &Layout, st: &DrawState, k: &r
     Ok(())
 }
 
+/// Bildschirm mit stetigen Ecken (`radien`: Scharnierseite, sonst), im Rahmen hochkant gebaut und um `grad` gedreht
+unsafe fn screen_geometry(dc: &ID2D1DeviceContext, l: &Layout, (sw, sh): (f32, f32), radien: (f32, f32), grad: f32) -> Result<ID2D1Geometry> {
+    let fac = dc.GetFactory()?;
+    let g0 = umriss_geometry(&fac, &rahmen::umriss((l.cx - sw / 2.0, l.cy - sh / 2.0, l.cx + sw / 2.0, l.cy + sh / 2.0), radien.0, radien.1))?;
+    fac.CreateTransformedGeometry(&g0, &rotation_only(grad, l.cx, l.cy))?.cast()
+}
+
+/// Gespiegeltes Bild (Ausschnitt `crop`) in den Bildschirm einpassen, der Rest ist schwarz.
+/// `deckung` unter 1 legt es durchscheinend über das, was schon da ist. Ergebnis: Maßstab und Verschiebung des Bildes.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_bild(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, (cx, cy): (f32, f32), bitmap: &ID2D1Bitmap1, crop: [f32; 4], deckung: f32, content: &D2D1_ROUNDED_RECT, geo: Option<&ID2D1Geometry>) -> Result<(f32, f32, f32)> {
+    let (cw, ch) = (content.rect.right - content.rect.left, content.rect.bottom - content.rect.top);
+    let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+        extendModeX: D2D1_EXTEND_MODE_CLAMP,
+        extendModeY: D2D1_EXTEND_MODE_CLAMP,
+        interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    };
+    let vb = dc.CreateBitmapBrush(bitmap, Some(&props), None)?;
+    // Seitenverhältnis beibehalten (z. B. Querformat-Foto im Hochformat)
+    let [sx, sy, sw0, sh0] = crop;
+    let k = (cw / sw0).min(ch / sh0);
+    let (fw, fh) = (sw0 * k, sh0 * k);
+    let (fx, fy) = (cx - fw / 2.0, cy - fh / 2.0);
+    vb.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: fx - sx * k, M32: fy - sy * k });
+    if (fw - cw).abs() < 2.0 && (fh - ch).abs() < 2.0 {
+        vb.SetOpacity(deckung);
+        fill_screen(dc, content, geo, &vb);
+    } else {
+        if deckung < 1.0 {
+            push_fade(dc, deckung);
+        }
+        brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
+        fill_screen(dc, content, geo, brush);
+        // Bild auf die runden Bildschirmecken zuschneiden, sonst ragen seine eckigen Ecken über den Rahmen
+        let clip: ID2D1Geometry = match geo {
+            Some(g) => g.clone(),
+            None => dc.GetFactory()?.CreateRoundedRectangleGeometry(content)?.cast()?,
+        };
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+            geometricMask: std::mem::ManuallyDrop::new(Some(clip)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        dc.PushLayer(&params, None);
+        dc.FillRectangle(&rect(fx, fy, fx + fw, fy + fh), &vb);
+        dc.PopLayer();
+        let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+        if deckung < 1.0 {
+            dc.PopLayer();
+        }
+    }
+    Ok((k, fx - sx * k, fy - sy * k))
+}
+
 pub unsafe fn draw(
     dc: &ID2D1DeviceContext,
     dw: &IDWriteFactory,
@@ -910,7 +1003,8 @@ pub unsafe fn draw(
     let l = &l;
     // Start: Handy wächst leicht federnd auf und blendet ein
     let intro = st.fx.intro;
-    let k = 0.94 + 0.06 * intro;
+    // `zoom`: beim Drehen gleitet die Größe als fertiges Bild, nicht über gerundete Gehäusemaße
+    let k = (0.94 + 0.06 * intro) * l.zoom;
     WORLD.with(|w| w.set(if (k - 1.0).abs() < 0.0005 { Matrix3x2::identity() } else { Matrix3x2::scale_around(k, k, pt(l.cx, l.cy)) }));
     dc.SetTransform(&world());
     if l.present {
@@ -940,7 +1034,7 @@ pub unsafe fn draw(
     let (sw, sh, screen_r, screen_rh) = if l.fullscreen || l.mini {
         // Bildschirm füllt den Monitor bzw. das Mini-Fenster (Seitenverhältnis bleibt)
         let (aw, ah) = if st.landscape { (l.shape.aspect, 1.0) } else { (1.0, l.shape.aspect) };
-        let k = (l.w / aw).min(l.h / ah);
+        let k = Layout::full_scale(l.w, l.h, l.shape.aspect, st.landscape);
         let (cw, ch) = (aw * k, ah * k);
         // Mini-Fenster mit runden Ecken wie ein iOS-Bild-im-Bild
         let r = if l.mini { cw.min(ch) * 0.06 } else { 0.0 };
@@ -959,51 +1053,18 @@ pub unsafe fn draw(
     dc.SetTransform(&rotation(st.angle - target, l.cx, l.cy));
     let content = rrect(l.cx - cw / 2.0, l.cy - ch / 2.0, l.cx + cw / 2.0, l.cy + ch / 2.0, screen_r);
     // Bildschirm mit stetigen Ecken (auf der Scharnierseite andere): im Rahmen hochkant bauen, in die Ziel-Lage drehen
-    let screen_geo: Option<ID2D1Geometry> = if !l.fullscreen && !l.mini && screen_r > 0.0 {
-        let fac = dc.GetFactory()?;
-        let g0 = umriss_geometry(&fac, &rahmen::umriss((l.cx - sw / 2.0, l.cy - sh / 2.0, l.cx + sw / 2.0, l.cy + sh / 2.0), screen_rh, screen_r))?;
-        Some(fac.CreateTransformedGeometry(&g0, &rotation_only(target, l.cx, l.cy))?.cast()?)
-    } else {
-        None
-    };
+    let screen_geo = if !l.fullscreen && !l.mini && screen_r > 0.0 { Some(screen_geometry(dc, l, (sw, sh), (screen_rh, screen_r), target)?) } else { None };
 
     if let Some((bitmap, vw, vh)) = st.video {
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-        };
-        let vb = dc.CreateBitmapBrush(bitmap, Some(&props), None)?;
-        // Seitenverhältnis beibehalten (z. B. Querformat-Foto im Hochformat): Rest schwarz
-        let [sx, sy, sw0, sh0] = st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
-        let k = (cw / sw0).min(ch / sh0);
-        let (fw, fh) = (sw0 * k, sh0 * k);
-        let fx = l.cx - fw / 2.0;
-        let fy = l.cy - fh / 2.0;
-        vb.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: fx - sx * k, M32: fy - sy * k });
-        if (fw - cw).abs() < 2.0 && (fh - ch).abs() < 2.0 {
-            fill_screen(dc, &content, screen_geo.as_ref(), &vb);
-        } else {
-            brush.SetColor(&color(0.0, 0.0, 0.0, 1.0));
-            fill_screen(dc, &content, screen_geo.as_ref(), &brush);
-            // Bild auf die runden Bildschirmecken zuschneiden, sonst ragen seine eckigen Ecken über den Rahmen
-            let clip: ID2D1Geometry = match &screen_geo {
-                Some(g) => g.clone(),
-                None => dc.GetFactory()?.CreateRoundedRectangleGeometry(&content)?.cast()?,
-            };
-            let params = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
-                geometricMask: std::mem::ManuallyDrop::new(Some(clip)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: 1.0,
-                opacityBrush: std::mem::ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            };
-            dc.PushLayer(&params, None);
-            dc.FillRectangle(&rect(fx, fy, fx + fw, fy + fh), &vb);
-            dc.PopLayer();
-            let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+        let (k, tx, ty) = draw_bild(dc, &brush, (l.cx, l.cy), bitmap, st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]), 1.0, &content, screen_geo.as_ref())?;
+        // Drehung: Das Bild von vorher dreht sich mit dem Gerät weiter und geht dabei weich in das neue über
+        if let Some((v, deckung)) = st.vorbild.filter(|v| v.1 > 0.004) {
+            let (vt, vw, vh) = if v.landscape { (v.turn, sh, sw) } else { (0.0, sw, sh) };
+            let c = rrect(l.cx - vw / 2.0, l.cy - vh / 2.0, l.cx + vw / 2.0, l.cy + vh / 2.0, screen_r);
+            let geo = if screen_geo.is_some() { Some(screen_geometry(dc, l, (sw, sh), (screen_rh, screen_r), vt)?) } else { None };
+            dc.SetTransform(&rotation(st.angle - vt, l.cx, l.cy));
+            draw_bild(dc, &brush, (l.cx, l.cy), &v.bitmap, v.crop.unwrap_or([0.0, 0.0, v.width as f32, v.height as f32]), deckung, &c, geo.as_ref())?;
+            dc.SetTransform(&rotation(st.angle - target, l.cx, l.cy));
         }
         // erstes Bild nach dem Verbinden: weich vom Warte-Bildschirm überblenden
         if st.fx.video_in < 0.999 {
@@ -1013,7 +1074,7 @@ pub unsafe fn draw(
         }
         // Menü offen: Bild dahinter weichzeichnen (Milchglas wie bei iOS), blendet mit dem Menü ein/aus
         if st.menu.is_some() && st.fx.menu > 0.01 {
-            blur_video(dc, bitmap, &content, k, fx - sx * k, fy - sy * k, rotation(st.angle - target, l.cx, l.cy), st.fx.menu)?;
+            blur_video(dc, bitmap, &content, k, tx, ty, rotation(st.angle - target, l.cx, l.cy), st.fx.menu)?;
         }
     } else {
         let grad = wait_gradient(dc, &content)?;
@@ -1505,7 +1566,9 @@ unsafe fn arc(dc: &ID2D1DeviceContext, b: &ID2D1SolidColorBrush, cx: f32, cy: f3
 
 unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &Layout, st: &DrawState) -> Result<()> {
     let s = l.scale;
-    let a = st.bar_alpha;
+    // Beim Drehen ziehen die Ecken des Handys über die Leiste hinweg: solange zurücknehmen
+    let schraeg = if l.fullscreen || l.present { 0.0 } else { (2.0 * st.angle.to_radians()).sin().abs() };
+    let a = st.bar_alpha * (1.0 - 0.9 * schraeg);
     if a < 0.01 {
         return Ok(());
     }
@@ -1533,7 +1596,7 @@ unsafe fn draw_bar(dc: &ID2D1DeviceContext, brush: &ID2D1SolidColorBrush, l: &La
     let b = l.bar;
 
     if l.collapsed {
-        let a = a.max(0.35);
+        let a = a.max(0.35 * (1.0 - schraeg));
         brush.SetColor(&color(0.10, 0.10, 0.12, BAR_GLASS * a));
         dc.FillRoundedRectangle(&rrect(b.left, b.top, b.right, b.bottom, (b.right - b.left) / 2.0), brush);
         brush.SetColor(&color(1.0, 1.0, 1.0, 0.7 * a));
@@ -1786,7 +1849,7 @@ const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
     ("Auflösung", &["Auto", "1080p", "1440p"]),
     ("Bildrate (max.)", &["60", "120"]),
     ("Glättung gegen WLAN-Ruckler", &["Aus", "Auto", "Stark"]),
-    ("Drehrichtung", &["Links", "Rechts"]),
+    ("Drehrichtung", &["Automatisch", "Links", "Rechts"]),
     ("Fotos & Videos", &["Hochkant lassen", "Passend drehen"]),
     ("PIN beim ersten Verbinden", &["An", "Aus"]),
     ("Nach Updates suchen", &["Automatisch", "Aus"]),
@@ -1801,7 +1864,7 @@ const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Resolution", &["Auto", "1080p", "1440p"]),
     ("Frame rate (max.)", &["60", "120"]),
     ("Smoothing for Wi-Fi stutter", &["Off", "Auto", "Strong"]),
-    ("Rotation direction", &["Left", "Right"]),
+    ("Rotation direction", &["Automatic", "Left", "Right"]),
     ("Photos & videos", &["Keep upright", "Rotate to fit"]),
     ("PIN on first connection", &["On", "Off"]),
     ("Check for updates", &["Automatic", "Off"]),
@@ -3026,8 +3089,9 @@ unsafe fn draw_tooltip(dc: &ID2D1DeviceContext, dw: &IDWriteFactory, brush: &ID2
         Button::Fullscreen => tr("Vollbild (F11)", "Full screen (F11)"),
         Button::Pause if st.paused => tr("Fortsetzen (Leertaste)", "Resume (Space)"),
         Button::Pause => tr("Pause (Leertaste)", "Pause (Space)"),
+        Button::Rotate if st.flip => tr("Auf die andere Seite drehen", "Turn to the other side"),
         Button::Rotate if st.can_rotate => tr("Drehen", "Rotate"),
-        Button::Rotate => tr("Drehen (nur bei Fotos/Videos)", "Rotate (photos/videos only)"),
+        Button::Rotate => tr("Drehen (bei Fotos/Videos und quer)", "Rotate (photos/videos and landscape)"),
         Button::Volume if st.muted => tr("Ton an · Mausrad: Lautstärke", "Sound on · Mouse wheel: volume"),
         Button::Volume => tr("Ton aus · Mausrad: Lautstärke", "Sound off · Mouse wheel: volume"),
         Button::Settings => tr("Einstellungen", "Settings"),
