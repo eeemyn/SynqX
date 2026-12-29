@@ -2040,6 +2040,10 @@ impl App {
                 }
                 VK_SPACE => self.toggle_pause()?,
                 VK_F11 => self.toggle_fullscreen()?,
+                VK_F7 => {
+                    self.drehtest.gesamt = true;
+                    self.show_toast("Drehtest: Aufnahme läuft, jetzt drehen".into());
+                }
                 VK_F8 => {
                     // TESTFASSUNG: dem Gerät sagen, dass wir Drehungen selbst anzeigen können
                     let b = std::env::var_os("SYNQX_DREHTEST_B").is_none();

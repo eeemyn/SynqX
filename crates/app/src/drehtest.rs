@@ -15,6 +15,8 @@ pub struct Drehtest {
     ring: VecDeque<String>,
     groesse: (u32, u32),
     offen: usize,
+    /// Taste F7: die nächsten Bilder aufnehmen, auch wenn sich die Bildgröße nicht ändert
+    pub gesamt: bool,
     pub anzahl: u32,
     text: String,
 }
@@ -42,6 +44,15 @@ impl Drehtest {
                 }
                 self.offen = NACHHER;
             }
+        }
+        if self.gesamt {
+            self.gesamt = false;
+            self.anzahl += 1;
+            let _ = writeln!(self.text, "TASTE {} {t} {w}x{h}", self.anzahl);
+            for z in self.ring.drain(..) {
+                self.text += &z;
+            }
+            self.offen = 4 * NACHHER;
         }
         if self.offen > 0 {
             self.offen -= 1;
