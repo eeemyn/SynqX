@@ -1,5 +1,24 @@
 # Changelog / Änderungen
 
+## 2.2.0
+**English**
+- **Smoother rotation.** The frame turns in one flowing movement, the old picture fades into the new one, and size and
+  side bar glide along, also in full screen. Turn the device back halfway and the frame follows without a stop. Corners of
+  an iPad no longer get cut off while turning.
+- **New: rotation direction "Automatic"** (default). Android phones report whether they were turned left or right, even
+  when flipped straight from one side to the other. iPhones and iPads do not report it: SynqX then uses the last direction,
+  and iPads with the camera on the long side turn so that it is on top. In landscape the rotate button turns the frame to
+  the other side, and SynqX remembers that. "Left" and "Right" can still be set permanently.
+
+**Deutsch**
+- **Flüssigere Drehung.** Der Rahmen dreht sich in einer durchgehenden Bewegung, das alte Bild geht weich in das neue
+  über, Größe und Seitenleiste gleiten mit, auch im Vollbild. Dreht man das Gerät auf halbem Weg zurück, folgt der Rahmen
+  ohne Halt. Beim iPad werden während der Drehung keine Ecken mehr abgeschnitten.
+- **Neu: Drehrichtung „Automatisch“** (Standard). Android-Handys melden, ob sie nach links oder rechts gedreht wurden, auch
+  wenn man sie direkt von einer Seite auf die andere dreht. iPhones und iPads melden das nicht: SynqX nimmt dann die
+  letzte Richtung, und iPads mit der Kamera auf der langen Seite drehen so, dass sie oben liegt. Quer dreht der Knopf
+  „Drehen“ den Rahmen auf die andere Seite, und SynqX merkt sich das. „Links“ und „Rechts“ gehen weiterhin fest.
+
 ## 2.1.0
 **English**
 - **The PIN now really protects.** Before, a manipulated device on the same network could skip the PIN and show its
