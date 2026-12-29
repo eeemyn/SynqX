@@ -12,6 +12,8 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/cpu.h>
+#include <libavutil/opt.h>
 #include <libswscale/swscale.h>
 
 typedef struct synqx_dec {
@@ -22,7 +24,7 @@ typedef struct synqx_dec {
     AVFrame *last;      /* neuestes fertiges Bild (Verweis) */
     int have_last;
     struct SwsContext *sws;
-    int sws_w, sws_h, sws_fmt, sws_range, sws_space;
+    int sws_w, sws_h, sws_tw, sws_th, sws_fmt, sws_range, sws_space;
     uint8_t *rgba;
     size_t rgba_size;
     enum AVPixelFormat hw_fmt;
@@ -131,8 +133,14 @@ int synqx_dec_decode(synqx_dec *d, const uint8_t *data, int len, char *err, int 
     return got;
 }
 
+/* gehört uns und bleibt bestehen */
+static void keep_buffer(void *opaque, uint8_t *data) {
+    (void) opaque;
+    (void) data;
+}
+
 /* Neuestes Bild als RGBA (Zeilenabstand = Breite * 4). Gültig bis zum nächsten Aufruf. */
-int synqx_dec_rgba(synqx_dec *d, const uint8_t **out, int *w, int *h, char *err, int errlen) {
+int synqx_dec_rgba(synqx_dec *d, int tw, int th, const uint8_t **out, int *w, int *h, char *err, int errlen) {
     if (!d || !d->have_last) return 0;
     AVFrame *src = d->last;
     if (src->hw_frames_ctx) {
@@ -146,15 +154,32 @@ int synqx_dec_rgba(synqx_dec *d, const uint8_t **out, int *w, int *h, char *err,
         src = d->sw;
     }
     int fw = src->width, fh = src->height;
+    /* Größe im Fenster; ohne Angabe oder beim Vergrößern bleibt das Bild, wie es ist */
+    if (tw <= 0 || th <= 0 || tw >= fw || th >= fh) { tw = fw; th = fh; }
     /* sichtbarer Bereich (Crop aus dem SPS ist schon angewendet) */
-    /* Das iPhone gibt „Vollbereich“ (0-255) im Video an. Ohne Angabe gilt bei H.264 laut Norm 16-235 (manche
-     * Android-Handys), sonst wirkt das Bild flach und grau; H.265 kommt nur vom iPhone, dort Vollbereich. */
-    int range = src->color_range == AVCOL_RANGE_JPEG
-             || (src->color_range == AVCOL_RANGE_UNSPECIFIED && d->ctx->codec_id == AV_CODEC_ID_HEVC);
+    /* Das iPhone gibt „Vollbereich“ (0-255) im Video an. Ohne Angabe gilt laut Norm 16-235 (manche
+     * Android-Handys), sonst wirkt das Bild flach und grau. Bei H.265 meldet FFmpeg das auch ohne Angabe so. */
+    int range = src->color_range == AVCOL_RANGE_JPEG;
     int space = src->colorspace == AVCOL_SPC_BT470BG || src->colorspace == AVCOL_SPC_SMPTE170M ? SWS_CS_ITU601 : SWS_CS_ITU709;
-    if (!d->sws || d->sws_w != fw || d->sws_h != fh || d->sws_fmt != src->format || d->sws_range != range || d->sws_space != space) {
+    if (!d->sws || d->sws_w != fw || d->sws_h != fh || d->sws_tw != tw || d->sws_th != th || d->sws_fmt != src->format || d->sws_range != range || d->sws_space != space) {
         if (d->sws) sws_freeContext(d->sws);
-        d->sws = sws_getContext(fw, fh, (enum AVPixelFormat) src->format, fw, fh, AV_PIX_FMT_RGBA, SWS_POINT, NULL, NULL, NULL);
+        int same = tw == fw && th == fh;
+        d->sws = sws_alloc_context();
+        if (d->sws) {
+            av_opt_set_int(d->sws, "srcw", fw, 0);
+            av_opt_set_int(d->sws, "srch", fh, 0);
+            av_opt_set_int(d->sws, "src_format", src->format, 0);
+            av_opt_set_int(d->sws, "dstw", tw, 0);
+            av_opt_set_int(d->sws, "dsth", th, 0);
+            av_opt_set_int(d->sws, "dst_format", AV_PIX_FMT_RGBA, 0);
+            av_opt_set_int(d->sws, "sws_flags", same ? SWS_POINT : SWS_LANCZOS, 0);
+            /* Verkleinern kostet mehr als nur die Farben umzurechnen: auf mehrere Kerne verteilen */
+            av_opt_set_int(d->sws, "threads", same ? 1 : FFMIN(4, av_cpu_count()), 0);
+            if (sws_init_context(d->sws, NULL, NULL) < 0) {
+                sws_freeContext(d->sws);
+                d->sws = NULL;
+            }
+        }
         if (!d->sws) {
             set_err(err, errlen, "Farbumrechnung nicht möglich", 0);
             return -1;
@@ -163,11 +188,13 @@ int synqx_dec_rgba(synqx_dec *d, const uint8_t **out, int *w, int *h, char *err,
         sws_setColorspaceDetails(d->sws, coefs, range, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
         d->sws_w = fw;
         d->sws_h = fh;
+        d->sws_tw = tw;
+        d->sws_th = th;
         d->sws_fmt = src->format;
         d->sws_range = range;
         d->sws_space = space;
     }
-    size_t need = (size_t) fw * (size_t) fh * 4;
+    size_t need = (size_t) tw * (size_t) th * 4;
     if (need > d->rgba_size) {
         free(d->rgba);
         d->rgba = malloc(need);
@@ -177,12 +204,39 @@ int synqx_dec_rgba(synqx_dec *d, const uint8_t **out, int *w, int *h, char *err,
         }
         d->rgba_size = need;
     }
-    uint8_t *dst[4] = { d->rgba, NULL, NULL, NULL };
-    int dst_stride[4] = { fw * 4, 0, 0, 0 };
-    sws_scale(d->sws, (const uint8_t *const *) src->data, src->linesize, 0, fh, dst, dst_stride);
+    int r;
+    if (tw == fw && th == fh) {
+        uint8_t *dst[4] = { d->rgba, NULL, NULL, NULL };
+        int dst_stride[4] = { tw * 4, 0, 0, 0 };
+        r = sws_scale(d->sws, (const uint8_t *const *) src->data, src->linesize, 0, fh, dst, dst_stride);
+    } else {
+        /* nur dieser Weg nutzt mehrere Kerne */
+        AVFrame *o = av_frame_alloc();
+        if (!o) return -1;
+        o->buf[0] = av_buffer_create(d->rgba, need, keep_buffer, NULL, 0);
+        o->data[0] = d->rgba;
+        o->linesize[0] = tw * 4;
+        o->width = tw;
+        o->height = th;
+        o->format = AV_PIX_FMT_RGBA;
+        r = o->buf[0] ? sws_scale_frame(d->sws, o, src) : -1;
+        av_frame_free(&o);
+    }
+    if (r < 0) {
+        set_err(err, errlen, "Bild umrechnen", r);
+        return r;
+    }
     *out = d->rgba;
-    *w = fw;
-    *h = fh;
+    *w = tw;
+    *h = th;
+    return 1;
+}
+
+/* Größe des neuesten Bildes, wie es das Gerät geschickt hat. 0 = noch keins */
+int synqx_dec_size(const synqx_dec *d, int *w, int *h) {
+    if (!d || !d->have_last) return 0;
+    *w = d->last->width;
+    *h = d->last->height;
     return 1;
 }
 

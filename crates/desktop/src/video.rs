@@ -17,10 +17,14 @@ pub enum Cmd {
     /// Decoder schließen (Verbindung getrennt / zurückgesetzt)
     Close { epoch: u32 },
     Packet(Vec<u8>),
+    /// So groß wird das Bild gezeichnet (Bildschirmpixel): Danach wird schon hier scharf verkleinert.
+    /// (0, 0) = Originalgröße
+    Size(u32, u32),
 }
 
 pub struct Frame {
     pub epoch: u32,
+    /// Größe, wie sie das Gerät geschickt hat (`image` kann kleiner sein)
     pub width: u32,
     pub height: u32,
     pub image: ColorImage,
@@ -79,6 +83,7 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
     let mut epoch = 0u32;
     let mut crop: Option<[f32; 4]> = None;
     let mut crop_at: Option<Instant> = None;
+    let mut target = (0u32, 0u32);
     let note = |n: Note| {
         slot.lock().unwrap_or_else(|e| e.into_inner()).notes.push(n);
         wake();
@@ -110,6 +115,12 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
                     fresh = false;
                     crop = None;
                 }
+                Cmd::Size(w, h) => {
+                    if target != (w, h) {
+                        target = (w, h);
+                        fresh = dec.is_some(); // auch ein stehendes Bild in der neuen Größe zeigen
+                    }
+                }
                 Cmd::Packet(data) => {
                     let Some(d) = dec.as_mut() else { continue };
                     match d.feed(&data) {
@@ -127,16 +138,20 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
         } else if colors.as_ref().is_none_or(|(l, _)| *l != look) {
             colors = Some((look, decoder::Table::new(look)));
         }
-        let r = d.with_rgba(|rgba, w, h| {
-            let found = if scan { scan_content(rgba, w, h) } else { None };
+        let Some((width, height)) = d.size() else { continue };
+        let r = d.with_rgba(fitting(target, (width, height)), |rgba, w, h| {
+            // im verkleinerten Bild jeden Punkt ansehen, damit der Rand genauso genau bleibt
+            let found = if scan { scan_content(rgba, w, h, if w < width { 1 } else { 3 }) } else { None };
+            let (kx, ky) = (width as f32 / w as f32, height as f32 / h as f32);
+            let found = found.map(|[x, y, cw, ch]| [x * kx, y * ky, cw * kx, ch * ky]);
             let pixels: Vec<Color32> = match &colors {
                 Some((_, t)) => rgba.chunks_exact(4).map(|p| t.apply(p[0], p[1], p[2])).map(|[r, g, b]| Color32::from_rgb(r, g, b)).collect(),
                 None => rgba.chunks_exact(4).map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect(),
             };
-            (ColorImage::new([w as usize, h as usize], pixels), w, h, found)
+            (ColorImage::new([w as usize, h as usize], pixels), found)
         });
         match r {
-            Ok(Some((image, width, height, found))) => {
+            Ok(Some((image, found))) => {
                 if scan {
                     crop_at = Some(Instant::now());
                     if let Some(c) = found {
@@ -156,15 +171,21 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
     }
 }
 
-/// Bereich mit Inhalt (nicht fast schwarz) in einem RGBA-Bild suchen: [x, y, Breite, Höhe]
-pub fn scan_content(rgba: &[u8], w: u32, h: u32) -> Option<[f32; 4]> {
+/// Zielgröße nur nutzen, wenn sie zum Bild passt: Gleich nach dem Drehen gilt sie noch für die alte Lage
+fn fitting(target: (u32, u32), video: (u32, u32)) -> (u32, u32) {
+    let (kx, ky) = (target.0 as f32 / video.0.max(1) as f32, target.1 as f32 / video.1.max(1) as f32);
+    if kx > 0.0 && (kx / ky - 1.0).abs() < 0.03 { target } else { (0, 0) }
+}
+
+/// Bereich mit Inhalt (nicht fast schwarz) in einem RGBA-Bild suchen: [x, y, Breite, Höhe]. Prüft jeden `step`-ten Punkt.
+pub fn scan_content(rgba: &[u8], w: u32, h: u32, step: u32) -> Option<[f32; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
     if rgba.len() < (w * h * 4) as usize {
         return None;
     }
-    for y in (0..h).step_by(3) {
+    for y in (0..h).step_by(step as usize) {
         let row = (y * w * 4) as usize;
-        for x in (0..w).step_by(3) {
+        for x in (0..w).step_by(step as usize) {
             let p = row + (x * 4) as usize;
             if rgba[p] > 18 || rgba[p + 1] > 18 || rgba[p + 2] > 18 {
                 x0 = x0.min(x);
@@ -177,7 +198,7 @@ pub fn scan_content(rgba: &[u8], w: u32, h: u32) -> Option<[f32; 4]> {
     if x0 == u32::MAX || x1 <= x0 + 16 || y1 <= y0 + 16 {
         return None; // (fast) schwarz: bisherigen Ausschnitt beibehalten
     }
-    Some([x0 as f32, y0 as f32, (x1 + 3).min(w) as f32 - x0 as f32, (y1 + 3).min(h) as f32 - y0 as f32])
+    Some([x0 as f32, y0 as f32, (x1 + step).min(w) as f32 - x0 as f32, (y1 + step).min(h) as f32 - y0 as f32])
 }
 
 #[cfg(test)]
@@ -195,9 +216,18 @@ mod tests {
                 img[p] = 200;
             }
         }
-        let c = scan_content(&img, w, h).unwrap();
+        let c = scan_content(&img, w, h, 3).unwrap();
         assert!((c[0] - 21.0).abs() <= 3.0 && (c[1] - 12.0).abs() <= 3.0, "{c:?}");
         assert!((c[2] - 60.0).abs() <= 4.0 && (c[3] - 40.0).abs() <= 4.0, "{c:?}");
-        assert!(scan_content(&vec![0u8; (w * h * 4) as usize], w, h).is_none());
+        assert!(scan_content(&vec![0u8; (w * h * 4) as usize], w, h, 3).is_none());
+        let c = scan_content(&img, w, h, 1).unwrap();
+        assert_eq!(c, [20.0, 10.0, 60.0, 40.0]);
+    }
+
+    #[test]
+    fn zielgroesse_nur_wenn_sie_passt() {
+        assert_eq!(fitting((600, 1303), (1320, 2868)), (600, 1303));
+        assert_eq!(fitting((600, 1303), (2868, 1320)), (0, 0));
+        assert_eq!(fitting((0, 0), (1320, 2868)), (0, 0));
     }
 }

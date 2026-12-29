@@ -482,6 +482,13 @@ pub fn finden(id: &str) -> Option<&'static Modell> {
     MODELLE.iter().find(|m| m.ids.contains(&id))
 }
 
+/// Längste Bildschirmseite je Kennung für den AirPlay-Dienst („iPhone18,1=2622;…“). Beim iPhone Duo zählt der
+/// größere Innenbildschirm: Es kann während der Verbindung aufgeklappt werden.
+pub fn breiten() -> String {
+    let lang = |m: &Modell| m.innen.iter().map(|i| i.px).chain([m.aussen.px]).map(|(w, h)| w.max(h)).max().unwrap_or(0);
+    MODELLE.iter().flat_map(|m| m.ids.iter().map(move |id| format!("{id}={}", lang(m)))).collect::<Vec<_>>().join(";")
+}
+
 /// Bauform eines iPads, dessen Kennung nicht in der Liste steht (ältere und künftige Modelle)
 pub fn ipad_style(id: &str) -> Option<Style> {
     let major: u32 = id.strip_prefix("iPad")?.split(',').next()?.parse().unwrap_or(99);
@@ -698,6 +705,24 @@ mod tests {
         assert_eq!(ipad_form(None, 1.4317, 2752.0 / 2160.0), None);
         assert!(start_form(Style::DynamicIsland, 1.33) > 2.0);
         assert_eq!(start_form(Style::Android, 2.2), 2.2);
+    }
+
+    #[test]
+    fn gemeldete_groesse_sieht_nie_wie_der_bildschirm_aus() {
+        let text = breiten();
+        assert!(text.contains("iPhone18,1=2622;") && text.contains("iPhone19,4=2670;") && text.contains("iPad13,18=2360"));
+        assert!(text.is_ascii() && text.len() < 8000);
+        // Im Foto-Modus schickt iOS die ganze gemeldete Fläche. Hätte sie dieselbe Form wie der Bildschirm,
+        // würde sich der Rahmen bei jedem Foto drehen.
+        for m in MODELLE {
+            for a in m.innen.iter().chain([&m.aussen]) {
+                let id = m.ids[0];
+                let w: f32 = text.split(';').find_map(|e| e.strip_prefix(&format!("{id}="))).unwrap().parse().unwrap();
+                let form = w.max(2160.0) / 2160.0;
+                let tol = if m.innen.is_some() || m.style.is_ipad() { FORM_TOL_ENG } else { 0.06 };
+                assert!((form - a.aspect()).abs() >= tol, "{}: {form} / {}", m.name, a.aspect());
+            }
+        }
     }
 
     #[test]

@@ -43,6 +43,8 @@ floating window that looks exactly like your device. View only – no remote con
 ### Features
 - **Low latency** – hardware decoding on the GPU on Windows (Media Foundation + Direct3D 11), FFmpeg decoding on
   Linux, up to 120 fps, optional smoothing against Wi-Fi jitter, H.264 or H.265.
+- **Sharp picture** – every iPhone and iPad is asked for its real screen resolution (Android up to 3200 pixels over
+  the cable), and the picture is scaled to the window without losing fine text.
 - **Sound** with volume control; the iPhone's volume buttons work too. The audio buffer adapts
   automatically to unstable Wi-Fi.
 - **Exact frame for every iPhone** from iPhone 8 to iPhone 18 Pro Max (including the foldable iPhone Duo),
@@ -235,6 +237,8 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
 ### Funktionen
 - **Geringe Verzögerung:** Dekodierung auf der Grafikkarte (Windows) bzw. mit FFmpeg (Linux), bis 120 Bilder/s, optionale
   Glättung gegen WLAN-Schwankungen, H.264 oder H.265.
+- **Scharfes Bild:** Jedes iPhone und iPad wird nach seiner echten Bildschirmauflösung gefragt (Android bis 3200 Punkte
+  übers Kabel), und beim Anpassen ans Fenster bleibt feine Schrift erhalten.
 - **Ton** mit Lautstärkeregler, die Lautstärketasten des iPhones steuern mit. Der Ton-Puffer passt sich
   automatisch an wackliges WLAN an.
 - **Exakter Rahmen für jedes iPhone** ab iPhone 8 bis iPhone 18 Pro Max (auch das faltbare iPhone Duo),

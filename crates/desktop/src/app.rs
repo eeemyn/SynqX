@@ -23,13 +23,14 @@ use crate::{anim, bericht, leistung, modelle, sys, update};
 /// Ereignisse vom Android-Handy tragen diese Kennung statt der AirPlay-Generation
 const ANDROID_GEN: u32 = u32::MAX;
 
-/// Längste Bildseite für Android: wie beim iPhone höchstens 2160 (Auto), 1440p bis 2304 – mehr schafft der
-/// H.264-Decoder von Windows nicht (max. 4096 × 2304); Handys mit schwachem Encoder verkleinert scrcpy selbst
+/// Längste Bildseite für Android: „Auto“ reicht für jedes Handy in voller Auflösung (die meisten haben 2340 bis 2520,
+/// die größten 3200 Punkte). Mit H.264 und im WLAN begrenzt der Android-Teil selbst, siehe `params` dort;
+/// Handys mit schwachem Encoder verkleinert scrcpy.
 fn android_size(s: &Settings) -> u32 {
     match s.size {
         (1920, 1080) => 1920,
         (2560, 1440) => 2304,
-        _ => 2160,
+        _ => 3200,
     }
 }
 /// kleinste Handybreite in Punkten
@@ -319,7 +320,11 @@ pub struct App {
     net_last: u64,
     connect_at: Option<Instant>,
     net_gap: f32,
-    jitter_ns: f64,
+    /// empfangene Bilder und Bytes seit der letzten Zeile „Bildrate“ im Protokoll
+    net_frames: u32,
+    net_bytes: u64,
+    /// wann jedes Bild gezeigt wird (gleicht WLAN-Schwankungen aus)
+    takt: airplay::takt::Takt,
     media_mode: bool,
     manual_rot: bool,
     tip: Option<(Button, Instant)>,
@@ -358,7 +363,6 @@ pub struct App {
     audio_at: Arc<AtomicU64>,
     /// Bilder, die auf ihren Anzeigezeitpunkt warten: (Aufnahme-ns, Ankunft-ns, Daten)
     vq: VecDeque<(u64, u64, Vec<u8>)>,
-    offs: VecDeque<(u64, i64)>,
     bridge: Option<airplay::Bridge>,
     android: Option<android::Watcher>,
     android_on: bool,
@@ -403,6 +407,8 @@ pub struct App {
     stream_h265: bool,
     hevc_broken: bool,
     hevc_ok: bool,
+    /// Größe, auf die der Video-Thread das Bild gerade verkleinert
+    video_size: (u32, u32),
     bridge_h265: bool,
     want_h265: bool,
     need_hevc: bool,
@@ -500,7 +506,9 @@ impl App {
             net_last: 0,
             connect_at: None,
             net_gap: 0.0,
-            jitter_ns: 17_000_000.0,
+            net_frames: 0,
+            net_bytes: 0,
+            takt: Default::default(),
             media_mode: false,
             manual_rot: false,
             tip: None,
@@ -533,7 +541,6 @@ impl App {
             generation: 0,
             audio_at: Default::default(),
             vq: VecDeque::new(),
-            offs: VecDeque::new(),
             bridge: None,
             android: None,
             android_on: false,
@@ -566,6 +573,7 @@ impl App {
             stream_h265: false,
             hevc_broken: false,
             hevc_ok,
+            video_size: (0, 0),
             bridge_h265: false,
             want_h265: false,
             need_hevc: false,
@@ -1142,7 +1150,7 @@ impl App {
             v.fps = Some(fps);
             v.gap_ms = gap;
         }
-        v.buffer_ms = self.smooth_ns() as f32 / 1e6;
+        v.buffer_ms = self.takt.puffer_ns() as f32 / 1e6;
         v.hevc = self.dec_ready.map(|(h, _)| h);
         v.hardware = self.dec_ready.map(|(_, hw)| hw);
         v.link = self.link.filter(|_| !self.android_on).map(|l| match l {
@@ -1549,7 +1557,7 @@ impl App {
             self.start_bridge();
         }
         if let Some(a) = &self.android {
-            a.set_options(self.settings.fps, android_size(&self.settings));
+            a.set_options(self.settings.fps, android_size(&self.settings), self.android_h265());
         }
     }
 
@@ -1665,6 +1673,7 @@ impl App {
             tools,
             max_fps: self.settings.fps,
             max_size: android_size(&self.settings),
+            h265: self.android_h265(),
         };
         let tx = Mutex::new(self.event_tx.clone());
         let wake = self.wake();
@@ -1692,11 +1701,45 @@ impl App {
         ));
     }
 
+    /// H.265 lässt sich hier nicht abspielen: automatisch auf H.264 zurück
+    fn fall_back_to_h264(&mut self) {
+        self.settings.log("H.265 geht nicht, weiter mit H.264");
+        self.hevc_broken = true;
+        if self.android_on {
+            // das Handy schickt gleich H.264, ohne die Verbindung zu trennen
+            if let Some(a) = &self.android {
+                a.set_options(self.settings.fps, android_size(&self.settings), false);
+            }
+            self.h265_check = true; // den AirPlay-Dienst danach ohne H.265 neu starten
+            return;
+        }
+        // Dienst ohne H.265 neu starten, iPhone verbindet neu
+        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
+        self.bridge = None;
+        self.on_disconnected();
+        self.pair_note = Some((
+            ui::WaitIcon::Warning,
+            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
+            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
+            Instant::now(),
+        ));
+    }
+
+    /// Soll das Android-Handy H.265 schicken? Nur, wenn dieser PC es flüssig abspielt
+    fn android_h265(&self) -> bool {
+        self.h265_smooth() && !self.hevc_broken
+    }
+
+    /// Einstellung „Auto“ und genug Rechenleistung: Hier dekodiert der Prozessor, H.265 kostet ihn rund das Dreifache
+    fn h265_smooth(&self) -> bool {
+        self.settings.h265 && self.hevc_ok && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+    }
+
     /// Soll der AirPlay-Dienst H.265 anbieten? (eingestellt, per USB-Kabel oder vom iPhone verlangt)
     fn offer_h265(&self) -> bool {
         // schon während das Kabel ohne Hotspot aufgebaut wird: Dann ist der Dienst fertig, bevor das Gerät fragt
         let cable = matches!(self.usb.get(), Cable::Ready | Cable::Helper { failed: false, .. });
-        let wanted = self.settings.h265 || self.want_h265 || cable;
+        let wanted = self.h265_smooth() || self.want_h265 || cable;
         wanted && !self.hevc_broken && self.hevc_ok
     }
 
@@ -1715,6 +1758,7 @@ impl App {
             data_dir: self.settings.dir.clone(),
             pin: self.settings.pin,
             size: self.settings.size,
+            widths: if self.settings.size == settings::AUTO_SIZE { modelle::breiten() } else { String::new() },
             fps: self.settings.fps,
             h265: self.offer_h265(),
             debug: self.settings.debug_log,
@@ -1816,7 +1860,7 @@ impl App {
 
     fn on_disconnected(&mut self) {
         self.vq.clear();
-        self.offs.clear();
+        self.takt.getrennt();
         self.close_decoder();
         self.dec_recovery.clear();
         self.video = None;
@@ -1829,56 +1873,22 @@ impl App {
         self.client_name = None;
         self.stream_h265 = false;
         self.decoder_failed = false;
-        self.jitter_ns = 17_000_000.0;
         self.paused = false;
         self.stalled = false;
         self.banner = None;
         self.player.flush();
     }
 
-    fn smooth_ns(&self) -> u64 {
-        match self.settings.smooth {
-            0 => 0,
-            1 => self.jitter_ns as u64,
-            _ => 40_000_000,
-        }
-    }
-
-    fn adapt_jitter(&mut self) {
-        let Some(base) = self.offs.iter().map(|(_, o)| *o).min() else { return };
-        if self.offs.len() < 20 {
-            return;
-        }
-        let mut late: Vec<i64> = self.offs.iter().map(|(_, o)| o - base).collect();
-        late.sort_unstable();
-        let p95 = late[(late.len() * 95 / 100).min(late.len() - 1)] as f64;
-        let target = p95.clamp(8_000_000.0, 70_000_000.0);
-        if target > self.jitter_ns {
-            self.jitter_ns = target;
-        } else {
-            self.jitter_ns -= (self.jitter_ns - target) * 0.01;
-        }
-    }
-
-    fn play_time(&self, remote: u64, arrival: u64) -> u64 {
-        let d = self.smooth_ns();
-        if d == 0 || remote == 0 {
-            return arrival;
-        }
-        let Some(base) = self.offs.iter().map(|(_, o)| *o).min() else { return arrival };
-        (remote as i64 + base).max(0) as u64 + d
-    }
-
     fn next_due(&self) -> Option<u64> {
-        self.vq.front().map(|(r, a, _)| self.play_time(*r, *a))
+        self.vq.front().map(|(r, a, _)| self.takt.zeigen_um(*r, *a))
     }
 
     /// Fällige Pakete (in Reihenfolge) an den Video-Thread geben
     fn drain_video(&mut self) {
         let now = sys::now_ns();
         while let Some((remote, arrival, _)) = self.vq.front() {
-            let due = self.play_time(*remote, *arrival) <= now || self.vq.len() > 8;
-            if !due {
+            let newest = self.vq.back().map_or(*arrival, |(_, a, _)| *a);
+            if !self.takt.dran(*remote, *arrival, newest, now) {
                 break;
             }
             let Some((_, _, data)) = self.vq.pop_front() else { break };
@@ -1910,13 +1920,17 @@ impl App {
         let el = self.stat_start.elapsed().as_secs_f32();
         if el >= 10.0 {
             self.settings.log(&format!(
-                "Bildrate {:.0}/s, größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms), Puffer {:.0} ms",
+                "Bildrate {:.0}/s (empfangen {:.0}/s, {:.1} Mbit/s), größte Lücke {:.0} ms (davon Netz/iPhone: {:.0} ms), Puffer {:.0} ms",
                 self.stat_frames as f32 / el,
+                self.net_frames as f32 / el,
+                self.net_bytes as f32 * 8.0 / 1e6 / el,
                 self.stat_gap,
                 self.net_gap,
-                self.smooth_ns() as f64 / 1e6
+                self.takt.puffer_ns() as f64 / 1e6
             ));
             self.net_gap = 0.0;
+            self.net_frames = 0;
+            self.net_bytes = 0;
             self.stat_start = now;
             self.stat_frames = 0;
             self.stat_gap = 0.0;
@@ -1941,17 +1955,7 @@ impl App {
                     self.dec_hevc = None;
                     self.settings.log(&format!("Video-Decoder: {error}"));
                     if hevc {
-                        self.settings.log("H.265 geht nicht, weiter mit H.264");
-                        self.hevc_broken = true;
-                        self.restart_at = Some(Instant::now() + Duration::from_millis(300));
-                        self.bridge = None;
-                        self.on_disconnected();
-                        self.pair_note = Some((
-                            ui::WaitIcon::Warning,
-                            tr("H.265 geht hier nicht", "H.265 does not work here").into(),
-                            tr("Es wird H.264 benutzt. Bitte am Gerät neu verbinden.", "Using H.264 instead. Please reconnect on your device.").into(),
-                            Instant::now(),
-                        ));
+                        self.fall_back_to_h264();
                     } else {
                         self.problem = Some(format!("Video-Decoder: {error}"));
                     }
@@ -2097,7 +2101,7 @@ impl App {
                 }
                 airplay::Event::Reset => {
                     self.vq.clear();
-                    self.offs.clear();
+                    self.takt.neuer_strom();
                     self.close_decoder();
                     self.video = None;
                 }
@@ -2112,7 +2116,7 @@ impl App {
                     self.connect_at = Some(Instant::now());
                     // Decoder schon jetzt anlegen (spart Zeit beim Verbinden)
                     if self.dec_hevc.is_none() {
-                        self.open_decoder(false);
+                        self.open_decoder(if from_android { self.android_h265() } else { self.bridge_h265 });
                     }
                     let shape = model_shape(&model, &self.settings, self.shape.aspect);
                     match shape.model {
@@ -2126,6 +2130,10 @@ impl App {
                     self.set_shape(shape);
                 }
                 airplay::Event::Codec { h265, .. } => {
+                    if h265 != self.stream_h265 {
+                        self.vq.clear(); // Rest des alten Stroms, der neue Decoder kann damit nichts anfangen
+                        self.dec_recovery.clear();
+                    }
                     self.stream_h265 = h265;
                     self.need_hevc = false;
                     self.decoder_failed = false;
@@ -2141,15 +2149,10 @@ impl App {
                     self.net_last = arrival_ns;
                     let now = sys::now_ns();
                     let arrival = if now.abs_diff(arrival_ns) > 2_000_000_000 { now } else { arrival_ns };
-                    if remote_ns != 0 {
-                        self.offs.push_back((arrival, arrival as i64 - remote_ns as i64));
-                        while self.offs.front().is_some_and(|(t, _)| arrival.saturating_sub(*t) > 2_000_000_000) {
-                            self.offs.pop_front();
-                        }
-                    }
-                    if self.settings.smooth == 1 {
-                        self.adapt_jitter();
-                    }
+                    self.takt.glaettung(airplay::takt::Glaettung::aus_zahl(self.settings.smooth));
+                    self.takt.angekommen(arrival, remote_ns);
+                    self.net_frames += 1;
+                    self.net_bytes += data.len() as u64;
                     self.vq.push_back((remote_ns, arrival, data));
                 }
                 airplay::Event::Volume(v) => {
@@ -2759,7 +2762,9 @@ impl App {
             self.audio_session = true;
         }
         let fx = self.fx.values();
+        let want = std::cell::Cell::new(None);
         let state = ui::DrawState {
+            want: &want,
             fx,
             pair_qr: self.pair_qr.as_ref(),
             angle: self.angle,
@@ -2795,6 +2800,10 @@ impl App {
         let min_a = self.min_v.clamp(0.0, 1.0);
         ui.set_opacity(min_a);
         ui::draw(ui.painter(), &layout, &state, ppp);
+        if let Some(size) = want.get().filter(|s| *s != self.video_size) {
+            self.video_size = size;
+            self.worker.send(Cmd::Size(size.0, size.1));
+        }
 
         // Einstellungsmenü (beim Schließen weich ausblenden)
         let menu_a = fx.menu.clamp(0.0, 1.0);

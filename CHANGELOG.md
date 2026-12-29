@@ -1,5 +1,42 @@
 # Changelog / Änderungen
 
+## 2.2.0
+**English**
+- **Sharper picture in the window.** Shrinking the device's picture to the window cost fine lines and text up to half of their
+  contrast. Now most of it stays, with less flicker on fine patterns (measured on Windows: 82 instead of 48 percent for
+  the finest strokes). The Linux version got the same treatment and needs much less computing power for it.
+- **Every device in the resolution it really has.** SynqX knows the screen of each iPhone, iPad and iPhone Duo and asks for
+  exactly that instead of one size for all. Landscape pictures of iPhones are larger, too.
+- **Android in full resolution.** With H.265, phones send up to 3200 pixels over the cable and up to 2560 over Wi-Fi instead of
+  2160. If the phone or the PC cannot handle H.265, SynqX carries on with H.264 by itself without disconnecting.
+- **H.265 by itself where it helps.** "Auto" uses it when the graphics card decodes it (Linux: at least four processor
+  cores). It looks better at the same data rate. H.264 can still be chosen.
+- **Steadier frame rate over Wi-Fi.** The smoothing follows the real gaps of your network and catches up without
+  skipping. In a simulated Wi-Fi with radio pauses, visible stutters fell from 25 to 1 per minute, for about 25 milliseconds
+  more delay; in a good Wi-Fi it adds about 3 milliseconds.
+- **SynqX and its AirPlay service get priority** while another program keeps the PC busy, and Windows no longer slows them
+  down to save power.
+- Error reports now contain the frames received and shown per second, the data rate, the longest gap and what the device
+  itself reports, so the cause of a stutter can be found.
+
+**Deutsch**
+- **Schärferes Bild im Fenster.** Beim Verkleinern auf Fenstergröße verloren feine Linien und Schrift bis zur Hälfte ihres
+  Kontrasts. Jetzt bleibt das meiste erhalten, und feine Muster flimmern weniger (unter Windows gemessen: 82 statt 48 Prozent
+  bei den feinsten Strichen). Die Linux-Version macht es genauso und braucht dafür deutlich weniger Rechenleistung.
+- **Jedes Gerät in seiner echten Auflösung.** SynqX kennt den Bildschirm jedes iPhones, iPads und des iPhone Duo und fordert
+  genau diese Größe an statt einer für alle. Auch Querformat-Bilder von iPhones sind größer.
+- **Android in voller Auflösung.** Mit H.265 schicken Handys übers Kabel bis zu 3200 und im WLAN bis zu 2560 Bildpunkte statt
+  2160. Schafft das Handy oder der PC kein H.265, geht es ohne Trennen von selbst mit H.264 weiter.
+- **H.265 von selbst, wo es hilft.** „Auto“ nutzt es, wenn die Grafikkarte es dekodiert (Linux: ab vier Prozessorkernen).
+  Bei gleicher Datenrate sieht es besser aus. H.264 lässt sich weiter fest einstellen.
+- **Gleichmäßigere Bildrate im WLAN.** Die Glättung richtet sich nach den echten Lücken im Netz und holt auf, ohne zu
+  springen. In einem simulierten WLAN mit Funkpausen sank die Zahl sichtbarer Ruckler von 25 auf 1 pro Minute, bei rund
+  25 Millisekunden mehr Verzögerung; in gutem WLAN sind es etwa 3 Millisekunden.
+- **SynqX und sein AirPlay-Dienst haben Vorrang,** wenn ein anderes Programm den PC auslastet, und Windows bremst sie nicht mehr
+  zum Stromsparen.
+- Der Fehlerbericht enthält jetzt empfangene und gezeigte Bilder je Sekunde, Datenrate, längste Lücke und die Angaben des
+  Geräts selbst, damit sich die Ursache eines Rucklers finden lässt.
+
 ## 2.1.0
 **English**
 - **The PIN now really protects.** Before, a manipulated device on the same network could skip the PIN and show its

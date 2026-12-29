@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod cable;
+pub mod takt;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -20,6 +21,9 @@ pub struct Options {
     pub data_dir: PathBuf,
     pub pin: bool,
     pub size: (u32, u32),
+    /// längste Bildschirmseite je Modell („iPhone18,1=2622;…“), damit jedes Gerät quer in voller Auflösung schickt.
+    /// Leer = `size` gilt für alle.
+    pub widths: String,
     pub fps: u32,
     /// dem iPhone H.265 anbieten (nur wenn der PC es dekodieren kann)
     pub h265: bool,
@@ -145,6 +149,9 @@ impl Bridge {
             .arg(format!("{}x{}", opts.size.0, opts.size.1))
             .arg("--fps")
             .arg(opts.fps.to_string());
+        if !opts.widths.is_empty() {
+            cmd.arg("--widths").arg(&opts.widths);
+        }
         if opts.pin {
             cmd.arg("--pin");
         }

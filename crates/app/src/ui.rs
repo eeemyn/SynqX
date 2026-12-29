@@ -1063,19 +1063,28 @@ pub unsafe fn draw(
     };
 
     if let Some((bitmap, vw, vh)) = st.video {
-        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-        };
-        let vb = dc.CreateBitmapBrush(bitmap, Some(&props), None)?;
         // Seitenverhältnis beibehalten (z. B. Querformat-Foto im Hochformat): Rest schwarz
         let [sx, sy, sw0, sh0] = st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
         let k = (cw / sw0).min(ch / sh0);
         let (fw, fh) = (sw0 * k, sh0 * k);
         let fx = l.cx - fw / 2.0;
         let fy = l.cy - fh / 2.0;
-        vb.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: fx - sx * k, M32: fy - sy * k });
+        // Steht das Gerät still, scharf auf ganze Bildschirmpunkte rechnen; beim Drehen (und zur Not) der einfache Pinsel
+        let still = (st.angle - target).abs() < 0.01 && world() == Matrix3x2::identity();
+        let scharf = if still { crate::schaerfe::pinsel(dc, bitmap, [sx, sy, sw0, sh0], rect(fx, fy, fx + fw, fy + fh)).ok() } else { None };
+        let vb = match scharf {
+            Some(b) => b,
+            None => {
+                let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                };
+                let b = dc.CreateBitmapBrush(bitmap, Some(&props), None)?;
+                b.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: fx - sx * k, M32: fy - sy * k });
+                b.cast()?
+            }
+        };
         if (fw - cw).abs() < 2.0 && (fh - ch).abs() < 2.0 {
             fill_screen(dc, &content, screen_geo.as_ref(), &vb);
         } else {
@@ -1885,7 +1894,7 @@ const MENU_ROWS_DE: [(&str, &[&str]); MENU_N] = [
     ("Fotos & Videos", &["Hochkant lassen", "Passend drehen"]),
     ("PIN beim ersten Verbinden", &["An", "Aus"]),
     ("Nach Updates suchen", &["Automatisch", "Aus"]),
-    ("Videoformat", &["H.264", "H.265 (schärfer)"]),
+    ("Videoformat", &["H.264", "Auto (H.265)"]),
     ("Sprache", &["Automatisch", "Deutsch", "English"]),
     ("Hintergrund der Präsentation", &["Dunkel", "SynqX", "Schwarz"]),
     ("Leistungsanzeige", &["Aus", "An"]),
@@ -1900,7 +1909,7 @@ const MENU_ROWS_EN: [(&str, &[&str]); MENU_N] = [
     ("Photos & videos", &["Keep upright", "Rotate to fit"]),
     ("PIN on first connection", &["On", "Off"]),
     ("Check for updates", &["Automatic", "Off"]),
-    ("Video format", &["H.264", "H.265 (sharper)"]),
+    ("Video format", &["H.264", "Auto (H.265)"]),
     ("Language", &["Automatic", "Deutsch", "English"]),
     ("Presentation background", &["Dark", "SynqX", "Black"]),
     ("Performance overlay", &["Off", "On"]),

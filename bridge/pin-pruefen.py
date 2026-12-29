@@ -122,11 +122,11 @@ class Phone:
         code, _ = self.ask("POST", "/pair-verify", bytes(4) + enc.update(self.key.sign(mine_pub + theirs)))
         return code == 200
 
-    def stream(self, clock=9):
+    def stream(self, clock=9, model="iPhone18,1"):
         """Übertragung anfragen. True = zugelassen (der Dienst meldet das Gerät der App)
         `clock`: UDP-Port, an dem das iPhone die Uhrzeit nennt"""
         code, _ = self.plist("SETUP", "rtsp://127.0.0.1/1", {
-            "deviceID": self.id, "name": "Test-iPhone", "model": "iPhone18,1", "eiv": bytes(16), "ekey": bytes(72),
+            "deviceID": self.id, "name": "Test-iPhone", "model": model, "eiv": bytes(16), "ekey": bytes(72),
             "timingPort": clock, "timingProtocol": "NTP"})
         return code != 401
 
@@ -219,6 +219,32 @@ def check_video(service):
     return ok
 
 
+def check_size(service):
+    """Jedes Modell erfährt seine eigene Breite, damit es quer in voller Auflösung schickt"""
+    for model, width in [("iPhone18,1", 2622), ("iPhone8,1", 2160), ("iPhone99,1", 2868), ("iPad99,1", 2752), ("Mac1,1", 2160)]:
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        phone.stream(model=model)
+        d = plistlib.loads(phone.ask("GET", "/info")[1])["displays"][0]
+        check(f"{model} soll {width} Pixel breit schicken", (d["width"], d["widthPixels"], d["height"]) == (width, width, 2160))
+
+
+def check_report(service):
+    """Messwerte, die das iPhone beim Spiegeln schickt, landen lesbar im Protokoll, kaputte schaden nicht"""
+    def packet(body):
+        return len(body).to_bytes(4, "little") + bytes([5, 0, 0, 0]), body
+    good = plistlib.dumps({"fps": 58, "test": {"mbit": 9.5, "stau": False}}, fmt=plistlib.FMT_BINARY)
+    ok = True
+    for name, body in [("vollständig", good), ("abgeschnitten", good[:-9]), ("Unsinn", bytes(range(256)))]:
+        ok = ok and survives(service, f"Messwerte vom Gerät, {name}: Dienst läuft weiter",
+                             broken_video(service, body, packet(body)[0]))
+    text = service.log.read_text(encoding="utf-8", errors="replace")
+    check("Messwerte vom Gerät stehen im Protokoll", "Angaben vom Gerät: fps=58" in text and "stau=nein" in text)
+    if sys.platform == "win32":
+        check("Bild-Pakete werden sofort bestätigt", "sofortige Bestätigung geht nicht" not in text)
+        check("Dienst wird nicht gedrosselt", "Vorrang nur teilweise" not in text)
+    return ok
+
+
 def check_goodbye(service):
     """Das iPhone verschwindet, während der Dienst auf seine Uhrzeit wartet: Ein neues Gerät muss sofort drankommen"""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as clock:
@@ -286,12 +312,14 @@ def main(exe):
             check("gekoppeltes iPhone darf trotz Pause", phone.verify() and phone.stream())
         check("Dienst beendet sich sauber", service.stop() == 0)
 
-        service = Service(exe, data)
+        service = Service(exe, data, "--size", "2160x2160", "--widths", "iPhone18,1=2622;iPhone8,1=1334")
         check("ohne PIN-Schutz ist die Übertragung frei", Phone(service.port, new()).stream())
         ok = survives(service, "PIN aus, Schritt 1: Dienst läuft weiter", lambda p: p.begin_pin())
         ok = ok and survives(service, "PIN aus, Schritt 2: Dienst läuft weiter",
                              lambda p: p.plist("POST", "/pair-setup-pin", {"pk": bytes(256), "proof": bytes(20)}))
         ok = ok and survives(service, "PIN aus, Schritt 3: Dienst läuft weiter", lambda p: p.confirm(bytes(40)))
+        check_size(service)
+        ok = ok and check_report(service)
         check_goodbye(service)
         ok = ok and check_video(service)
         if ok:

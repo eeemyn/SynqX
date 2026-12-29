@@ -72,6 +72,9 @@ pub struct Decoder {
     time: i64,
     colors: Colors,
     hevc: bool,
+    /// gilt, wenn im Video nicht steht, ob es den vollen Bereich 0–255 nutzt
+    unknown_full: bool,
+    range_known: bool,
 }
 
 /// Sucht einen H.265-Decoder (HEVC-Erweiterung von Microsoft bzw. vom Hersteller).
@@ -96,6 +99,16 @@ unsafe fn find_hevc() -> Option<IMFActivate> {
 /// Ob auf diesem PC H.265 dekodiert werden kann
 pub fn hevc_available() -> bool {
     unsafe { find_hevc().is_some() }
+}
+
+/// Ob die Grafikkarte H.265 selbst dekodiert. Ohne sie müsste der Prozessor alles rechnen: Dann ist H.264 flüssiger.
+///
+/// # Safety
+/// `device` muss ein gültiges Direct3D-Gerät sein.
+pub unsafe fn hevc_on_gpu(device: &ID3D11Device) -> bool {
+    let Ok(video) = device.cast::<ID3D11VideoDevice>() else { return false };
+    (0..video.GetVideoDecoderProfileCount()).any(|i| video.GetVideoDecoderProfile(i).is_ok_and(|p| p == D3D11_DECODER_PROFILE_HEVC_VLD_MAIN))
+        && video.CheckVideoDecoderFormat(&D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, DXGI_FORMAT_NV12).is_ok_and(|ok| ok.as_bool())
 }
 
 /// Einmal pro Prozess aufrufen.
@@ -173,6 +186,8 @@ impl Decoder {
                 time: 0,
                 colors: Colors { full_range: true, bt601: false, p3: false },
                 hevc,
+                unknown_full: hevc,
+                range_known: false,
             };
             dec.negotiate_output()?;
             dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
@@ -225,12 +240,12 @@ impl Decoder {
         self.width = w;
         self.height = h;
         // Das iPhone sendet „Vollbereich“ (0–255, BT.709) und gibt das im Video an. Falsch eingestellt wirkt das
-        // Bild zu kontrastreich, andersherum flach und grau. Ohne Angabe gilt bei H.264 laut Norm 16–235
-        // (manche Android-Handys); H.265 kommt nur vom iPhone, dort Vollbereich.
+        // Bild zu kontrastreich, andersherum flach und grau. Ohne Angabe: siehe `unknown_range`.
         let info = |key| cur.GetUINT32(key).map(|v| v as i32).unwrap_or(0);
         let range = info(&MF_MT_VIDEO_NOMINAL_RANGE);
+        self.range_known = range == MFNominalRange_0_255.0 || range == MFNominalRange_16_235.0;
         self.colors = Colors {
-            full_range: range == MFNominalRange_0_255.0 || (range != MFNominalRange_16_235.0 && self.hevc),
+            full_range: if self.range_known { range == MFNominalRange_0_255.0 } else { self.unknown_full },
             bt601: info(&MF_MT_YUV_MATRIX) == MFVideoTransferMatrix_BT601.0,
             p3: self.colors.p3, // steht nur im Videostrom, siehe `decode`
         };
@@ -240,6 +255,15 @@ impl Decoder {
             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
             != 0;
         Ok(())
+    }
+
+    /// Was gilt, wenn das Video seinen Farbbereich nicht nennt: `full` = 0–255 (H.265 vom iPhone, so voreingestellt),
+    /// sonst laut Norm 16–235 (H.264, manche Android-Handys).
+    pub fn unknown_range(&mut self, full: bool) {
+        self.unknown_full = full;
+        if !self.range_known {
+            self.colors.full_range = full;
+        }
     }
 
     /// Eine Zugriffseinheit (ein Bild, Annex B) dekodieren.
@@ -513,12 +537,14 @@ mod tests {
     /// Videoprozessor; ohne (z. B. auf GitHub) wird der Test übersprungen.
     #[test]
     fn farben_stimmen_nach_dem_dekodieren() {
-        let videos: [(&str, &[u8], bool, Colors); 6] = [
+        let videos: [(&str, &[u8], bool, Colors); 7] = [
             ("H.264 Vollbereich", include_bytes!("../tests/farben/h264-voll.h264"), false, Colors { full_range: true, bt601: false, p3: false }),
             ("H.264 begrenzt", include_bytes!("../tests/farben/h264-begrenzt.h264"), false, Colors { full_range: false, bt601: false, p3: false }),
             ("H.264 BT.601", include_bytes!("../tests/farben/h264-601.h264"), false, Colors { full_range: false, bt601: true, p3: false }),
             ("H.264 ohne Angabe", include_bytes!("../tests/farben/h264-ohne-angabe.h264"), false, Colors { full_range: false, bt601: false, p3: false }),
             ("H.265 Vollbereich", include_bytes!("../tests/farben/h265-voll.h265"), true, Colors { full_range: true, bt601: false, p3: false }),
+            // Android-Handy: Dort gilt ohne Angabe die Norm
+            ("H.265 ohne Angabe", include_bytes!("../tests/farben/h265-ohne-angabe.h265"), true, Colors { full_range: false, bt601: false, p3: false }),
             ("H.265 Display P3", include_bytes!("../tests/farben/h265-p3.h265"), true, Colors { full_range: true, bt601: false, p3: true }),
         ];
         unsafe {
@@ -540,6 +566,7 @@ mod tests {
                         continue;
                     }
                 };
+                dec.unknown_range(hevc && soll.full_range);
                 let mut frame = None;
                 for unit in units(data, hevc) {
                     match dec.decode(unit) {

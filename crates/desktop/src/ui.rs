@@ -510,6 +510,16 @@ impl Wait {
     }
 }
 
+/// Bildfläche `f` (Punkte) auf ganze Bildschirmpixel erweitern. Dazu die Größe, die das ganze Videobild (`video`)
+/// haben muss, damit sein Ausschnitt `crop` diese Fläche Pixel für Pixel füllt.
+fn pixel_rect(f: Rect, ppp: f32, crop: [f32; 4], video: (u32, u32)) -> (Rect, (u32, u32)) {
+    let (l, t) = ((f.left() * ppp + 0.01).floor(), (f.top() * ppp + 0.01).floor());
+    let (r, b) = ((f.right() * ppp - 0.01).ceil().max(l + 1.0), (f.bottom() * ppp - 0.01).ceil().max(t + 1.0));
+    let whole = |px: f32, part: f32, all: u32| (px * all as f32 / part.max(1.0)).round().max(1.0) as u32;
+    let size = (whole(r - l, crop[2], video.0), whole(b - t, crop[3], video.1));
+    (Rect::from_min_max(pos2(l / ppp, t / ppp), pos2(r / ppp, b / ppp)), size)
+}
+
 pub struct DrawState<'a> {
     pub fx: Fx,
     pub pair_qr: Option<&'a (usize, Vec<bool>)>,
@@ -526,6 +536,8 @@ pub struct DrawState<'a> {
     /// Videobild: Textur, Breite, Höhe
     pub video: Option<(TextureId, u32, u32)>,
     pub crop: Option<[f32; 4]>,
+    /// hier trägt `draw` ein, in welcher Größe (Pixel) das ganze Videobild gebraucht wird
+    pub want: &'a std::cell::Cell<Option<(u32, u32)>>,
     /// Inhalt des Warte-Bildschirms
     pub wait: Wait,
     pub pin: Option<String>,
@@ -973,9 +985,24 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
             let k = (cw / sw0).min(ch / sh0);
             let (fw, fh) = (sw0 * k, sh0 * k);
             let frect = Rect::from_center_size(center, vec2(fw, fh));
-            let uvr = Rect::from_min_size(pos2(sx / vw as f32, sy / vh as f32), vec2(sw0 / vw as f32, sh0 / vh as f32));
+            // Fläche aus ganzen Bildschirmpixeln: Hat die Textur genau diese Größe, wird nichts mehr verzerrt
+            let (px, ziel) = pixel_rect(frect, ppp, [sx, sy, sw0, sh0], (vw, vh));
+            let steady = rot_c.abs() < 0.01 && (k_intro - 1.0).abs() < 0.001;
+            if steady {
+                st.want.set(Some(ziel));
+            }
+            let size = p.ctx().tex_manager().read().meta(tex).map(|m| m.resolution);
+            let exact = steady && size == Some([ziel.0 as usize, ziel.1 as usize]);
+            let frect_uv = if exact { px } else { frect };
+            let uvr = if exact {
+                let (tw, th) = (ziel.0 as f32, ziel.1 as f32);
+                let (x, y) = ((sx / vw as f32 * tw).round(), (sy / vh as f32 * th).round());
+                Rect::from_min_size(pos2(x / tw, y / th), vec2(px.width() * ppp / tw, px.height() * ppp / th))
+            } else {
+                Rect::from_min_size(pos2(sx / vw as f32, sy / vh as f32), vec2(sw0 / vw as f32, sh0 / vh as f32))
+            };
             let uv = move |q: Pos2| -> Pos2 {
-                let t = (q - frect.min) / frect.size();
+                let t = (q - frect_uv.min) / frect_uv.size();
                 pos2(uvr.min.x + t.x * uvr.width(), uvr.min.y + t.y * uvr.height())
             };
             if (fw - cw).abs() >= 2.0 || (fh - ch).abs() >= 2.0 {
@@ -1874,5 +1901,19 @@ mod tests {
         assert!((8.5..=12.0).contains(&normal));
         assert!(perf_font_size(360.0, true) < normal);
         assert_eq!(perf_font_size(4000.0, false), 12.0);
+    }
+
+    /// Bildfläche auf ganze Pixel: deckt die Fläche, und der Ausschnitt füllt sie Pixel für Pixel
+    #[test]
+    fn bild_passt_genau_auf_pixel() {
+        for ppp in [1.0f32, 1.25, 1.5, 2.0] {
+            let f = Rect::from_min_size(pos2(33.3, 20.7), vec2(400.6, 871.2));
+            let (r, (w, h)) = pixel_rect(f, ppp, [0.0, 0.0, 1320.0, 2868.0], (1320, 2868));
+            assert!(r.expand(0.02).contains_rect(f) && r.width() - f.width() < 2.0 / ppp + 0.01, "{r:?}");
+            assert_eq!((w as f32, h as f32), ((r.width() * ppp).round(), (r.height() * ppp).round()));
+        }
+        // Ausschnitt (Foto mit schwarzem Rand): das ganze Bild ist entsprechend größer
+        let f = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+        assert_eq!(pixel_rect(f, 1.0, [100.0, 200.0, 1200.0, 800.0], (1320, 2868)).1, (660, 1434));
     }
 }

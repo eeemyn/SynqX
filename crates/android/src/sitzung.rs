@@ -16,11 +16,18 @@ use crate::ton::Resampler;
 use crate::{adb, list_devices, lock, Active, Config, Ctx, End, Event, Phone, DEVICE_JAR, SERVER_VERSION};
 
 const CODEC_H264: u32 = 0x6832_3634;
+const CODEC_H265: u32 = 0x6832_3635;
 const CODEC_RAW: u32 = 0x0072_6177;
 
 /// Datenrate fürs Bild (Bit/s). scrcpy nimmt sonst 8 Mbit/s, das ist bei 2160 Zeilen sichtbar unscharf.
 const RATE_USB: u32 = 20_000_000;
 const RATE_WIFI: u32 = 12_000_000;
+/// H.265 braucht für dieselbe Schärfe rund ein Drittel weniger: Am Kabel ist Platz für die volle Auflösung
+const RATE_USB_H265: u32 = 30_000_000;
+/// Längste Bildseite mit H.264: Der Decoder von Windows schafft höchstens 4096 × 2304
+const H264_SIZE: u32 = 2304;
+/// Längste Bildseite, solange die Leitung knapp ist (WLAN): reicht jedem Handy mit 1080 Punkten Breite
+const WIFI_SIZE: u32 = 2560;
 /// darunter wird bei langsamer Leitung nicht mehr gesenkt
 const RATE_MIN: u32 = 3_000_000;
 
@@ -31,6 +38,7 @@ const PROBE: Duration = Duration::from_millis(2500);
 /// Einstellungen für einen Start des scrcpy-Servers
 #[derive(Clone, Debug, PartialEq)]
 struct Params {
+    h265: bool,
     fps: u32,
     size: u32,
     rate: u32,
@@ -38,10 +46,36 @@ struct Params {
     stay_awake: bool,
 }
 
+/// Was über die Leitung zum Handy bisher bekannt ist
+#[derive(Clone, Copy, Default)]
+struct Link {
+    wireless: bool,
+    /// gesenkte Datenrate, weil sich Bilder gestaut haben
+    rate: Option<u32>,
+    /// Das Handy kann kein H.265 oder der letzte Versuch damit brachte kein Bild
+    only_h264: bool,
+}
+
+fn cap(size: u32, max: u32) -> u32 {
+    if size == 0 { max } else { size.min(max) }
+}
+
 /// Manche Handys kommen mit einzelnen Einstellungen nicht zurecht. Nach jedem Fehlversuch wird es
 /// einfacher probiert; danach abwechselnd ganz normal (Handy war evtl. nur gesperrt) und ganz einfach.
-fn params(cfg: Config, wireless: bool, rate: Option<u32>, fails: u32) -> Params {
-    let mut p = Params { fps: cfg.max_fps, size: cfg.max_size, rate: rate.unwrap_or(if wireless { RATE_WIFI } else { RATE_USB }), audio: true, stay_awake: true };
+fn params(cfg: Config, link: Link, fails: u32) -> Params {
+    let h265 = cfg.h265 && !link.only_h264 && fails < 2;
+    let full = match (link.wireless, h265) {
+        (true, _) => RATE_WIFI,
+        (false, true) => RATE_USB_H265,
+        (false, false) => RATE_USB,
+    };
+    let mut size = cfg.max_size;
+    if !h265 {
+        size = cap(size, H264_SIZE);
+    } else if link.wireless || link.rate.is_some() {
+        size = cap(size, WIFI_SIZE);
+    }
+    let mut p = Params { h265, fps: cfg.max_fps, size, rate: link.rate.unwrap_or(full), audio: true, stay_awake: true };
     if fails >= 2 && !(fails >= 4 && fails.is_multiple_of(2)) {
         p.rate = p.rate.min(8_000_000);
         p.fps = p.fps.min(60);
@@ -49,7 +83,7 @@ fn params(cfg: Config, wireless: bool, rate: Option<u32>, fails: u32) -> Params 
         p.audio = fails < 3;
         if fails >= 5 {
             p.rate = p.rate.min(4_000_000);
-            p.size = if p.size == 0 { 1280 } else { p.size.min(1280) };
+            p.size = p.size.min(1280);
         }
     }
     p
@@ -76,29 +110,32 @@ impl Stall<'_> {
 pub(crate) fn mirror(ctx: &Ctx, first: Phone, fails: u32) -> io::Result<()> {
     *lock(&ctx.active) = Some(Active { id: first.info.id.clone(), run: 0, end: None });
     let stall = Stall { ctx, on: Mutex::new(false) };
-    let mut shown = false;
+    let mut shown = None;
     let res = keep_going(ctx, first, fails, &stall, &mut shown);
     *lock(&ctx.active) = None;
     ctx.urgent.store(false, Ordering::SeqCst);
     // Die App hat das Handy schon angezeigt: immer abmelden, sonst bliebe sie mit stehendem Bild „verbunden“
-    if shown {
+    if shown.is_some() {
         (ctx.emit)(Event::Disconnected);
     }
     res
 }
 
-fn keep_going(ctx: &Ctx, first: Phone, fails: u32, stall: &Stall, shown: &mut bool) -> io::Result<()> {
+fn keep_going(ctx: &Ctx, first: Phone, fails: u32, stall: &Stall, shown: &mut Option<bool>) -> io::Result<()> {
     let mut phone = first;
     let mut rate = None;
     // Fehlstarts in Folge, seit das Handy schon einmal zu sehen war
     let mut bad = 0u32;
     let mut down: Option<Instant> = None;
     loop {
-        let p = params(*lock(&ctx.cfg), phone.wireless, rate, fails + bad);
+        let id = &phone.info.id;
+        let only_h264 = lock(&ctx.only_h264).contains(id) || lock(&ctx.h265_failed).as_ref() == Some(id);
+        let p = params(*lock(&ctx.cfg), Link { wireless: phone.wireless, rate, only_h264 }, fails + bad);
         (ctx.log)(&format!(
-            "Android: verbinde mit {} ({}, {} Bilder/s, Größe {}, {:.0} Mbit/s{})",
+            "Android: verbinde mit {} ({}, {}, {} Bilder/s, Größe {}, {:.0} Mbit/s{})",
             phone.serial,
             if phone.wireless { "WLAN" } else { "USB" },
+            if p.h265 { "H.265" } else { "H.264" },
             p.fps,
             p.size,
             p.rate as f32 / 1e6,
@@ -111,8 +148,12 @@ fn keep_going(ctx: &Ctx, first: Phone, fails: u32, stall: &Stall, shown: &mut bo
             return Ok(());
         }
         let planned = end.is_some_and(End::planned);
+        if planned || (res.is_err() && !p.h265) {
+            // selbst abgebrochen oder auch mit H.264 gescheitert: Das sagt nichts über H.265
+            *lock(&ctx.h265_failed) = None;
+        }
         let frames = matches!(res, Ok(true));
-        if !*shown {
+        if shown.is_none() {
             // noch nie ein Bild: der Aufrufer versucht es mit wachsender Pause erneut
             return match res {
                 Err(e) => Err(e),
@@ -219,7 +260,7 @@ impl Drop for Cleanup<'_> {
 }
 
 /// Eine Übertragung. Ok(true) = es kamen Bilder, Ok(false) = vorher beendet, Err = kam nicht zustande.
-fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool) -> io::Result<bool> {
+fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut Option<bool>) -> io::Result<bool> {
     let serial = phone.serial.as_str();
     let run = {
         let mut a = lock(&ctx.active);
@@ -234,8 +275,8 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
     let scid = crate::random() as u32 & 0x7fff_ffff;
     let cmd = format!(
         "shell:CLASSPATH={DEVICE_JAR} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} scid={scid:08x} log_level=info \
-         tunnel_forward=true control=false video_codec=h264 audio={} audio_codec=raw max_fps={} max_size={} video_bit_rate={} stay_awake={}",
-        p.audio, p.fps, p.size, p.rate, p.stay_awake
+         tunnel_forward=true control=false video_codec={} audio={} audio_codec=raw max_fps={} max_size={} video_bit_rate={} stay_awake={}",
+        if p.h265 { "h265" } else { "h264" }, p.audio, p.fps, p.size, p.rate, p.stay_awake
     );
     let server = adb::device(serial, &cmd, Duration::from_secs(10)).map_err(|e| step("scrcpy-Server startet nicht", e))?;
     // Ausgabe des Servers protokollieren; ihr Ende heißt: Server beendet
@@ -294,6 +335,10 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    // Der Server läuft. Kommt jetzt kein Bild, kann das an H.265 liegen (siehe video_loop)
+    if p.h265 {
+        *lock(&ctx.h265_failed) = Some(phone.info.id.clone());
+    }
     let audio = if p.audio { Some(TcpStream::connect_timeout(&addr, Duration::from_secs(2))?) } else { None };
     let _ = video.set_nodelay(true);
     let over = || done.load(Ordering::SeqCst) || ctx.stopped() || lock(&ctx.active).as_ref().is_none_or(|a| a.run != run || a.end.is_some());
@@ -302,9 +347,11 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
     let mut meta = [0u8; 64];
     video.read_exact(&mut meta).map_err(|e| step("keine Antwort vom scrcpy-Server", e))?;
     let codec = read_u32(&mut video).map_err(|e| step("kein Bild vom Handy", e))?;
-    if codec != CODEC_H264 {
-        return Err(io::Error::other(format!("Handy liefert kein H.264-Bild (Code {codec:#x})")));
-    }
+    let h265 = match codec {
+        CODEC_H264 => false,
+        CODEC_H265 => true,
+        _ => return Err(io::Error::other(format!("Handy liefert ein unbekanntes Bildformat (Code {codec:#x})"))),
+    };
     let model = String::from_utf8_lossy(&meta).trim_end_matches('\0').trim().to_string();
     let name = phone.info.name.clone().or(Some(model).filter(|m| !m.is_empty())).unwrap_or_else(|| tr("Android-Handy", "Android phone").into());
 
@@ -314,7 +361,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut bool
             sc.spawn(move || audio_loop(ctx, a, bytes));
         }
         sc.spawn(|| guard(ctx, phone, run, bytes, &done, stall));
-        let res = video_loop(ctx, &mut video, phone, &name, run, p.rate, bytes, stall, shown);
+        let res = video_loop(ctx, &mut video, phone, &name, run, h265, p.rate, bytes, stall, shown);
         // Wächter und Ton-Thread beenden, bevor es weitergeht
         done.store(true, Ordering::SeqCst);
         res
@@ -369,7 +416,7 @@ impl Read for Line<'_> {
 
 /// Bild lesen, bis die Leitung zu ist
 #[allow(clippy::too_many_arguments)]
-fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut bool) -> io::Result<bool> {
+fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, h265: bool, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut Option<bool>) -> io::Result<bool> {
     let mut frames = false;
     let mut size = (0u32, 0u32);
     let mut config: Option<Vec<u8>> = None;
@@ -407,12 +454,21 @@ fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, 
             frames = true;
             // ab jetzt überwacht der Wächter die Leitung (ein stehendes Bild schickt lange nichts)
             video.limit = None;
-            if !*shown {
-                *shown = true;
+            // mit H.264 klappt, was mit H.265 gescheitert ist: Dann liegt es am Format, gleich dabei bleiben
+            let id = &phone.info.id;
+            let failed = lock(&ctx.h265_failed).take_if(|f| f == id).is_some();
+            if failed && !h265 {
+                (ctx.log)("Android: Das Handy schafft kein H.265, es bleibt bei H.264");
+                lock(&ctx.only_h264).push(id.clone());
+            }
+            if shown.is_none() {
                 (ctx.emit)(Event::Client { model: "Android".into(), name: name.to_string(), device_id: phone.serial.clone() });
                 (ctx.emit)(Event::Connected);
+            }
+            // auch beim Wiederverbinden melden, wenn sich das Format geändert hat (neuer Decoder nötig)
+            if shown.replace(h265) != Some(h265) {
                 let px = |v: u32| v.min(u16::MAX as u32) as u16;
-                (ctx.emit)(Event::Codec { h265: false, width: px(size.0), height: px(size.1) });
+                (ctx.emit)(Event::Codec { h265, width: px(size.0), height: px(size.1) });
             }
             stall.set(false);
         }
@@ -573,17 +629,39 @@ mod tests {
 
     #[test]
     fn nach_fehlversuchen_einfacher() {
-        let cfg = Config { max_fps: 120, max_size: 2160 };
-        let normal = params(cfg, false, None, 0);
+        let cfg = Config { max_fps: 120, max_size: 3200, h265: false };
+        let (usb, wifi) = (Link::default(), Link { wireless: true, ..Link::default() });
+        let normal = params(cfg, usb, 0);
+        assert_eq!((normal.h265, normal.size), (false, H264_SIZE));
         assert_eq!((normal.rate, normal.audio, normal.stay_awake), (RATE_USB, true, true));
-        assert_eq!(params(cfg, false, None, 1), normal);
-        assert_eq!((params(cfg, false, None, 2).rate, params(cfg, false, None, 2).audio), (8_000_000, true));
-        assert!(!params(cfg, false, None, 3).audio);
-        assert_eq!(params(cfg, false, None, 4), normal);
-        assert_eq!(params(cfg, false, None, 5).size, 1280);
-        assert_eq!(params(cfg, true, None, 0).rate, RATE_WIFI);
+        assert_eq!(params(cfg, usb, 1), normal);
+        assert_eq!((params(cfg, usb, 2).rate, params(cfg, usb, 2).audio), (8_000_000, true));
+        assert!(!params(cfg, usb, 3).audio);
+        assert_eq!(params(cfg, usb, 4), normal);
+        assert_eq!(params(cfg, usb, 5).size, 1280);
+        assert_eq!(params(cfg, wifi, 0).rate, RATE_WIFI);
         // schon gesenkte Datenrate wird nicht wieder erhöht
-        assert_eq!(params(cfg, true, Some(RATE_MIN), 2).rate, RATE_MIN);
+        assert_eq!(params(cfg, Link { rate: Some(RATE_MIN), ..wifi }, 2).rate, RATE_MIN);
+    }
+
+    /// H.265 bringt die volle Auflösung; streikt es, geht es sofort mit H.264 weiter
+    #[test]
+    fn h265_volle_aufloesung() {
+        let cfg = Config { max_fps: 120, max_size: 3200, h265: true };
+        let (usb, wifi) = (Link::default(), Link { wireless: true, ..Link::default() });
+        let p = params(cfg, usb, 0);
+        assert_eq!((p.h265, p.size, p.rate), (true, 3200, RATE_USB_H265));
+        let p = params(cfg, wifi, 0);
+        assert_eq!((p.h265, p.size, p.rate), (true, WIFI_SIZE, RATE_WIFI));
+        assert_eq!(params(cfg, Link { rate: Some(18_000_000), ..usb }, 0).size, WIFI_SIZE);
+        for p in [params(cfg, usb, 4), params(cfg, Link { only_h264: true, ..usb }, 0)] {
+            assert_eq!((p.h265, p.size, p.rate), (false, H264_SIZE, RATE_USB));
+        }
+        // kleinere Auswahl des Nutzers gilt immer
+        let small = Config { max_size: 1920, ..cfg };
+        assert!([0, 4].iter().all(|f| params(small, usb, *f).size == 1920));
+        // „ohne Grenze“ (0) wird begrenzt, wo es nötig ist
+        assert_eq!(params(Config { max_size: 0, ..cfg }, usb, 4).size, H264_SIZE);
     }
 
     /// Gegenstelle hält die Leitung offen und schickt nichts mehr: Lesen endet trotzdem, wenn die Übertragung vorbei ist

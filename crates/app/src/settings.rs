@@ -11,7 +11,8 @@
 //!   fotos_drehen=an           Fotos/Videos im Querformat quer anzeigen (an/aus)
 //!   protokoll=normal          „ausführlich“ schreibt alles vom AirPlay-Dienst mit (Fehlersuche)
 //!   fenster=x,y,breite        zuletzt benutzte Fensterposition (wird automatisch gespeichert)
-//!   videoformat=h264          h265 = schärferes Bild (braucht die HEVC-Videoerweiterung von Microsoft)
+//!   videoformat=auto          auto = H.265, wenn dieser PC es flüssig abspielt (schärfer und weniger Daten im WLAN; unter
+//!                             Windows nur mit der HEVC-Videoerweiterung von Microsoft), sonst H.264. h264 = immer H.264
 //!   sprache=auto             auto (Windows-Sprache bzw. Sprache aus dem Setup), de oder en
 //!   updates=an               beim Start nach neuen Versionen suchen (GitHub), an/aus
 //!   modell=iPhone18,1         zuletzt verbundenes iPhone (Rahmen passt schon beim Start)
@@ -191,7 +192,7 @@ impl Settings {
 
     /// Inhalt von `einstellungen.txt` auswerten (fehlende oder unbekannte Schlüssel = Standardwerte)
     fn parse(dir: PathBuf, text: &str, fresh: bool) -> Self {
-        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: false, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, vivid: true, setup_done: false };
+        let mut s = Settings { dir, name: "SynqX".into(), size: AUTO_SIZE, fps: 120, pin: true, turn: 90.0, smooth: 1, media_rotate: true, window: None, debug_log: false, volume: 0.8, last_model: None, colors: Vec::new(), updates: true, h265: true, lang: 0, mini_key: MINI_KEY_DEFAULT, mini: None, present_key: PRESENT_KEY_DEFAULT, present_bg: 0, perf_overlay: false, topmost: false, vivid: true, setup_done: false };
         // Bestehende Installation (Datei schon von einer älteren Version gespeichert, die „einrichtung“ noch
         // nicht kannte): keine Einrichtungshilfe mehr. Neue Versionen schreiben immer einrichtung=fertig/offen.
         let mut setup_seen = !fresh && text.contains("lautstaerke=");
@@ -230,7 +231,7 @@ impl Settings {
                 }
                 "lautstaerke" => s.volume = v.parse::<f32>().map(|x| x / 100.0).unwrap_or(0.8).clamp(0.0, 1.0),
                 "protokoll" => s.debug_log = v.to_lowercase().starts_with("ausf"),
-                "videoformat" => s.h265 = v.to_lowercase().replace('.', "").contains("265") || v.eq_ignore_ascii_case("hevc"),
+                "videoformat" => s.h265 = !v.to_lowercase().contains("264"),
                 "sprache" | "language" => {
                     s.lang = match v.to_lowercase().as_str() {
                         "de" | "deutsch" | "german" => 1,
@@ -319,8 +320,8 @@ impl Settings {
         if !self.updates {
             text += "updates=aus\n";
         }
-        if self.h265 {
-            text += "videoformat=h265\n";
+        if !self.h265 {
+            text += "videoformat=h264\n";
         }
         text += match self.lang {
             1 => "sprache=de\n",

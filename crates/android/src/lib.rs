@@ -56,8 +56,10 @@ pub fn find_tools(exe_dir: &Path) -> Option<Tools> {
 pub struct Options {
     pub tools: Tools,
     pub max_fps: u32,
-    /// längste Bildseite in Pixeln (0 = volle Auflösung)
+    /// längste Bildseite in Pixeln (0 = volle Auflösung); mit H.264 höchstens 2304
     pub max_size: u32,
+    /// H.265 benutzen, wenn das Handy es kann (nur, wenn der PC es flüssig dekodiert)
+    pub h265: bool,
 }
 
 type Emit = Arc<dyn Fn(Event) + Send + Sync>;
@@ -136,6 +138,7 @@ struct Phone {
 struct Config {
     max_fps: u32,
     max_size: u32,
+    h265: bool,
 }
 
 /// Gemeinsamer Zustand aller Android-Threads
@@ -160,6 +163,10 @@ struct Ctx {
     infos: Mutex<HashMap<String, Info>>,
     /// Handys, die in dieser Sitzung schon kabellos verbunden waren
     seen_wifi: Mutex<Vec<String>>,
+    /// Handy, dessen letzter Versuch mit H.265 noch kein Bild gebracht hat
+    h265_failed: Mutex<Option<String>>,
+    /// Handys, die nur mit H.264 ein Bild liefern
+    only_h264: Mutex<Vec<String>>,
 }
 
 /// Sperre holen; ein abgestürzter anderer Thread soll Android nicht lahmlegen
@@ -272,13 +279,15 @@ impl Watcher {
             hold: AtomicBool::new(false),
             urgent: AtomicBool::new(false),
             started_server: AtomicBool::new(false),
-            cfg: Mutex::new(Config { max_fps: opts.max_fps, max_size: opts.max_size }),
+            cfg: Mutex::new(Config { max_fps: opts.max_fps, max_size: opts.max_size, h265: opts.h265 }),
             pairing: Mutex::new(Pairing::None),
             active: Mutex::new(None),
             skip: Mutex::new(None),
             notice: Mutex::new(None),
             infos: Mutex::new(HashMap::new()),
             seen_wifi: Mutex::new(vec![]),
+            h265_failed: Mutex::new(None),
+            only_h264: Mutex::new(vec![]),
         });
         let c = ctx.clone();
         let _ = std::thread::Builder::new().name("android".into()).spawn(move || watch(c));
@@ -332,9 +341,9 @@ impl Watcher {
         }
     }
 
-    /// Bildrate und Größe ändern; wirkt sofort, eine laufende Spiegelung geht nahtlos weiter
-    pub fn set_options(&self, max_fps: u32, max_size: u32) {
-        let new = Config { max_fps, max_size };
+    /// Bildrate, Größe und Videoformat ändern; wirkt sofort, eine laufende Spiegelung geht nahtlos weiter
+    pub fn set_options(&self, max_fps: u32, max_size: u32, h265: bool) {
+        let new = Config { max_fps, max_size, h265 };
         let changed = std::mem::replace(&mut *lock(&self.ctx.cfg), new) != new;
         if changed {
             self.ctx.end(None, End::Restart);

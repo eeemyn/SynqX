@@ -24,6 +24,7 @@
  *                         2 = USB-Kabel abgezogen, die Verbindung wird gleich beendet
  *
  * Aufruf:  airplay-bridge --name NAME --data ORDNER [--pin] [--size BxH] [--fps N]
+ *                          [--widths "iPhone18,1=2622;..."]
  *
  * Beendet sich, sobald stdin geschlossen wird (Rust-App beendet).
  */
@@ -60,6 +61,7 @@
 #include "dnssd.h"
 #include "mdnsd/mdnsd.h"
 #include "pin_schutz.h"
+#include "leitung.h"
 
 enum {
     MSG_CLIENT = 1,
@@ -316,13 +318,19 @@ static void cb_video_reset(void *cls, reset_type_t type) {
 /* Angeforderte Bildgröße (--size) */
 static unsigned short size_w = 1920, size_h = 1080;
 
-/* Gemeldete Bildschirmbreite je Gerät. Bei „Auto“ (2160x2160) würde ein iPad quer verkleinert
- * (z. B. 2360 -> 2160 Pixel), darum bekommt es 2752 (größtes iPad). Nicht 2880: Das wäre 4:3 wie
- * manche iPads, und Fotos ließen sich nicht mehr vom ganzen Bildschirm unterscheiden.
- * iPhones behalten die bisherige Größe. */
+/* Längste Bildschirmseite je Modell (--widths), leer = für alle Geräte dieselbe Größe */
+static const char *widths = "";
+
+/* Gemeldete Bildschirmbreite je Gerät. iOS passt sein Bild in die gemeldete Fläche ein: Bei 2160x2160 käme ein
+ * iPhone 17 Pro quer mit 2160 statt 2622 Pixeln an und wäre unscharf. Darum meldet der PC jedem Modell genau
+ * dessen lange Seite. In der Höhe schickt iOS nie mehr als 2160 Zeilen, egal was gemeldet wird (Test 09.12.2026).
+ * Unbekannte (neuere) Modelle bekommen das bisher größte Maß. Es darf nicht genau 4:3 ergeben (2880), sonst ließen
+ * sich Fotos am iPad nicht mehr vom ganzen Bildschirm unterscheiden. */
 static unsigned short display_width(const char *model) {
-    bool ipad = model && !strncmp(model, "iPad", 4);
-    return ipad && size_w == 2160 && size_h == 2160 ? 2752 : size_w;
+    if (!*widths) return size_w;
+    unsigned w = line_width(widths, model);
+    if (!w) w = model && !strncmp(model, "iPad", 4) ? 2752 : model && !strncmp(model, "iPhone", 6) ? 2868 : size_w;
+    return w > size_w ? (unsigned short) w : size_w;
 }
 
 static void cb_report_client(void *cls, char *deviceid, char *model, char *name, bool *admit) {
@@ -362,6 +370,7 @@ static int cb_set_codec_and_size(void *cls, video_codec_t codec, unsigned short 
 }
 
 static void cb_video_process(void *cls, raop_ntp_t *ntp, video_decode_struct *data) {
+    line_thread_priority();
     /* Ankunftszeit (QPC-Uhr) und Aufnahmezeit am iPhone: damit kann die App gleichmäßig anzeigen */
     uint64_t t = now_ns();
     uint64_t r = data->ntp_time_remote;
@@ -446,7 +455,22 @@ static const char *cb_passwd(void *cls, int *len) {
 
 static int log_level = LOGGER_INFO;
 
+/* Das iPhone meldet jede Sekunde, wie es ihm beim Senden geht (Bildrate, Datenrate …). Alle 10 s ins Protokoll:
+ * Bei niedriger Bildrate sieht man so, ob sie vom iPhone, vom WLAN oder vom PC kommt. */
+static void log_client_report(const char *xml) {
+    static uint64_t last = 0;
+    uint64_t now = now_ns();
+    if (last && now - last < 10000000000ull) return;
+    last = now;
+    char line[1500];
+    if (line_report(xml, line, sizeof(line))) logf_("Angaben vom Gerät: %s", line);
+}
+
 static void cb_log(void *cls, int level, const char *msg) {
+    if (msg && !strncmp(msg, "<?xml", 5)) {
+        log_client_report(msg);
+        return;
+    }
     if (level <= log_level) logf_("%s", msg);
     if (msg && !strncmp(msg, "Remote: ", 8)) {
         pthread_mutex_lock(&link_lock);
@@ -612,6 +636,7 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--pin")) pin_enabled = true;
         else if (!strcmp(argv[i], "--h265")) h265_enabled = true;
         else if (!strcmp(argv[i], "--debug")) log_level = LOGGER_DEBUG;
+        else if (!strcmp(argv[i], "--widths") && i + 1 < argc) widths = argv[++i];
         else if (!strcmp(argv[i], "--fps") && i + 1 < argc) fps = (unsigned short) atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             unsigned w = 0, h = 0;
@@ -628,6 +653,7 @@ int main(int argc, char *argv[]) {
     mkdir(data_dir, 0700);
 #endif
     setvbuf(stdout, NULL, _IOFBF, 1 << 20);
+    line_process_priority(logf_);
     snprintf(reg_file, sizeof(reg_file), "%s/gekoppelte_iphones.txt", data_dir);
 
     char mac[18];
@@ -689,6 +715,7 @@ int main(int argc, char *argv[]) {
     raop_set_plist(raop, "height", height);
     raop_set_plist(raop, "refreshRate", fps);
     raop_set_plist(raop, "maxFPS", fps);
+    raop_set_plist(raop, "clientFPSdata", 1); /* Messwerte vom iPhone, siehe log_client_report */
     if (pin_enabled) raop_set_plist(raop, "pin", 10000 + load_or_create_pin()); /* feste PIN */
 
     unsigned short tcp[3] = { 0, 0, 0 }, udp[3] = { 0, 0, 0 };
