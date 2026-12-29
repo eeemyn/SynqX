@@ -18,9 +18,7 @@
 mod absturz;
 mod anim;
 mod bericht;
-mod dreh;
 mod drehung;
-mod drehtest;
 mod farbe;
 mod kabel;
 mod leistung;
@@ -865,8 +863,8 @@ pub struct App {
     stat_frames: u32,
     stat_gap: f32,
     stat_last: Option<Instant>,
-    verkleinerer: dreh::Verkleinerer,
-    drehtest: drehtest::Drehtest,
+    /// zuletzt von `resize_window_centered` gesetzte Fenstergröße
+    own_size: (i32, i32),
     /// Handygröße beim Drehen (begrenzt auf den Bildschirm, danach wieder wie gewünscht)
     rot_size: anim::DrehGroesse,
     paused: bool,
@@ -1145,8 +1143,7 @@ impl App {
             stat_frames: 0,
             stat_gap: 0.0,
             stat_last: None,
-            verkleinerer: Default::default(),
-            drehtest: Default::default(),
+            own_size: (0, 0),
             rot_size: Default::default(),
             paused: false,
             fullscreen: false,
@@ -1396,7 +1393,7 @@ impl App {
         match Gfx::new(self.hwnd, w, h, self.gfx.software) {
             Ok(g) => {
                 self.gfx = g;
-                self.verkleinerer = Default::default();
+                self.vorbild = None;
                 self.color_failed = false;
                 // vorbereitetes Ausblenden gehört zum alten Gerät; hatte die Fensterprozedur schon ausgeblendet,
                 // gilt das Fenster als unsichtbar (wird gleich wieder eingeblendet)
@@ -1818,6 +1815,7 @@ impl App {
         let (x, y) = ((rc.left + rc.right - w) / 2, (rc.top + rc.bottom - h) / 2);
         // Erst fertig zeichnen, dann Bild und Fenster direkt nacheinander gleich nach einem Bildwechsel übergeben:
         // Beides erscheint zusammen. Sonst springt das Handy für einen Augenblick an die alte Stelle im neuen Fenster.
+        self.own_size = (w, h);
         self.gfx.resize(w as u32, h as u32)?;
         self.paint()?;
         let _ = DwmFlush();
@@ -2125,22 +2123,6 @@ impl App {
                 }
                 VK_SPACE => self.toggle_pause()?,
                 VK_F11 => self.toggle_fullscreen()?,
-                VK_F7 => {
-                    self.drehtest.gesamt = true;
-                    self.show_toast("Drehtest: Aufnahme läuft, jetzt drehen".into());
-                }
-                VK_F8 => {
-                    // TESTFASSUNG: dem Gerät sagen, dass wir Drehungen selbst anzeigen können
-                    let b = std::env::var_os("SYNQX_DREHTEST_B").is_none();
-                    if b {
-                        std::env::set_var("SYNQX_DREHTEST_B", "1");
-                    } else {
-                        std::env::remove_var("SYNQX_DREHTEST_B");
-                    }
-                    self.on_disconnected();
-                    self.start_bridge();
-                    self.show_toast(if b { "Drehtest: Teil B".into() } else { "Drehtest: Teil A".into() });
-                }
                 VK_ESCAPE if self.fullscreen => self.toggle_fullscreen()?,
                 _ => {}
             },
@@ -2160,13 +2142,12 @@ impl App {
                     // Größe vom Benutzer geändert: Handybreite aus Fenstergröße ableiten.
                     let mut rc = RECT::default();
                     GetClientRect(self.hwnd, &mut rc)?;
-                    self.phone_w = Layout::phone_w_from_window(
-                        self.scale,
-                        (rc.right - rc.left) as f32,
-                        (rc.bottom - rc.top) as f32,
-                        self.shape.ratio(),
-                        self.landscape,
-                    );
+                    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+                    // selbst gesetzt: Zurückrechnen aus ganzen Pixeln ließe das Handy mit jeder Drehung etwas wachsen
+                    if self.own_size != (w, h) {
+                        self.own_size = (0, 0);
+                        self.phone_w = Layout::phone_w_from_window(self.scale, w as f32, h as f32, self.shape.ratio(), self.landscape);
+                    }
                 }
                 self.apply_pending_resize()?;
             }
@@ -3744,6 +3725,7 @@ impl App {
         self.media_mode = false;
         self.manual_rot = false;
         self.lage = None;
+        self.vorbild = None;
         self.connected = false;
         self.audio_session = false;
         self.client_name = None;
@@ -4212,22 +4194,6 @@ impl App {
             self.video = Some(Video { bitmap: bitmap.clone(), raw: bitmap, p3: f.p3, texture: f.texture.clone(), width: f.width, height: f.height });
         }
         self.update_colors();
-        // TESTFASSUNG: Drehung aufzeichnen
-        if let Some(raw) = self.video.as_ref().map(|v| v.raw.clone()) {
-            match self.verkleinerer.abbild(&self.gfx.dc, &raw, f.width, f.height, 96) {
-                Ok(a) => {
-                    if self.drehtest.bild(f.width, f.height, self.net_last, &a) {
-                        let r = self.drehtest.speichern(&self.settings.dir.join("airplay.log"));
-                        let n = self.drehtest.anzahl;
-                        self.show_toast(match r {
-                            Ok(()) => format!("Drehtest: Aufnahme {n} gespeichert"),
-                            Err(e) => format!("Drehtest: {e}"),
-                        });
-                    }
-                }
-                Err(e) => self.settings.log(&format!("Drehtest: {e}")),
-            }
-        }
         // Lage und Form aus dem Bild ableiten.
         // Nur ein Hochformat-Bild verrät die echte Bildschirmform des iPhones. Ein Querformat-Bild
         // zählt nur dann als „Handy gedreht“, wenn es dieselbe Form hat. Andere Querformate

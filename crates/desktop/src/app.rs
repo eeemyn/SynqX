@@ -1895,6 +1895,7 @@ impl App {
         self.media_mode = false;
         self.manual_rot = false;
         self.lage = None;
+        self.vorbild = None;
         self.connected = false;
         self.audio_session = false;
         self.client_name = None;

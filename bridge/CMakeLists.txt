@@ -53,7 +53,7 @@ endif()
 foreach(f httpd_set_connection_type pairing_session_handshake pairing_session_finish pairing_session_destroy
           srp_new_user srp_validate_proof srp_confirm_pair_setup
           byteutils_get_int byteutils_get_int_be byteutils_get_short_be mirror_buffer_decrypt
-          raop_ntp_stop raop_ntp_destroy plist_dict_set_item plist_from_bin ${TIMEDWAIT})
+          raop_ntp_stop raop_ntp_destroy ${TIMEDWAIT})
   target_link_options(airplay-bridge PRIVATE -Wl,--wrap=${f})
 endforeach()
 if(WIN32)
