@@ -19,6 +19,7 @@ mod absturz;
 mod anim;
 mod bericht;
 mod farbe;
+mod glanz;
 mod kabel;
 mod leistung;
 mod modelle;
@@ -4645,11 +4646,11 @@ fn model_shape(id: &str, settings: &Settings, aspect: f32) -> Shape {
                 .and_then(|name| m.farben.iter().find(|f| f.name == name))
                 .or(m.farben.first())
                 .copied();
-            Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color }
+            Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), android: None, inner: false, color }
         }
         None => {
             let style = Style::from_model(id);
-            Shape { style, aspect: modelle::start_form(style, aspect), model: None, inner: false, color: None }
+            Shape { style, aspect: modelle::start_form(style, aspect), model: None, android: modelle::Android::aus_kennung(id), inner: false, color: None }
         }
     }
 }

@@ -409,7 +409,7 @@ fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, 
             video.limit = None;
             if !*shown {
                 *shown = true;
-                (ctx.emit)(Event::Client { model: "Android".into(), name: name.to_string(), device_id: phone.serial.clone() });
+                (ctx.emit)(Event::Client { model: phone.info.model.clone(), name: name.to_string(), device_id: phone.serial.clone() });
                 (ctx.emit)(Event::Connected);
                 let px = |v: u32| v.min(u16::MAX as u32) as u16;
                 (ctx.emit)(Event::Codec { h265: false, width: px(size.0), height: px(size.1) });

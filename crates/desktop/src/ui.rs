@@ -8,10 +8,10 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::emath::Rot2;
-use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape as EShape, Stroke, TextureId, Vec2};
+use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape as EShape, Stroke, TextureHandle, TextureId, Vec2};
 
-use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell, Seite};
-use crate::rahmen;
+use crate::modelle::{Android, Anzeige, Farbe, Geo, Kamera, Modell};
+use crate::{glanz, rahmen};
 use airplay::lang::tr;
 
 pub const MARGIN: f32 = 28.0; // Platz für den Schatten
@@ -66,11 +66,11 @@ impl Style {
 
     fn fallback_geo(self) -> Geo {
         match self {
-            Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.0074),
-            Style::Android => Geo::even(0.028, 0.0, 0.12, (0.12 - 0.028) / 0.944, 0.0095),
-            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0039),
-            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0039),
-            _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0098),
+            Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.0134),
+            Style::Android => Android::STANDARD.geo(),
+            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0064),
+            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0056),
+            _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0161),
         }
     }
 }
@@ -82,13 +82,15 @@ pub struct Shape {
     /// Bildschirm Höhe/Breite im Hochformat
     pub aspect: f32,
     pub model: Option<&'static Modell>,
+    /// was ein Android-Gerät über seine Form verrät
+    pub android: Option<Android>,
     /// faltbares iPhone aufgeklappt (Innenbildschirm)
     pub inner: bool,
     pub color: Option<Farbe>,
 }
 
 impl Shape {
-    pub const DEFAULT: Shape = Shape { style: Style::Generic, aspect: 2.167, model: None, inner: false, color: None };
+    pub const DEFAULT: Shape = Shape { style: Style::Generic, aspect: 2.167, model: None, android: None, inner: false, color: None };
 
     pub fn display(&self) -> Option<Anzeige> {
         let m = self.model?;
@@ -96,7 +98,21 @@ impl Shape {
     }
 
     pub fn geo(&self) -> Geo {
-        self.display().map(|d| d.geo()).unwrap_or_else(|| self.style.fallback_geo())
+        match (self.display(), self.android) {
+            (Some(d), _) => d.geo(),
+            (None, Some(a)) => a.geo(),
+            (None, None) => self.style.fallback_geo(),
+        }
+    }
+
+    /// Gehäusebreite in mm (hochkant)
+    pub fn breite_mm(&self) -> f32 {
+        match (self.display(), self.style) {
+            (Some(d), _) => d.w,
+            (None, Style::Android) => self.android.unwrap_or(Android::STANDARD).gehaeuse(),
+            (None, s) if s.is_ipad() => 178.5,
+            _ => 71.5,
+        }
     }
 
     /// Gehäuse Höhe/Breite
@@ -557,15 +573,6 @@ fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// Gehäusefarbe heller/dunkler (Glanzkante, Tasten)
-fn shade(c: u32, k: f32) -> Color32 {
-    let f = |v: u32| {
-        let v = (v & 0xff) as f32;
-        (if k > 1.0 { v + (255.0 - v) * (k - 1.0) } else { v * k }).clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgb(f(c >> 16), f(c >> 8), f(c))
-}
-
 fn with_alpha(c: Color32, a: f32) -> Color32 {
     let [r, g, b, al] = c.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(r, g, b, (al as f32 * a.clamp(0.0, 1.0)) as u8)
@@ -624,11 +631,12 @@ fn umriss_points((r, rl, rr): (rahmen::R, f32, f32), px: f32) -> Vec<Pos2> {
     pts
 }
 
-/// Kameralinse: dunkler Ring, bläuliches Glas, kleiner Lichtpunkt
-fn linse(m: &mut Mesh, c: Pos2, r: f32, feather: f32) {
-    fill_convex(m, &circle_points(c, r), feather, &|_| hex(0x10131b, 1.0), None);
-    fill_convex(m, &circle_points(c, r * 0.62), feather, &|_| hex(0x1b2440, 1.0), None);
-    fill_convex(m, &circle_points(c - vec2(r, r) * 0.2, r * 0.2), feather, &|_| hex(0x6f86c9, 0.75), None);
+/// Kameralinse, der Lichtpunkt sitzt immer oben (`winkel` = Drehung des Geräts)
+fn linse(m: &mut Mesh, c: Pos2, r: f32, feather: f32, winkel: f32) {
+    let auf = vec2(glanz::oben(winkel).0, glanz::oben(winkel).1);
+    for (dy, k, f, a) in glanz::LINSE {
+        fill_convex(m, &circle_points(c - auf * dy * r, r * k), feather, &|_| hex(f, a), None);
+    }
 }
 
 fn circle_points(c: Pos2, r: f32) -> Vec<Pos2> {
@@ -763,141 +771,55 @@ fn wait_color(r: Rect, p: Pos2, a: f32) -> Color32 {
 // Zeichnen
 // ---------------------------------------------------------------------------
 
-/// Gerät ohne Bildschirminhalt (hochkant): Schatten, Tasten, Metallkante, Glasfront. Aufbau wie `draw_rahmen` unter Windows.
-fn rahmen_mesh(l: &Layout, turn: f32, k: &rahmen::Masse, rim_c: u32, front_c: u32, px: f32) -> Mesh {
-    let mut mesh = Mesh::default();
-    let m = &mut mesh;
+thread_local! {
+    /// fertige Rahmenbilder als Texturen
+    static RAHMEN: std::cell::RefCell<glanz::Speicher<TextureHandle>> = const { std::cell::RefCell::new(glanz::Speicher::neu()) };
+}
+
+/// Gerät ohne Bildschirminhalt: Schatten, Tasten, Metallkante, Glasfront als fertiges Bild (siehe glanz.rs).
+/// Aufbau wie `draw_rahmen` unter Windows. `px` = Größe eines Bildschirmpixels in Punkten.
+fn rahmen_mesh(ctx: &egui::Context, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32, px: f32) -> Vec<Mesh> {
     let style = l.shape.style;
-    let (x0, y0, x1, y1) = k.body;
-    let anzeige = l.shape.display();
-    let mm = l.phone_w / anzeige.map(|d| d.w).unwrap_or(if style.is_ipad() { 178.5 } else { 71.5 });
-    // feine Linien: ganze Bildschirmpixel, ungefähr ein Punkt breit
-    let fein = (1.0 / px).floor().max(1.0) * px;
-    let voll = |m: &mut Mesh, r: Rect, rad: f32, c: Color32| fill_convex(m, &rr_points(r, rad, rad), px, &|_| c, None);
-    let block = |m: &mut Mesh, r: Rect, c: Color32| fill_convex(m, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], px * 0.5, &|_| c, None);
-    // Farbverlauf von oben nach unten durch gleichmäßig verteilte Stufen
-    let verlauf = |stufen: [Color32; 4]| {
-        move |p: Pos2| {
-            let t = ((p.y - y0) / (y1 - y0).max(1.0)).clamp(0.0, 1.0) * 3.0;
-            let i = (t as usize).min(2);
-            stufen[i].lerp_to_gamma(stufen[i + 1], t - i as f32)
-        }
+    let mm = l.phone_w / l.shape.breite_mm();
+    let geraet = glanz::Geraet {
+        style,
+        modell: l.shape.model,
+        android: l.shape.android,
+        innen: l.shape.inner,
+        rand: rim_c,
+        front: front_c,
     };
-
-    // weicher Schatten
-    for i in 0..14 {
-        let e = i as f32 * 1.7;
-        let a = 0.05 * (1.0 - i as f32 / 14.0).powi(2);
-        let ((sl, st, sr, sb), rl, rr) = k.innen(-e);
-        fill_convex(m, &umriss_points(((sl, st + 6.0, sr, sb + 6.0), rl, rr), px), px * 3.0, &|_| rgba(0.0, 0.0, 0.0, a), None);
-    }
-
-    // Tasten an ihren echten Stellen. Aufgeklapptes iPhone Duo: liegen am anderen Teil, hier nicht gezeichnet.
-    let duo_innen = l.shape.inner && l.shape.model.is_some_and(|m| m.innen.is_some());
-    let tasten = match l.shape.model {
-        _ if duo_innen => vec![],
-        Some(m) => m.tasten(),
-        None => crate::modelle::tasten_ohne_modell(style, l.phone_w / mm, l.phone_h / mm),
+    let k = k.mal(1.0 / px);
+    let laden = |b: glanz::Bild| -> Result<TextureHandle, std::convert::Infallible> {
+        let img = egui::ColorImage::from_rgba_premultiplied([b.w, b.h], &b.punkte);
+        Ok(ctx.load_texture("rahmen", img, egui::TextureOptions::LINEAR))
     };
-    for t in tasten.iter().filter(|t| !t.buendig) {
-        let (tl, to, tr, tb) = k.taste(t, mm, px);
-        let r = (mm * 0.3).min(tr - tl).min(tb - to);
-        voll(m, r4(tl, to, tr, tb), r, shade(rim_c, 0.66));
-        let innen = match t.seite {
-            Seite::Links => r4(tl + fein, to + fein, tr, tb - fein),
-            Seite::Rechts => r4(tl, to + fein, tr - fein, tb - fein),
-            Seite::Oben => r4(tl + fein, to + fein, tr - fein, tb),
-        };
-        voll(m, innen, (r - fein).max(0.0), shade(rim_c, 1.06));
-    }
-
-    // Metallkante: dunkle Kontur, Lichtkante, Gehäusefarbe bis zum Glas
-    let e = k.rim;
-    let metall = |h: f32| verlauf([shade(rim_c, h * 1.08), shade(rim_c, h), shade(rim_c, h * 0.94), shade(rim_c, h)]);
-    fill_convex(m, &umriss_points(k.innen(0.0), px), px, &|_| shade(rim_c, 0.66), None);
-    let kontur = fein.min(((e / px * 0.34).round() * px).max(px));
-    if e >= 3.0 * px {
-        fill_convex(m, &umriss_points(k.innen(kontur), px), px, &metall(1.22), None);
-        fill_convex(m, &umriss_points(k.innen((kontur + fein).min(e - px)), px), px, &metall(1.0), None);
-    } else {
-        fill_convex(m, &umriss_points(k.innen(kontur), px), px, &metall(1.06), None);
-    }
-    let auf = |v: f32| (v / px).round() * px;
-    // Antennenstreifen
-    if l.shape.model.is_some_and(|m| m.innen.is_none()) && matches!(style, Style::DynamicIsland | Style::Notch) {
-        let (a, b) = (auf(mm * 16.0), auf(mm * 1.2).max(px));
-        for y in [y0 + a, y1 - a - b] {
-            block(m, r4(x0, y, x0 + e, y + b), shade(rim_c, 0.66));
-            block(m, r4(x1 - e, y, x1, y + b), shade(rim_c, 0.66));
-        }
-    }
-    // Bündige Taste (Kamerasteuerung): schmale Vertiefung in der Kante
-    for t in tasten.iter().filter(|t| t.buendig) {
-        let (tl, to, tr, tb) = k.taste(t, mm, px);
-        voll(m, r4(tl, to, tr, tb), (tr - tl) / 2.0, shade(rim_c, 0.55));
-    }
-
-    // Glasfront. Scharnier: Metallleiste links sichtbar lassen, das Glas beginnt erst rechts davon.
-    let spine = auf(k.hinge * 0.8);
-    let glas = |d: f32| {
-        let ((gl, gt, gr, gb), rl, rr) = k.innen(e + d);
-        umriss_points(((gl + spine, gt, gr, gb), rl, rr), px)
+    let mitte = pos2(l.cx, l.cy);
+    let bild = |f: &glanz::Fertig<TextureHandle>, deckkraft: f32, tiefer: f32| {
+        let (x0, y0, x1, y1) = f.lage(&k);
+        let mut m = Mesh::with_texture(f.bild.id());
+        let ganz = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        m.add_rect_with_uv(r4(x0 * px, y0 * px, x1 * px, y1 * px), ganz, Color32::WHITE.gamma_multiply(deckkraft));
+        m.rotate(Rot2::from_angle(st.angle.to_radians()), mitte);
+        m.translate(vec2(0.0, tiefer));
+        m
     };
-    let hell = front_c != 0x000000;
-    let saum = if hell { 0x9a9a98 } else { 0x3c3e44 };
-    fill_convex(m, &glas(0.0), px, &verlauf([hex(saum, 1.0), shade(saum, 0.72), shade(saum, 0.68), shade(saum, 0.8)]), None);
-    fill_convex(m, &glas(fein), px, &|_| hex(front_c, 1.0), None);
-
-    if k.hinge > 0.0 {
-        let fx = auf(x0 + e + spine * 0.45);
-        block(m, r4(fx, y0 + k.body_rh.max(e), fx + fein, y1 - k.body_rh.max(e)), shade(rim_c, 0.62));
-    }
-    if l.shape.inner {
-        for x in [x0, x1 - e] {
-            block(m, r4(x, l.cy - fein, x + e, l.cy + fein), shade(rim_c, 0.6));
+    let (erst, dann) = glanz::mischung(st.angle);
+    let still = dann.is_none();
+    RAHMEN.with(|sp| {
+        let mut sp = sp.borrow_mut();
+        let mut v = vec![];
+        // Der Schatten fällt auf dem Monitor immer nach unten, auch bei gedrehtem Gerät
+        let Ok(f) = sp.schatten(&k, 1.0 / px, still, laden);
+        v.push(bild(&f, 1.0, 6.0));
+        let Ok(f) = sp.geraet(&k, mm / px, &geraet, erst, still, laden);
+        v.push(bild(&f, 1.0, 0.0));
+        if let Some((viertel, deckkraft)) = dann {
+            let Ok(f) = sp.geraet(&k, mm / px, &geraet, viertel, false, laden);
+            v.push(bild(&f, deckkraft, 0.0));
         }
-    }
-
-    let grau = hex(if hell { 0xc4c4c2 } else { 0x2b2d31 }, 1.0);
-    let knopf = |m: &mut Mesh, r: f32, y: f32| {
-        let mulde = hex(if hell { 0xf7f7f5 } else { 0x08090a }, 1.0);
-        fill_convex(m, &circle_points(pos2(l.cx, y), r), px, &|_| grau, None);
-        fill_convex(m, &circle_points(pos2(l.cx, y), r - (mm * 0.35).max(fein)), px, &|_| mulde, None);
-    };
-    let mitte_rand = (k.side + k.chin) / 2.0;
-    match style {
-        Style::IPadHome => {
-            knopf(m, mm * 5.5, y1 - mitte_rand);
-            linse(m, pos2(l.cx, y0 + mitte_rand), mm * 1.3, px);
-        }
-        Style::HomeButton => {
-            knopf(m, (mm * 5.45).min(mitte_rand * 0.8), y1 - mitte_rand);
-            let ty = y0 + mitte_rand;
-            voll(m, Rect::from_center_size(pos2(l.cx, ty), vec2(mm * 9.8, mm * 1.2)), mm * 0.6, grau);
-            linse(m, pos2(l.cx - mm * 9.6, ty), mm * 1.1, px);
-        }
-        Style::DynamicIsland | Style::Notch if anzeige.is_some() && !l.shape.inner => {
-            // Hörer: schmaler Schlitz zwischen Metall und Glas (ältere Notch-Modelle: in der Notch)
-            let notch_neu = l.shape.model.is_some_and(|m| m.schmale_notch());
-            if style == Style::DynamicIsland || notch_neu {
-                let (w, h) = if notch_neu { (mm * 11.7, mm * 1.0) } else { (mm * 14.0, mm * 0.45) };
-                let t = y0 + e + fein;
-                let h = auf(h).max(px).min(k.side - e - fein);
-                voll(m, r4(l.cx - w / 2.0, t, l.cx + w / 2.0, t + h), h / 2.0, hex(0x1d1e21, 1.0));
-            }
-        }
-        _ => {}
-    }
-    if let (Some(Kamera::Rahmen { laengs }), false) = (anzeige.map(|d| d.kamera), style == Style::IPadHome) {
-        // Linse im Rand. An der langen Seite liegt sie quer immer oben, egal wie herum gedreht wird.
-        let c = match (laengs, turn > 0.0) {
-            (false, _) => pos2(l.cx, y0 + k.side / 2.0),
-            (true, true) => pos2(x0 + k.side / 2.0, l.cy),
-            (true, false) => pos2(x1 - k.side / 2.0, l.cy),
-        };
-        linse(m, c, mm * 1.3, px);
-    }
-    mesh
+        v
+    })
 }
 
 pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
@@ -919,7 +841,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     let style = l.shape.style;
     let pw = l.phone_w;
     let farbe = l.shape.color;
-    let rim_c = farbe.map(|f| f.rand).unwrap_or(if style == Style::Generic { 0x2a2c30 } else { 0x1c1d20 });
+    let rim_c = farbe.map(|f| f.rand).unwrap_or(0x4a4c52);
     let front_c = farbe.map(|f| f.front).unwrap_or(0x000000);
 
     if l.present {
@@ -944,11 +866,11 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     };
     // ---- Rahmen (im Hochformat gebaut, dann um `angle` gedreht) ----
     if framed {
-        let mut m = rahmen_mesh(l, st.turn, &ma, rim_c, front_c, feather);
-        m.rotate(Rot2::from_angle(st.angle.to_radians()), center);
-        scale_mesh(&mut m, k_intro, center);
-        fade_mesh(&mut m, fade);
-        p.add(EShape::mesh(m));
+        for mut m in rahmen_mesh(p.ctx(), l, st, &ma, rim_c, front_c, feather) {
+            scale_mesh(&mut m, k_intro, center);
+            fade_mesh(&mut m, fade);
+            p.add(EShape::mesh(m));
+        }
     }
 
     // ---- Bildschirm-Inhalt: in Ziel-Lage, um (angle − target) gedreht ----
@@ -1043,7 +965,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         let mut m = Mesh::default();
         let top = l.cy - sh / 2.0;
         let kamera = l.shape.display().map(|d| d.kamera).unwrap_or(Kamera::Stil);
-        let mm = l.shape.display().map(|d| pw / d.w).unwrap_or(pw / 71.5);
+        let mm = pw / l.shape.breite_mm();
         if l.shape.inner && st.video.is_none() {
             let r = r4(l.cx - sw / 2.0, l.cy - 0.5, l.cx + sw / 2.0, l.cy + 0.5);
             fill_convex(&mut m, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], feather * 0.5, &|_| rgba(1.0, 1.0, 1.0, 0.07), None);
@@ -1055,7 +977,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let r = d * mm / 2.0;
                 let c = pos2(l.cx - sw / 2.0 + x * sw, top + y * sh);
                 fill_convex(&mut m, &circle_points(c, r), feather, &|_| Color32::BLACK, None);
-                linse(&mut m, c, r * 0.55, feather);
+                linse(&mut m, c, r * 0.55, feather, st.angle);
             }
             (_, Style::DynamicIsland) if st.video.is_none() => {
                 // echte Größe und Lage, unabhängig von der Gehäusebreite
@@ -1063,25 +985,25 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let (iw, ih, y) = (mm * iw, mm * ih, ma.body.1 + mm * im);
                 let r = Rect::from_center_size(pos2(l.cx, y), vec2(iw, ih));
                 fill_convex(&mut m, &rr_points(r, ih / 2.0, ih / 2.0), feather, &|_| Color32::BLACK, None);
-                linse(&mut m, pos2(l.cx + iw / 2.0 - ih / 2.0, y), ih * 0.27, feather);
+                linse(&mut m, pos2(l.cx + iw / 2.0 - ih / 2.0, y), ih * 0.27, feather, st.angle);
             }
             (_, Style::Android) if st.video.is_none() => {
                 let r = sw * 0.024;
                 let c = pos2(l.cx, top + sw * 0.045);
                 fill_convex(&mut m, &circle_points(c, r), feather, &|_| Color32::BLACK, None);
-                linse(&mut m, c, r * 0.6, feather);
+                linse(&mut m, c, r * 0.6, feather, st.angle);
             }
             (_, Style::Notch) => {
                 let (w_mm, h_mm) = l.shape.model.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
                 notch(&mut m, l.cx, top, w_mm * mm, h_mm * mm, feather);
                 let y = top + h_mm * mm * 0.42;
                 if l.shape.model.is_some_and(|m| m.schmale_notch()) {
-                    linse(&mut m, pos2(l.cx - mm * 8.0, y), mm * 1.3, feather);
+                    linse(&mut m, pos2(l.cx - mm * 8.0, y), mm * 1.3, feather, st.angle);
                 } else {
                     // Hörer in der Notch, Kamera rechts daneben
                     let r = Rect::from_center_size(pos2(l.cx, y), vec2(mm * 9.2, mm * 1.2));
                     fill_convex(&mut m, &rr_points(r, mm * 0.6, mm * 0.6), feather, &|_| hex(0x1d1e21, 1.0), None);
-                    linse(&mut m, pos2(l.cx + mm * 8.6, y), mm * 1.3, feather);
+                    linse(&mut m, pos2(l.cx + mm * 8.6, y), mm * 1.3, feather, st.angle);
                 }
             }
             _ => {}
@@ -1797,7 +1719,7 @@ mod tests {
     #[test]
     fn duo_bildschirm_passt_in_den_rahmen() {
         let m = crate::modelle::finden("iPhone19,4").unwrap();
-        let s = Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color: None };
+        let s = Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), android: None, inner: false, color: None };
         let (w, h) = Layout::window_size(300.0, s.ratio(), false);
         let l = Layout::new(w, h, 300.0, s, false, false, false);
         let sr = l.screen_rect();

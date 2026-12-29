@@ -1,5 +1,24 @@
 # Changelog / Änderungen
 
+## 2.2.0
+**English**
+- **Device frames that look real.** The metal edge now reflects light like the real thing: satin aluminum, brushed
+  titanium or polished steel, depending on the model. The glass has a rounded edge, buttons are curved, and antenna lines,
+  earpiece and camera look like on the device. For every iPhone, iPad, the iPhone Duo and Android phones.
+- **The light always comes from above,** also in landscape: reflections and shadow move along while the device turns.
+- **Android phones get their own shape.** SynqX asks the phone for its corner radius and size (Android 12 or newer) and
+  puts the buttons where they are on most phones, or on a Google Pixel.
+- Drawing the frame takes less work while mirroring: it is calculated once and then only shown.
+
+**Deutsch**
+- **Geräterahmen, die echt aussehen.** Die Metallkante spiegelt Licht jetzt wie beim echten Gerät: seidenmattes
+  Aluminium, gebürstetes Titan oder polierter Stahl, je nach Modell. Das Glas hat eine gerundete Kante, die Tasten sind
+  gewölbt, Antennenstreifen, Hörer und Kamera sehen aus wie am Gerät. Für alle iPhones, iPads, das iPhone Duo und Android.
+- **Das Licht kommt immer von oben,** auch im Querformat: Lichtreflexe und Schatten wandern beim Drehen mit.
+- **Android-Handys bekommen ihre eigene Form.** SynqX fragt das Handy nach Eckradius und Größe (ab Android 12) und setzt
+  die Tasten dorthin, wo sie bei den meisten Handys bzw. beim Google Pixel sitzen.
+- Der Rahmen kostet beim Spiegeln weniger Rechenzeit: Er wird einmal berechnet und dann nur noch gezeigt.
+
 ## 2.1.0
 **English**
 - **The PIN now really protects.** Before, a manipulated device on the same network could skip the PIN and show its
