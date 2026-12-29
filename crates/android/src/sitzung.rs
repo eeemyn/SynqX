@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use airplay::lang::tr;
 
+use crate::lage::Lage;
 use crate::ton::Resampler;
 use crate::{adb, list_devices, lock, Active, Config, Ctx, End, Event, Phone, DEVICE_JAR, SERVER_VERSION};
 
@@ -109,6 +110,11 @@ impl Stall<'_> {
 /// Err = kam gar nicht erst zustande. `fails`: bisherige Fehlversuche mit diesem Handy.
 pub(crate) fn mirror(ctx: &Ctx, first: Phone, fails: u32) -> io::Result<()> {
     *lock(&ctx.active) = Some(Active { id: first.info.id.clone(), run: 0, end: None });
+    // Hat in genau diesem Moment ein iPhone angefangen, lief `Android::hold` noch ins Leere: warten statt mitspiegeln
+    if ctx.hold.load(Ordering::SeqCst) {
+        *lock(&ctx.active) = None;
+        return Ok(());
+    }
     let stall = Stall { ctx, on: Mutex::new(false) };
     let mut shown = None;
     let res = keep_going(ctx, first, fails, &stall, &mut shown);
@@ -274,7 +280,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut Opti
     adb::push(serial, &jar, DEVICE_JAR, Duration::from_secs(10)).map_err(|e| step("Übertragen aufs Handy", e))?;
     let scid = crate::random() as u32 & 0x7fff_ffff;
     let cmd = format!(
-        "shell:CLASSPATH={DEVICE_JAR} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} scid={scid:08x} log_level=info \
+        "shell:CLASSPATH={DEVICE_JAR} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} scid={scid:08x} log_level=verbose \
          tunnel_forward=true control=false video_codec={} audio={} audio_codec=raw max_fps={} max_size={} video_bit_rate={} stay_awake={}",
         if p.h265 { "h265" } else { "h264" }, p.audio, p.fps, p.size, p.rate, p.stay_awake
     );
@@ -282,14 +288,15 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut Opti
     // Ausgabe des Servers protokollieren; ihr Ende heißt: Server beendet
     let exited = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
+    let lage = Lage::neu(ctx.emit.clone());
     {
-        let (out, exited, log, done) = (server.try_clone()?, exited.clone(), ctx.log.clone(), done.clone());
+        let (out, exited, log, done, lage) = (server.try_clone()?, exited.clone(), ctx.log.clone(), done.clone(), lage.clone());
         std::thread::Builder::new().name("android-log".into()).spawn(move || {
             let over = || done.load(Ordering::SeqCst);
             let Ok(out) = Line::new(out, &over, None) else { return };
             for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
                 let line = String::from_utf8_lossy(&line);
-                if !line.trim().is_empty() {
+                if !line.trim().is_empty() && !lage.zeile(&line) {
                     log(&format!("[scrcpy] {}", line.trim()));
                 }
             }
@@ -304,6 +311,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut Opti
             return Err(step("Weiterleitung", e));
         }
     };
+    lage.erfragen(serial);
     let _cleanup = Cleanup { serial, port, server, done: done.clone() };
     let bytes = AtomicU64::new(0);
     let gone = || ctx.stopped() || lock(&ctx.active).as_ref().is_none_or(|a| a.end.is_some());
@@ -361,7 +369,7 @@ fn session(ctx: &Ctx, phone: &Phone, p: &Params, stall: &Stall, shown: &mut Opti
             sc.spawn(move || audio_loop(ctx, a, bytes));
         }
         sc.spawn(|| guard(ctx, phone, run, bytes, &done, stall));
-        let res = video_loop(ctx, &mut video, phone, &name, run, h265, p.rate, bytes, stall, shown);
+        let res = video_loop(ctx, &mut video, phone, &name, run, h265, p.rate, bytes, stall, shown, &lage);
         // Wächter und Ton-Thread beenden, bevor es weitergeht
         done.store(true, Ordering::SeqCst);
         res
@@ -416,7 +424,7 @@ impl Read for Line<'_> {
 
 /// Bild lesen, bis die Leitung zu ist
 #[allow(clippy::too_many_arguments)]
-fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, h265: bool, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut Option<bool>) -> io::Result<bool> {
+fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, h265: bool, rate: u32, bytes: &AtomicU64, stall: &Stall, shown: &mut Option<bool>, lage: &Lage) -> io::Result<bool> {
     let mut frames = false;
     let mut size = (0u32, 0u32);
     let mut config: Option<Vec<u8>> = None;
@@ -462,7 +470,7 @@ fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, 
                 lock(&ctx.only_h264).push(id.clone());
             }
             if shown.is_none() {
-                (ctx.emit)(Event::Client { model: "Android".into(), name: name.to_string(), device_id: phone.serial.clone() });
+                (ctx.emit)(Event::Client { model: phone.info.model.clone(), name: name.to_string(), device_id: phone.serial.clone() });
                 (ctx.emit)(Event::Connected);
             }
             // auch beim Wiederverbinden melden, wenn sich das Format geändert hat (neuer Decoder nötig)
@@ -470,6 +478,7 @@ fn video_loop(ctx: &Ctx, video: &mut Line, phone: &Phone, name: &str, run: u64, 
                 let px = |v: u32| v.min(u16::MAX as u32) as u16;
                 (ctx.emit)(Event::Codec { h265, width: px(size.0), height: px(size.1) });
             }
+            lage.frei();
             stall.set(false);
         }
         let pts_us = pts_flags & ((1 << 61) - 1);
@@ -625,6 +634,7 @@ fn audio_loop(ctx: &Ctx, mut s: Line, bytes: &AtomicU64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Info, Pairing, Tools};
     use std::io::Write;
 
     #[test]
@@ -662,6 +672,37 @@ mod tests {
         assert!([0, 4].iter().all(|f| params(small, usb, *f).size == 1920));
         // „ohne Grenze“ (0) wird begrenzt, wo es nötig ist
         assert_eq!(params(Config { max_size: 0, ..cfg }, usb, 4).size, H264_SIZE);
+    }
+
+    /// iPhone fängt an, während das Android-Handy gerade verbunden werden soll: warten, nicht nebenher mitlaufen
+    #[test]
+    fn iphone_kommt_dazwischen() {
+        let events = std::sync::Arc::new(Mutex::new(0));
+        let seen = events.clone();
+        let ctx = Ctx {
+            tools: Tools { adb: "gibt-es-nicht".into(), server: "gibt-es-nicht".into() },
+            now_ns: || 0,
+            emit: std::sync::Arc::new(move |_| *lock(&seen) += 1),
+            pcm: std::sync::Arc::new(|_| ()),
+            log: std::sync::Arc::new(|t| panic!("sollte gar nicht erst verbinden: {t}")),
+            stop: Default::default(),
+            hold: AtomicBool::new(true),
+            urgent: Default::default(),
+            started_server: Default::default(),
+            cfg: Mutex::new(Config { max_fps: 60, max_size: 1920, h265: true }),
+            pairing: Mutex::new(Pairing::None),
+            active: Default::default(),
+            skip: Default::default(),
+            notice: Default::default(),
+            infos: Default::default(),
+            seen_wifi: Default::default(),
+            h265_failed: Default::default(),
+            only_h264: Default::default(),
+        };
+        let phone = Phone { serial: "x".into(), info: Info { id: "x".into(), name: None, model: "Android".into() }, wireless: false };
+        assert!(mirror(&ctx, phone, 0).is_ok());
+        assert!(lock(&ctx.active).is_none());
+        assert_eq!(*lock(&events), 0);
     }
 
     /// Gegenstelle hält die Leitung offen und schickt nichts mehr: Lesen endet trotzdem, wenn die Übertragung vorbei ist

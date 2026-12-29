@@ -85,7 +85,7 @@ fn parse(b: &mut Bits) -> Option<u8> {
     }
     b.ue()?;
     b.ue()?;
-    let poc_bits = b.ue()? + 4;
+    let poc_bits = b.ue().filter(|v| *v <= 12)? + 4;
     let all = b.flag()?;
     for _ in 0..if all { sub + 1 } else { 1 } * 3 {
         b.ue()?;

@@ -18,6 +18,33 @@
   down to save power.
 - Error reports now contain the frames received and shown per second, the data rate, the longest gap and what the device
   itself reports, so the cause of a stutter can be found.
+- **Device frames that look real.** The metal edge now reflects light like the real thing: satin aluminum, brushed
+  titanium or polished steel, depending on the model. The glass has a rounded edge, buttons are curved, and antenna lines,
+  earpiece and camera look like on the device. For every iPhone, iPad, the iPhone Duo and Android phones.
+- **The light always comes from above,** also in landscape: reflections and shadow move along while the device turns.
+- **Android phones get their own shape.** SynqX asks the phone for its corner radius and size (Android 12 or newer) and
+  puts the buttons where they are on most phones, or on a Google Pixel.
+- Drawing the frame takes less work while mirroring: it is calculated once and then only shown.
+- **Smoother rotation.** The frame turns in one flowing movement, the old picture fades into the new one, and size and
+  side bar glide along, also in full screen. Turn the device back halfway and the frame follows without a stop. Corners of
+  an iPad no longer get cut off while turning.
+- **New: rotation direction "Automatic"** (default). Android phones report whether they were turned left or right, even
+  when flipped straight from one side to the other. iPhones and iPads do not report it: SynqX then uses the last direction,
+  and iPads with the camera on the long side turn so that it is on top. In landscape the rotate button turns the frame to
+  the other side, and SynqX remembers that. "Left" and "Right" can still be set permanently.
+- **The picture comes back by itself.** If video data arrives but no picture appears, SynqX notices after about six
+  seconds and starts over instead of showing a frozen picture. With Android this happens without any action.
+- **The AirPlay service stays reachable.** Each mirroring session left connections open until the PC no longer accepted
+  any; after a single network error the PC was still listed on the iPhone but could not be reached. Both are fixed, and
+  so are three ways a faulty device could crash the service or slow down the PC.
+- **A device set to silent no longer mutes SynqX for good.** The volume you chose is kept for the next start.
+- **The picture keeps running** while the menu of the icon next to the clock is open (Windows).
+- **Clicking an option that is already selected** no longer drops the connection.
+- **Cable without hotspot restarts by itself** if its Windows service ever crashes.
+- **Linux: the firewall ports are now right.** SynqX uses 7000–7100 as described in the guide; before, it used random
+  ports, so an active firewall blocked it. The PC also no longer stays awake after a crash.
+- Settings survive if the file was saved with a different text encoding, and a clock change on the PC no longer ends the
+  connection.
 
 **Deutsch**
 - **Schärferes Bild im Fenster.** Beim Verkleinern auf Fenstergröße verloren feine Linien und Schrift bis zur Hälfte ihres
@@ -36,6 +63,34 @@
   zum Stromsparen.
 - Der Fehlerbericht enthält jetzt empfangene und gezeigte Bilder je Sekunde, Datenrate, längste Lücke und die Angaben des
   Geräts selbst, damit sich die Ursache eines Rucklers finden lässt.
+- **Geräterahmen, die echt aussehen.** Die Metallkante spiegelt Licht jetzt wie beim echten Gerät: seidenmattes
+  Aluminium, gebürstetes Titan oder polierter Stahl, je nach Modell. Das Glas hat eine gerundete Kante, die Tasten sind
+  gewölbt, Antennenstreifen, Hörer und Kamera sehen aus wie am Gerät. Für alle iPhones, iPads, das iPhone Duo und Android.
+- **Das Licht kommt immer von oben,** auch im Querformat: Lichtreflexe und Schatten wandern beim Drehen mit.
+- **Android-Handys bekommen ihre eigene Form.** SynqX fragt das Handy nach Eckradius und Größe (ab Android 12) und setzt
+  die Tasten dorthin, wo sie bei den meisten Handys bzw. beim Google Pixel sitzen.
+- Der Rahmen kostet beim Spiegeln weniger Rechenzeit: Er wird einmal berechnet und dann nur noch gezeigt.
+- **Flüssigere Drehung.** Der Rahmen dreht sich in einer durchgehenden Bewegung, das alte Bild geht weich in das neue
+  über, Größe und Seitenleiste gleiten mit, auch im Vollbild. Dreht man das Gerät auf halbem Weg zurück, folgt der Rahmen
+  ohne Halt. Beim iPad werden während der Drehung keine Ecken mehr abgeschnitten.
+- **Neu: Drehrichtung „Automatisch“** (Standard). Android-Handys melden, ob sie nach links oder rechts gedreht wurden, auch
+  wenn man sie direkt von einer Seite auf die andere dreht. iPhones und iPads melden das nicht: SynqX nimmt dann die
+  letzte Richtung, und iPads mit der Kamera auf der langen Seite drehen so, dass sie oben liegt. Quer dreht der Knopf
+  „Drehen“ den Rahmen auf die andere Seite, und SynqX merkt sich das. „Links“ und „Rechts“ gehen weiterhin fest.
+- **Das Bild kommt von selbst zurück.** Kommen Videodaten an, aber es erscheint kein Bild, merkt SynqX das nach rund
+  sechs Sekunden und setzt neu an, statt ein stehendes Bild zu zeigen. Bei Android geschieht das ganz ohne Zutun.
+- **Der AirPlay-Dienst bleibt erreichbar.** Jedes Spiegeln ließ Verbindungen offen, bis der PC keine mehr annahm; nach
+  einem einzigen Netzwerkfehler stand der PC noch in der Liste am iPhone, war aber nicht mehr zu erreichen. Beides ist
+  behoben, ebenso drei Wege, auf denen ein fehlerhaftes Gerät den Dienst abstürzen lassen oder den PC ausbremsen konnte.
+- **Ein lautlos gestelltes Gerät macht SynqX nicht mehr dauerhaft stumm.** Die gewählte Lautstärke gilt beim nächsten
+  Start wieder.
+- **Das Bild läuft weiter,** während das Menü am Symbol neben der Uhr offen ist (Windows).
+- **Ein Klick auf eine schon gewählte Einstellung** trennt die Verbindung nicht mehr.
+- **Kabel ohne Hotspot startet von selbst neu,** falls der Windows-Dienst dafür einmal abstürzt.
+- **Linux: Die Ports für die Firewall stimmen jetzt.** SynqX benutzt 7000–7100, wie es in der Anleitung steht; bisher
+  waren es zufällige, und eine aktive Firewall blockierte sie. Nach einem Absturz bleibt der PC auch nicht mehr wach.
+- Einstellungen bleiben erhalten, wenn die Datei in einer anderen Textkodierung gespeichert wurde, und eine Zeitumstellung
+  am PC beendet die Verbindung nicht mehr.
 
 ## 2.1.0
 **English**

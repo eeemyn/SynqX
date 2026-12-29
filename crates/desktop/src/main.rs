@@ -18,10 +18,16 @@ mod app;
 #[cfg(unix)]
 mod bericht;
 #[cfg(unix)]
+#[path = "../../app/src/glanz.rs"]
+mod glanz;
+
 #[path = "../../app/src/leistung.rs"]
 mod leistung;
 #[cfg(unix)]
 mod menu;
+#[cfg(unix)]
+#[path = "../../app/src/drehung.rs"]
+mod drehung;
 #[cfg(unix)]
 #[path = "../../app/src/modelle.rs"]
 mod modelle;

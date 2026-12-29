@@ -3,6 +3,7 @@
 
 mod nachbau;
 
+use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,18 @@ fn ablaeufe() {
     println!("Bild {} ms nach dem Einstecken", plugged.elapsed().as_millis());
     assert_eq!(f.pushed.lock().unwrap().len(), 100_000);
     assert!(f.last_start().contains("video_bit_rate=30000000") && f.last_start().contains("max_fps=120 max_size=3200"));
+
+    step("Drehen: Das Handy meldet die Richtung, auch von quer nach quer");
+    std::thread::sleep(Duration::from_millis(200));
+    seen.drain();
+    for (zeile, soll) in [
+        ("972x2160 [rotation=0] -> 2160x972 [rotation=1]", "Turned(-1)"),
+        ("2160x972 [rotation=1] -> 2160x972 [rotation=3]", "Turned(1)"),
+        ("2160x972 [rotation=3] -> 972x2160 [rotation=0]", "Turned(0)"),
+    ] {
+        f.out.lock().unwrap().as_mut().unwrap().write_all(format!("[server] VERBOSE: DisplayMonitor: {zeile}\n").as_bytes()).unwrap();
+        seen.until(soll, 2);
+    }
 
     step("Bild steht still: kein falscher Alarm");
     f.still.store(true, Ordering::SeqCst);

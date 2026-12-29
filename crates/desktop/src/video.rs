@@ -36,6 +36,8 @@ pub enum Note {
     Ready { epoch: u32, hevc: bool, hardware: bool },
     Failed { epoch: u32, hevc: bool, error: String },
     DecodeError(String),
+    /// seit Sekunden Pakete, aber kein Bild
+    NoPicture { epoch: u32 },
 }
 
 #[derive(Default)]
@@ -81,6 +83,7 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
     let mut colors: Option<(decoder::Look, decoder::Table)> = None;
     let mut dec: Option<decoder::Decoder> = None;
     let mut epoch = 0u32;
+    let mut silence = decoder::Silence::default();
     let mut crop: Option<[f32; 4]> = None;
     let mut crop_at: Option<Instant> = None;
     let mut target = (0u32, 0u32);
@@ -101,6 +104,7 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
                     fresh = false;
                     crop = None;
                     crop_at = None;
+                    silence.restart();
                     match decoder::Decoder::new(hevc) {
                         Ok(d) => {
                             note(Note::Ready { epoch, hevc: d.is_hevc(), hardware: d.hardware() });
@@ -123,7 +127,11 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
                 }
                 Cmd::Packet(data) => {
                     let Some(d) = dec.as_mut() else { continue };
-                    match d.feed(&data) {
+                    let fed = d.feed(&data);
+                    if silence.packet(Instant::now(), matches!(fed, Ok(true))) {
+                        note(Note::NoPicture { epoch });
+                    }
+                    match fed {
                         Ok(got) => fresh |= got,
                         Err(e) => note(Note::DecodeError(e)),
                     }
@@ -171,10 +179,16 @@ fn run(rx: Receiver<Cmd>, slot: Arc<Mutex<Slot>>, vivid: Arc<AtomicBool>, wake: 
     }
 }
 
-/// Zielgröße nur nutzen, wenn sie zum Bild passt: Gleich nach dem Drehen gilt sie noch für die alte Lage
+/// Zielgröße nur nutzen, wenn sie zum Bild passt. Gleich nach dem Drehen gilt sie noch für die alte Lage
 fn fitting(target: (u32, u32), video: (u32, u32)) -> (u32, u32) {
     let (kx, ky) = (target.0 as f32 / video.0.max(1) as f32, target.1 as f32 / video.1.max(1) as f32);
-    if kx > 0.0 && (kx / ky - 1.0).abs() < 0.03 { target } else { (0, 0) }
+    if kx > 0.0 && (kx / ky - 1.0).abs() < 0.03 {
+        target
+    } else if target.0 > 0 && (target.1 as f32 * video.1 as f32 / (target.0 as f32 * video.0 as f32) - 1.0).abs() < 0.03 {
+        (target.1, target.0) // gerade gedreht: Das Gerät bleibt gleich groß
+    } else {
+        (0, 0)
+    }
 }
 
 /// Bereich mit Inhalt (nicht fast schwarz) in einem RGBA-Bild suchen: [x, y, Breite, Höhe]. Prüft jeden `step`-ten Punkt.
@@ -205,6 +219,22 @@ pub fn scan_content(rgba: &[u8], w: u32, h: u32, step: u32) -> Option<[f32; 4]> 
 mod tests {
     use super::*;
 
+    /// Nur Folgebilder, das erste Schlüsselbild fehlt: nach einigen Sekunden melden statt ewig zu warten
+    #[test]
+    fn pakete_ohne_schluesselbild() {
+        let w = Worker::start(false, || ());
+        w.send(Cmd::Open { hevc: false, epoch: 7 });
+        let begin = Instant::now();
+        let mut told = None;
+        while told.is_none() && begin.elapsed().as_secs() < 12 {
+            w.send(Cmd::Packet(vec![0, 0, 0, 1, 0x41, 0x9a, 0x24, 0x6c, 0x41, 0x4f, 0xfe]));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            told = w.take().1.into_iter().find_map(|n| if let Note::NoPicture { epoch } = n { Some(epoch) } else { None });
+        }
+        assert_eq!(told, Some(7));
+        assert!(begin.elapsed() >= decoder::Silence::AFTER);
+    }
+
     #[test]
     fn rand_erkennen() {
         // 100×60, schwarz, mit hellem Bereich x 20..80, y 10..50
@@ -227,7 +257,8 @@ mod tests {
     #[test]
     fn zielgroesse_nur_wenn_sie_passt() {
         assert_eq!(fitting((600, 1303), (1320, 2868)), (600, 1303));
-        assert_eq!(fitting((600, 1303), (2868, 1320)), (0, 0));
+        assert_eq!(fitting((600, 1303), (2868, 1320)), (1303, 600));
+        assert_eq!(fitting((600, 1303), (2064, 2752)), (0, 0));
         assert_eq!(fitting((0, 0), (1320, 2868)), (0, 0));
     }
 }

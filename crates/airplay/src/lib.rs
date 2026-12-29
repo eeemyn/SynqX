@@ -54,6 +54,9 @@ pub enum Event {
     Stall(bool),
     /// Das iPhone will H.265 schicken, der Dienst bietet es aber nicht an (z. B. per USB-Kabel ab iOS 27)
     NeedH265,
+    /// Lage des Geräts in Vierteldrehungen im Uhrzeigersinn: 0 = hochkant, −1 = links herum, 1 = rechts herum.
+    /// Nur Android, ein iPhone oder iPad verrät sie nicht.
+    Turned(i8),
     /// Weg der Verbindung (kommt vor `Client`)
     Link(Link),
 }

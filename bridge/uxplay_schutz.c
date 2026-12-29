@@ -109,3 +109,37 @@ int TIMEDWAIT(__wrap_)(pthread_cond_t *cond, pthread_mutex_t *mutex, const TIMES
     if (__atomic_load_n(&stopping, __ATOMIC_SEQ_CST) > 0) return 0;
     return TIMEDWAIT(__real_)(cond, mutex, until);
 }
+
+#ifndef _WIN32
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "ports.h"
+
+int __real_netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp);
+
+/* Ist der Port frei? UxPlay selbst öffnet mit SO_REUSEADDR, das gelänge bei UDP auch neben einem anderen Programm. */
+static int port_free(unsigned short port, int use_udp) {
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY) };
+    int s = socket(AF_INET, use_udp ? SOCK_DGRAM : SOCK_STREAM, 0);
+    if (s < 0) return 0;
+    int ok = !bind(s, (struct sockaddr *) &a, sizeof(a));
+    close(s);
+    return ok;
+}
+
+/* „Irgendein Port“ heißt: einer aus dem Bereich, der in der Firewall freigegeben ist. Ist dort alles belegt,
+ * lieber irgendeiner als keiner. */
+int __wrap_netutils_init_socket(unsigned short *port, int use_ipv6, int use_udp) {
+    for (unsigned short p = PORT_FIRST; !*port && p <= PORT_LAST; p++) {
+        if (!port_free(p, use_udp)) continue;
+        unsigned short got = p;
+        int fd = __real_netutils_init_socket(&got, use_ipv6, use_udp);
+        if (fd != -1) {
+            *port = got;
+            return fd;
+        }
+    }
+    return __real_netutils_init_socket(port, use_ipv6, use_udp);
+}
+#endif

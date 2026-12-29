@@ -197,6 +197,15 @@ static uint64_t mdns_now_ms(void)
 #endif
 }
 
+static void mdns_pause_ms(unsigned int ms)
+{
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    usleep(ms * 1000);
+#endif
+}
+
 /* 172.20.10.0/28: dieses Netz vergibt der Persönliche Hotspot von iPhone und iPad immer */
 static int mdns_is_hotspot(uint32_t addr)
 {
@@ -1599,6 +1608,8 @@ static THREAD_RETVAL mdns_thread(void *arg)
 {
     mdnsd_t *mdnsd = arg;
 
+    int failures = 0; /* select-Fehler in Folge */
+
     for (;;) {
         fd_set rfds;
         struct timeval tv;
@@ -1683,6 +1694,21 @@ static THREAD_RETVAL mdns_thread(void *arg)
         tv.tv_usec = MDNS_TICK_MS * 1000;
 
         ret = select(max_fd + 1, &rfds, NULL, NULL, &tv);
+        if (ret < 0) {
+            /* Socket kaputt (z. B. Netzwerk von Windows neu aufgesetzt): ohne Pause liefe diese Schleife mit
+             * voller Last, und der PC wäre am iPhone nicht mehr zu finden. Nach kurzer Zeit neu öffnen. */
+            mdns_pause_ms(MDNS_TICK_MS);
+            if (++failures % 10 == 0) {
+                fprintf(stderr, "[mdns] Netzwerk antwortet nicht, melde mich neu an\n");
+                fflush(stderr);
+                MUTEX_LOCK(mdnsd->mutex);
+                mdnsd->woke_at = mdns_now_ms(); /* wie nach dem Standby: neue Sockets, neu ankündigen */
+                mdnsd->wake_step = 0;
+                MUTEX_UNLOCK(mdnsd->mutex);
+            }
+            continue;
+        }
+        failures = 0;
         if (ret > 0 && fd4 != -1 && FD_ISSET(fd4, &rfds)) {
             unsigned char buffer[MDNS_MAX_PACKET];
             struct sockaddr_in from;

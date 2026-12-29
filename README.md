@@ -51,7 +51,8 @@ floating window that looks exactly like your device. View only – no remote con
   with the real notch / Dynamic Island size and selectable case color.
 - **iPad too** – every iPad from 2017 on (iPad, mini, Air, Pro) with its real proportions, bezels and colors, in portrait
   and landscape. Older and future iPads get a matching generic frame.
-- **Rotates automatically** with your phone; photos and videos fill the window.
+- **Rotates automatically** with your phone; photos and videos fill the window. Android phones also report which side
+  they were turned to. iPhones and iPads do not, so there the rotate button turns the frame to the other side.
 - **Android via USB or Wi-Fi** – plug in the phone or pair once with a QR code. Picture and, from
   Android 11, sound.
 - **iPhone and iPad via USB cable** – AirPlay runs over the cable instead of Wi-Fi, with Personal Hotspot or, on
@@ -245,7 +246,8 @@ Gerät aussieht. Nur anzeigen, keine Fernsteuerung.
   mit echter Notch/Dynamic Island und wählbarer Gehäusefarbe.
 - **Auch fürs iPad:** alle iPads ab 2017 (iPad, mini, Air, Pro) mit echten Maßen, Rändern und Farben, hochkant und
   quer. Ältere und künftige iPads bekommen einen passenden allgemeinen Rahmen.
-- **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt.
+- **Dreht automatisch** mit; Fotos und Videos werden formatfüllend gezeigt. Android-Handys melden auch, auf welche Seite
+  sie gedreht wurden. iPhones und iPads tun das nicht, dort dreht der Knopf „Drehen“ den Rahmen auf die andere Seite.
 - **Android per USB oder WLAN:** einstecken oder einmal per QR-Code koppeln. Bild und ab Android 11 auch Ton.
 - **iPhone und iPad per USB-Kabel:** AirPlay läuft über das Kabel statt übers WLAN, mit persönlichem Hotspot oder unter
   Windows 11 auch ohne. So können auch iPads ohne Mobilfunk das Kabel nutzen.

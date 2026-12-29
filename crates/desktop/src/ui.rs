@@ -8,10 +8,10 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::emath::Rot2;
-use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape as EShape, Stroke, TextureId, Vec2};
+use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape as EShape, Stroke, TextureHandle, TextureId, Vec2};
 
-use crate::modelle::{Anzeige, Farbe, Geo, Kamera, Modell, Seite};
-use crate::rahmen;
+use crate::modelle::{Android, Anzeige, Farbe, Geo, Kamera, Modell};
+use crate::{glanz, rahmen};
 use airplay::lang::tr;
 
 pub const MARGIN: f32 = 28.0; // Platz für den Schatten
@@ -66,11 +66,11 @@ impl Style {
 
     fn fallback_geo(self) -> Geo {
         match self {
-            Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.0074),
-            Style::Android => Geo::even(0.028, 0.0, 0.12, (0.12 - 0.028) / 0.944, 0.0095),
-            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0039),
-            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0039),
-            _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0098),
+            Style::HomeButton => Geo::even(0.06, 0.17, 0.16, 0.0, 0.0134),
+            Style::Android => Android::STANDARD.geo(),
+            Style::IPad => Geo::even(0.052, 0.0, 0.072, (0.072 - 0.052) / 0.896, 0.0064),
+            Style::IPadHome => Geo::even(0.055, 0.065, 0.055, 0.0, 0.0056),
+            _ => Geo::even(0.032, 0.0, 0.165, (0.165 - 0.032) / 0.936, 0.0161),
         }
     }
 }
@@ -82,13 +82,15 @@ pub struct Shape {
     /// Bildschirm Höhe/Breite im Hochformat
     pub aspect: f32,
     pub model: Option<&'static Modell>,
+    /// was ein Android-Gerät über seine Form verrät
+    pub android: Option<Android>,
     /// faltbares iPhone aufgeklappt (Innenbildschirm)
     pub inner: bool,
     pub color: Option<Farbe>,
 }
 
 impl Shape {
-    pub const DEFAULT: Shape = Shape { style: Style::Generic, aspect: 2.167, model: None, inner: false, color: None };
+    pub const DEFAULT: Shape = Shape { style: Style::Generic, aspect: 2.167, model: None, android: None, inner: false, color: None };
 
     pub fn display(&self) -> Option<Anzeige> {
         let m = self.model?;
@@ -96,7 +98,21 @@ impl Shape {
     }
 
     pub fn geo(&self) -> Geo {
-        self.display().map(|d| d.geo()).unwrap_or_else(|| self.style.fallback_geo())
+        match (self.display(), self.android) {
+            (Some(d), _) => d.geo(),
+            (None, Some(a)) => a.geo(),
+            (None, None) => self.style.fallback_geo(),
+        }
+    }
+
+    /// Gehäusebreite in mm (hochkant)
+    pub fn breite_mm(&self) -> f32 {
+        match (self.display(), self.style) {
+            (Some(d), _) => d.w,
+            (None, Style::Android) => self.android.unwrap_or(Android::STANDARD).gehaeuse(),
+            (None, s) if s.is_ipad() => 178.5,
+            _ => 71.5,
+        }
     }
 
     /// Gehäuse Höhe/Breite
@@ -157,6 +173,8 @@ pub struct Layout {
     pub cy: f32,
     pub phone_w: f32,
     pub phone_h: f32,
+    /// Vergrößerung des fertig gezeichneten Handys, während es sich dreht (sonst 1)
+    pub zoom: f32,
     pub shape: Shape,
     pub bar: Rect,
     pub bar_open: Rect,
@@ -243,6 +261,7 @@ impl Layout {
             cy,
             phone_w,
             phone_h: phone_w * shape.ratio(),
+            zoom: 1.0,
             shape,
             bar: if collapsed { bar_closed } else { bar_open },
             bar_open,
@@ -252,6 +271,32 @@ impl Layout {
             pair: false,
             mini: false,
             present: false,
+        }
+    }
+
+    /// Bildpunkte je Bildschirm-Einheit im Vollbild und im Mini-Fenster (Seitenverhältnis bleibt)
+    pub fn full_scale(w: f32, h: f32, aspect: f32, landscape: bool) -> f32 {
+        let (aw, ah) = if landscape { (aspect, 1.0) } else { (1.0, aspect) };
+        (w / aw).min(h / ah)
+    }
+
+    /// Fenstergröße während der Drehung: Platz für jeden Winkel, auch wenn eine Ecke gerade nach oben oder außen zeigt
+    pub fn window_size_turning(phone_w: f32, ratio: f32) -> (f32, f32) {
+        let d = phone_w * ratio.hypot(1.0) + 2.0 * MARGIN;
+        (d + GAP + BAR_W, d)
+    }
+
+    /// Laufende Drehung: Die Leiste gleitet neben dem Handy mit, statt an den Fensterrand zu springen
+    pub fn set_drehung(&mut self, grad: f32, zoom: f32) {
+        self.zoom = zoom;
+        if self.fullscreen || self.mini || self.present {
+            return;
+        }
+        let q = grad.to_radians().sin().abs();
+        let halb = (self.phone_w + (self.phone_h - self.phone_w) * q) / 2.0 * zoom;
+        let dx = self.cx + halb + GAP - self.bar_open.left();
+        for r in [&mut self.bar, &mut self.bar_open, &mut self.bar_closed] {
+            *r = r.translate(vec2(dx, 0.0));
         }
     }
 
@@ -520,7 +565,19 @@ fn pixel_rect(f: Rect, ppp: f32, crop: [f32; 4], video: (u32, u32)) -> (Rect, (u
     (Rect::from_min_max(pos2(l / ppp, t / ppp), pos2(r / ppp, b / ppp)), size)
 }
 
+/// Bild vor einer Drehung mit der Lage, in der es zu sehen war
+#[derive(Clone, Copy, Debug)]
+pub struct Vorbild {
+    pub bild: (egui::TextureId, u32, u32),
+    pub crop: Option<[f32; 4]>,
+    pub landscape: bool,
+    pub turn: f32,
+    pub deckung: f32,
+}
+
 pub struct DrawState<'a> {
+    /// Bild vor der laufenden Drehung (wird weich überblendet)
+    pub vorbild: Option<Vorbild>,
     pub fx: Fx,
     pub pair_qr: Option<&'a (usize, Vec<bool>)>,
     pub angle: f32,
@@ -531,6 +588,8 @@ pub struct DrawState<'a> {
     pub muted: bool,
     pub bar_alpha: f32,
     pub can_rotate: bool,
+    /// quer: „Drehen“ dreht das Gerät auf die andere Seite
+    pub flip: bool,
     pub tooltip: Option<(Button, f32)>,
     pub fullscreen_on: bool,
     /// Videobild: Textur, Breite, Höhe
@@ -567,15 +626,6 @@ pub fn hex(c: u32, a: f32) -> Color32 {
 
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, (a.clamp(0.0, 1.0) * 255.0) as u8)
-}
-
-/// Gehäusefarbe heller/dunkler (Glanzkante, Tasten)
-fn shade(c: u32, k: f32) -> Color32 {
-    let f = |v: u32| {
-        let v = (v & 0xff) as f32;
-        (if k > 1.0 { v + (255.0 - v) * (k - 1.0) } else { v * k }).clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgb(f(c >> 16), f(c >> 8), f(c))
 }
 
 fn with_alpha(c: Color32, a: f32) -> Color32 {
@@ -636,11 +686,12 @@ fn umriss_points((r, rl, rr): (rahmen::R, f32, f32), px: f32) -> Vec<Pos2> {
     pts
 }
 
-/// Kameralinse: dunkler Ring, bläuliches Glas, kleiner Lichtpunkt
-fn linse(m: &mut Mesh, c: Pos2, r: f32, feather: f32) {
-    fill_convex(m, &circle_points(c, r), feather, &|_| hex(0x10131b, 1.0), None);
-    fill_convex(m, &circle_points(c, r * 0.62), feather, &|_| hex(0x1b2440, 1.0), None);
-    fill_convex(m, &circle_points(c - vec2(r, r) * 0.2, r * 0.2), feather, &|_| hex(0x6f86c9, 0.75), None);
+/// Kameralinse, der Lichtpunkt sitzt immer oben (`winkel` = Drehung des Geräts)
+fn linse(m: &mut Mesh, c: Pos2, r: f32, feather: f32, winkel: f32) {
+    let auf = vec2(glanz::oben(winkel).0, glanz::oben(winkel).1);
+    for (dy, k, f, a) in glanz::LINSE {
+        fill_convex(m, &circle_points(c - auf * dy * r, r * k), feather, &|_| hex(f, a), None);
+    }
 }
 
 fn circle_points(c: Pos2, r: f32) -> Vec<Pos2> {
@@ -775,148 +826,98 @@ fn wait_color(r: Rect, p: Pos2, a: f32) -> Color32 {
 // Zeichnen
 // ---------------------------------------------------------------------------
 
-/// Gerät ohne Bildschirminhalt (hochkant): Schatten, Tasten, Metallkante, Glasfront. Aufbau wie `draw_rahmen` unter Windows.
-fn rahmen_mesh(l: &Layout, turn: f32, k: &rahmen::Masse, rim_c: u32, front_c: u32, px: f32) -> Mesh {
-    let mut mesh = Mesh::default();
-    let m = &mut mesh;
+thread_local! {
+    /// fertige Rahmenbilder als Texturen
+    static RAHMEN: std::cell::RefCell<glanz::Speicher<TextureHandle>> = const { std::cell::RefCell::new(glanz::Speicher::neu()) };
+}
+
+/// Gerät ohne Bildschirminhalt: Schatten, Tasten, Metallkante, Glasfront als fertiges Bild (siehe glanz.rs).
+/// Aufbau wie `draw_rahmen` unter Windows. `px` = Größe eines Bildschirmpixels in Punkten.
+fn rahmen_mesh(ctx: &egui::Context, l: &Layout, st: &DrawState, k: &rahmen::Masse, rim_c: u32, front_c: u32, px: f32) -> Vec<Mesh> {
     let style = l.shape.style;
-    let (x0, y0, x1, y1) = k.body;
-    let anzeige = l.shape.display();
-    let mm = l.phone_w / anzeige.map(|d| d.w).unwrap_or(if style.is_ipad() { 178.5 } else { 71.5 });
-    // feine Linien: ganze Bildschirmpixel, ungefähr ein Punkt breit
-    let fein = (1.0 / px).floor().max(1.0) * px;
-    let voll = |m: &mut Mesh, r: Rect, rad: f32, c: Color32| fill_convex(m, &rr_points(r, rad, rad), px, &|_| c, None);
-    let block = |m: &mut Mesh, r: Rect, c: Color32| fill_convex(m, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], px * 0.5, &|_| c, None);
-    // Farbverlauf von oben nach unten durch gleichmäßig verteilte Stufen
-    let verlauf = |stufen: [Color32; 4]| {
-        move |p: Pos2| {
-            let t = ((p.y - y0) / (y1 - y0).max(1.0)).clamp(0.0, 1.0) * 3.0;
-            let i = (t as usize).min(2);
-            stufen[i].lerp_to_gamma(stufen[i + 1], t - i as f32)
-        }
+    let mm = l.phone_w / l.shape.breite_mm();
+    let geraet = glanz::Geraet {
+        style,
+        modell: l.shape.model,
+        android: l.shape.android,
+        innen: l.shape.inner,
+        rand: rim_c,
+        front: front_c,
     };
-
-    // weicher Schatten
-    for i in 0..14 {
-        let e = i as f32 * 1.7;
-        let a = 0.05 * (1.0 - i as f32 / 14.0).powi(2);
-        let ((sl, st, sr, sb), rl, rr) = k.innen(-e);
-        fill_convex(m, &umriss_points(((sl, st + 6.0, sr, sb + 6.0), rl, rr), px), px * 3.0, &|_| rgba(0.0, 0.0, 0.0, a), None);
-    }
-
-    // Tasten an ihren echten Stellen. Aufgeklapptes iPhone Duo: liegen am anderen Teil, hier nicht gezeichnet.
-    let duo_innen = l.shape.inner && l.shape.model.is_some_and(|m| m.innen.is_some());
-    let tasten = match l.shape.model {
-        _ if duo_innen => vec![],
-        Some(m) => m.tasten(),
-        None => crate::modelle::tasten_ohne_modell(style, l.phone_w / mm, l.phone_h / mm),
+    let k = k.mal(1.0 / px);
+    let laden = |b: glanz::Bild| -> Result<TextureHandle, std::convert::Infallible> {
+        let img = egui::ColorImage::from_rgba_premultiplied([b.w, b.h], &b.punkte);
+        Ok(ctx.load_texture("rahmen", img, egui::TextureOptions::LINEAR))
     };
-    for t in tasten.iter().filter(|t| !t.buendig) {
-        let (tl, to, tr, tb) = k.taste(t, mm, px);
-        let r = (mm * 0.3).min(tr - tl).min(tb - to);
-        voll(m, r4(tl, to, tr, tb), r, shade(rim_c, 0.66));
-        let innen = match t.seite {
-            Seite::Links => r4(tl + fein, to + fein, tr, tb - fein),
-            Seite::Rechts => r4(tl, to + fein, tr - fein, tb - fein),
-            Seite::Oben => r4(tl + fein, to + fein, tr - fein, tb),
-        };
-        voll(m, innen, (r - fein).max(0.0), shade(rim_c, 1.06));
-    }
-
-    // Metallkante: dunkle Kontur, Lichtkante, Gehäusefarbe bis zum Glas
-    let e = k.rim;
-    let metall = |h: f32| verlauf([shade(rim_c, h * 1.08), shade(rim_c, h), shade(rim_c, h * 0.94), shade(rim_c, h)]);
-    fill_convex(m, &umriss_points(k.innen(0.0), px), px, &|_| shade(rim_c, 0.66), None);
-    let kontur = fein.min(((e / px * 0.34).round() * px).max(px));
-    if e >= 3.0 * px {
-        fill_convex(m, &umriss_points(k.innen(kontur), px), px, &metall(1.22), None);
-        fill_convex(m, &umriss_points(k.innen((kontur + fein).min(e - px)), px), px, &metall(1.0), None);
-    } else {
-        fill_convex(m, &umriss_points(k.innen(kontur), px), px, &metall(1.06), None);
-    }
-    let auf = |v: f32| (v / px).round() * px;
-    // Antennenstreifen
-    if l.shape.model.is_some_and(|m| m.innen.is_none()) && matches!(style, Style::DynamicIsland | Style::Notch) {
-        let (a, b) = (auf(mm * 16.0), auf(mm * 1.2).max(px));
-        for y in [y0 + a, y1 - a - b] {
-            block(m, r4(x0, y, x0 + e, y + b), shade(rim_c, 0.66));
-            block(m, r4(x1 - e, y, x1, y + b), shade(rim_c, 0.66));
-        }
-    }
-    // Bündige Taste (Kamerasteuerung): schmale Vertiefung in der Kante
-    for t in tasten.iter().filter(|t| t.buendig) {
-        let (tl, to, tr, tb) = k.taste(t, mm, px);
-        voll(m, r4(tl, to, tr, tb), (tr - tl) / 2.0, shade(rim_c, 0.55));
-    }
-
-    // Glasfront. Scharnier: Metallleiste links sichtbar lassen, das Glas beginnt erst rechts davon.
-    let spine = auf(k.hinge * 0.8);
-    let glas = |d: f32| {
-        let ((gl, gt, gr, gb), rl, rr) = k.innen(e + d);
-        umriss_points(((gl + spine, gt, gr, gb), rl, rr), px)
+    let mitte = pos2(l.cx, l.cy);
+    let bild = |f: &glanz::Fertig<TextureHandle>, deckkraft: f32, tiefer: f32| {
+        let (x0, y0, x1, y1) = f.lage(&k);
+        let mut m = Mesh::with_texture(f.bild.id());
+        let ganz = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        m.add_rect_with_uv(r4(x0 * px, y0 * px, x1 * px, y1 * px), ganz, Color32::WHITE.gamma_multiply(deckkraft));
+        m.rotate(Rot2::from_angle(st.angle.to_radians()), mitte);
+        m.translate(vec2(0.0, tiefer));
+        m
     };
-    let hell = front_c != 0x000000;
-    let saum = if hell { 0x9a9a98 } else { 0x3c3e44 };
-    fill_convex(m, &glas(0.0), px, &verlauf([hex(saum, 1.0), shade(saum, 0.72), shade(saum, 0.68), shade(saum, 0.8)]), None);
-    fill_convex(m, &glas(fein), px, &|_| hex(front_c, 1.0), None);
-
-    if k.hinge > 0.0 {
-        let fx = auf(x0 + e + spine * 0.45);
-        block(m, r4(fx, y0 + k.body_rh.max(e), fx + fein, y1 - k.body_rh.max(e)), shade(rim_c, 0.62));
-    }
-    if l.shape.inner {
-        for x in [x0, x1 - e] {
-            block(m, r4(x, l.cy - fein, x + e, l.cy + fein), shade(rim_c, 0.6));
+    let (erst, dann) = glanz::mischung(st.angle);
+    let still = dann.is_none();
+    RAHMEN.with(|sp| {
+        let mut sp = sp.borrow_mut();
+        let mut v = vec![];
+        // Der Schatten fällt auf dem Monitor immer nach unten, auch bei gedrehtem Gerät
+        let Ok(f) = sp.schatten(&k, 1.0 / px, still, laden);
+        v.push(bild(&f, 1.0, 6.0));
+        let Ok(f) = sp.geraet(&k, mm / px, &geraet, erst, still, laden);
+        v.push(bild(&f, 1.0, 0.0));
+        if let Some((viertel, deckkraft)) = dann {
+            let Ok(f) = sp.geraet(&k, mm / px, &geraet, viertel, false, laden);
+            v.push(bild(&f, deckkraft, 0.0));
         }
-    }
+        v
+    })
+}
 
-    let grau = hex(if hell { 0xc4c4c2 } else { 0x2b2d31 }, 1.0);
-    let knopf = |m: &mut Mesh, r: f32, y: f32| {
-        let mulde = hex(if hell { 0xf7f7f5 } else { 0x08090a }, 1.0);
-        fill_convex(m, &circle_points(pos2(l.cx, y), r), px, &|_| grau, None);
-        fill_convex(m, &circle_points(pos2(l.cx, y), r - (mm * 0.35).max(fein)), px, &|_| mulde, None);
+/// Fläche, die das Bild (Ausschnitt `crop`) im Bildschirm `content` füllt; das Seitenverhältnis bleibt
+fn bild_rect((vw, vh): (u32, u32), crop: Option<[f32; 4]>, content: Rect) -> Rect {
+    let [_, _, w, h] = crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
+    Rect::from_center_size(content.center(), vec2(w, h) * (content.width() / w).min(content.height() / h))
+}
+
+/// Gespiegeltes Bild (Ausschnitt `crop`) in den Bildschirm `content` mit dem Umriss `pts` eingepasst:
+/// schwarzer Grund (leer, wenn das Bild alles füllt) und Bild.
+/// `flaeche`: Fläche aus ganzen Bildschirmpixeln und Texturgröße dafür (siehe `pixel_rect`); dann wird nichts verzerrt.
+fn bild_mesh((tex, vw, vh): (egui::TextureId, u32, u32), crop: Option<[f32; 4]>, content: Rect, pts: &[Pos2], feather: f32, flaeche: Option<(Rect, (u32, u32), f32)>) -> (Mesh, Mesh) {
+    let (cw, ch) = (content.width(), content.height());
+    let [sx, sy, sw0, sh0] = crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
+    let frect = bild_rect((vw, vh), crop, content);
+    let (fw, fh) = (frect.width(), frect.height());
+    let (basis, uvr) = match flaeche {
+        Some((px, (tw, th), ppp)) => {
+            let (tw, th) = (tw as f32, th as f32);
+            let (x, y) = ((sx / vw as f32 * tw).round(), (sy / vh as f32 * th).round());
+            (px, Rect::from_min_size(pos2(x / tw, y / th), vec2(px.width() * ppp / tw, px.height() * ppp / th)))
+        }
+        None => (frect, Rect::from_min_size(pos2(sx / vw as f32, sy / vh as f32), vec2(sw0 / vw as f32, sh0 / vh as f32))),
     };
-    let mitte_rand = (k.side + k.chin) / 2.0;
-    match style {
-        Style::IPadHome => {
-            knopf(m, mm * 5.5, y1 - mitte_rand);
-            linse(m, pos2(l.cx, y0 + mitte_rand), mm * 1.3, px);
-        }
-        Style::HomeButton => {
-            knopf(m, (mm * 5.45).min(mitte_rand * 0.8), y1 - mitte_rand);
-            let ty = y0 + mitte_rand;
-            voll(m, Rect::from_center_size(pos2(l.cx, ty), vec2(mm * 9.8, mm * 1.2)), mm * 0.6, grau);
-            linse(m, pos2(l.cx - mm * 9.6, ty), mm * 1.1, px);
-        }
-        Style::DynamicIsland | Style::Notch if anzeige.is_some() && !l.shape.inner => {
-            // Hörer: schmaler Schlitz zwischen Metall und Glas (ältere Notch-Modelle: in der Notch)
-            let notch_neu = l.shape.model.is_some_and(|m| m.schmale_notch());
-            if style == Style::DynamicIsland || notch_neu {
-                let (w, h) = if notch_neu { (mm * 11.7, mm * 1.0) } else { (mm * 14.0, mm * 0.45) };
-                let t = y0 + e + fein;
-                let h = auf(h).max(px).min(k.side - e - fein);
-                voll(m, r4(l.cx - w / 2.0, t, l.cx + w / 2.0, t + h), h / 2.0, hex(0x1d1e21, 1.0));
-            }
-        }
-        _ => {}
+    let uv = move |q: Pos2| -> Pos2 {
+        let t = (q - basis.min) / basis.size();
+        pos2(uvr.min.x + t.x * uvr.width(), uvr.min.y + t.y * uvr.height())
+    };
+    let mut schwarz = Mesh::default();
+    if (fw - cw).abs() >= 2.0 || (fh - ch).abs() >= 2.0 {
+        fill_convex(&mut schwarz, pts, feather, &|_| Color32::BLACK, None);
     }
-    if let (Some(Kamera::Rahmen { laengs }), false) = (anzeige.map(|d| d.kamera), style == Style::IPadHome) {
-        // Linse im Rand. An der langen Seite liegt sie quer immer oben, egal wie herum gedreht wird.
-        let c = match (laengs, turn > 0.0) {
-            (false, _) => pos2(l.cx, y0 + k.side / 2.0),
-            (true, true) => pos2(x0 + k.side / 2.0, l.cy),
-            (true, false) => pos2(x1 - k.side / 2.0, l.cy),
-        };
-        linse(m, c, mm * 1.3, px);
-    }
-    mesh
+    let poly = clip_convex(&[frect.left_top(), frect.right_top(), frect.right_bottom(), frect.left_bottom()], pts);
+    let mut bild = Mesh::with_texture(tex);
+    fill_convex(&mut bild, &poly, feather, &|_| Color32::WHITE, Some(&uv));
+    (schwarz, bild)
 }
 
 pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     let feather = 1.0 / ppp.max(0.5);
     let intro = st.fx.intro.clamp(0.0, 1.2);
     let fade = intro.min(1.0);
-    let k_intro = 0.94 + 0.06 * intro;
+    let k_intro = (0.94 + 0.06 * intro) * l.zoom;
     let g = l.shape.geo();
     let framed = !l.fullscreen && !l.mini;
     // Rahmen auf ganze Bildschirmpixel legen: Seine Kanten sind dann scharf. Alles andere nutzt dieselbe Mitte.
@@ -931,7 +932,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     let style = l.shape.style;
     let pw = l.phone_w;
     let farbe = l.shape.color;
-    let rim_c = farbe.map(|f| f.rand).unwrap_or(if style == Style::Generic { 0x2a2c30 } else { 0x1c1d20 });
+    let rim_c = farbe.map(|f| f.rand).unwrap_or(0x4a4c52);
     let front_c = farbe.map(|f| f.front).unwrap_or(0x000000);
 
     if l.present {
@@ -945,7 +946,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         (ma.sw, ma.sh, ma.screen_r, ma.screen_rh)
     } else {
         let (aw, ah) = if st.landscape { (l.shape.aspect, 1.0) } else { (1.0, l.shape.aspect) };
-        let k = (l.w / aw).min(l.h / ah);
+        let k = Layout::full_scale(l.w, l.h, l.shape.aspect, st.landscape);
         let (cw, ch) = (aw * k, ah * k);
         let r = if l.mini { cw.min(ch) * 0.06 } else { 0.0 };
         if st.landscape {
@@ -956,11 +957,11 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     };
     // ---- Rahmen (im Hochformat gebaut, dann um `angle` gedreht) ----
     if framed {
-        let mut m = rahmen_mesh(l, st.turn, &ma, rim_c, front_c, feather);
-        m.rotate(Rot2::from_angle(st.angle.to_radians()), center);
-        scale_mesh(&mut m, k_intro, center);
-        fade_mesh(&mut m, fade);
-        p.add(EShape::mesh(m));
+        for mut m in rahmen_mesh(p.ctx(), l, st, &ma, rim_c, front_c, feather) {
+            scale_mesh(&mut m, k_intro, center);
+            fade_mesh(&mut m, fade);
+            p.add(EShape::mesh(m));
+        }
     }
 
     // ---- Bildschirm-Inhalt: in Ziel-Lage, um (angle − target) gedreht ----
@@ -968,50 +969,44 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     let content = Rect::from_center_size(center, vec2(cw, ch));
     // Umriss im Hochformat bauen, in die Ziel-Lage drehen (Scharnierseite kann andere Ecken haben)
     let screen = Rect::from_center_size(center, vec2(sw, sh));
-    let mut screen_pts = if framed {
+    let screen_hoch = if framed {
         umriss_points(((screen.left(), screen.top(), screen.right(), screen.bottom()), screen_rh, screen_r), feather)
     } else {
         rr_points(screen, screen_rh, screen_r)
     };
+    let mut screen_pts = screen_hoch.clone();
     rotate_points(&mut screen_pts, target, center);
     let rot_c = st.angle - target;
     let mut cm = Mesh::default();
     let mut vm: Option<Mesh> = None;
+    // Drehung: Das Bild von vorher dreht sich mit dem Gerät weiter und geht dabei weich in das neue über
+    let mut alt: Option<(Mesh, Mesh)> = None;
     // Einblenden des Videobilds: Warte-Verlauf darüber (eigenes Netz, das Videonetz hat eine andere Textur)
     let mut om = Mesh::default();
     match st.video {
         Some((tex, vw, vh)) => {
-            let [sx, sy, sw0, sh0] = st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]);
-            let k = (cw / sw0).min(ch / sh0);
-            let (fw, fh) = (sw0 * k, sh0 * k);
-            let frect = Rect::from_center_size(center, vec2(fw, fh));
-            // Fläche aus ganzen Bildschirmpixeln: Hat die Textur genau diese Größe, wird nichts mehr verzerrt
-            let (px, ziel) = pixel_rect(frect, ppp, [sx, sy, sw0, sh0], (vw, vh));
-            let steady = rot_c.abs() < 0.01 && (k_intro - 1.0).abs() < 0.001;
-            if steady {
-                st.want.set(Some(ziel));
+            let mut flaeche = None;
+            if rot_c.abs() < 0.01 && (k_intro - 1.0).abs() < 0.001 {
+                let (px, size) = pixel_rect(bild_rect((vw, vh), st.crop, content), ppp, st.crop.unwrap_or([0.0, 0.0, vw as f32, vh as f32]), (vw, vh));
+                st.want.set(Some(size));
+                let jetzt = p.ctx().tex_manager().read().meta(tex).map(|m| m.resolution);
+                flaeche = (jetzt == Some([size.0 as usize, size.1 as usize])).then_some((px, size, ppp));
             }
-            let size = p.ctx().tex_manager().read().meta(tex).map(|m| m.resolution);
-            let exact = steady && size == Some([ziel.0 as usize, ziel.1 as usize]);
-            let frect_uv = if exact { px } else { frect };
-            let uvr = if exact {
-                let (tw, th) = (ziel.0 as f32, ziel.1 as f32);
-                let (x, y) = ((sx / vw as f32 * tw).round(), (sy / vh as f32 * th).round());
-                Rect::from_min_size(pos2(x / tw, y / th), vec2(px.width() * ppp / tw, px.height() * ppp / th))
-            } else {
-                Rect::from_min_size(pos2(sx / vw as f32, sy / vh as f32), vec2(sw0 / vw as f32, sh0 / vh as f32))
-            };
-            let uv = move |q: Pos2| -> Pos2 {
-                let t = (q - frect_uv.min) / frect_uv.size();
-                pos2(uvr.min.x + t.x * uvr.width(), uvr.min.y + t.y * uvr.height())
-            };
-            if (fw - cw).abs() >= 2.0 || (fh - ch).abs() >= 2.0 {
-                fill_convex(&mut cm, &screen_pts, feather, &|_| Color32::BLACK, None);
+            let (schwarz, bild) = bild_mesh((tex, vw, vh), st.crop, content, &screen_pts, feather, flaeche);
+            cm = schwarz;
+            vm = Some(bild);
+            if let Some(v) = st.vorbild.as_ref().filter(|v| v.deckung > 0.004) {
+                let (vt, size) = if v.landscape { (v.turn, vec2(sh, sw)) } else { (0.0, vec2(sw, sh)) };
+                let mut pts = screen_hoch.clone();
+                rotate_points(&mut pts, vt, center);
+                let (mut schwarz, mut bild) = bild_mesh(v.bild, v.crop, Rect::from_center_size(center, size), &pts, feather, None);
+                for m in [&mut schwarz, &mut bild] {
+                    m.rotate(Rot2::from_angle((st.angle - vt).to_radians()), center);
+                    scale_mesh(m, k_intro, center);
+                    fade_mesh(m, fade * v.deckung);
+                }
+                alt = Some((schwarz, bild));
             }
-            let poly = clip_convex(&[frect.left_top(), frect.right_top(), frect.right_bottom(), frect.left_bottom()], &screen_pts);
-            let mut m = Mesh::with_texture(tex);
-            fill_convex(&mut m, &poly, feather, &|_| Color32::WHITE, Some(&uv));
-            vm = Some(m);
             if st.fx.video_in < 0.999 {
                 let a = (1.0 - st.fx.video_in).clamp(0.0, 1.0);
                 fill_convex(&mut om, &screen_pts, feather, &|q| wait_color(content, q, a), None);
@@ -1029,6 +1024,10 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
     p.add(EShape::mesh(cm));
     if let Some(m) = vm {
         p.add(EShape::mesh(m));
+    }
+    if let Some((schwarz, bild)) = alt {
+        p.add(EShape::mesh(schwarz));
+        p.add(EShape::mesh(bild));
     }
     if !om.is_empty() {
         p.add(EShape::mesh(om));
@@ -1070,7 +1069,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
         let mut m = Mesh::default();
         let top = l.cy - sh / 2.0;
         let kamera = l.shape.display().map(|d| d.kamera).unwrap_or(Kamera::Stil);
-        let mm = l.shape.display().map(|d| pw / d.w).unwrap_or(pw / 71.5);
+        let mm = pw / l.shape.breite_mm();
         if l.shape.inner && st.video.is_none() {
             let r = r4(l.cx - sw / 2.0, l.cy - 0.5, l.cx + sw / 2.0, l.cy + 0.5);
             fill_convex(&mut m, &[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], feather * 0.5, &|_| rgba(1.0, 1.0, 1.0, 0.07), None);
@@ -1082,7 +1081,7 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let r = d * mm / 2.0;
                 let c = pos2(l.cx - sw / 2.0 + x * sw, top + y * sh);
                 fill_convex(&mut m, &circle_points(c, r), feather, &|_| Color32::BLACK, None);
-                linse(&mut m, c, r * 0.55, feather);
+                linse(&mut m, c, r * 0.55, feather, st.angle);
             }
             (_, Style::DynamicIsland) if st.video.is_none() => {
                 // echte Größe und Lage, unabhängig von der Gehäusebreite
@@ -1090,25 +1089,25 @@ pub fn draw(p: &Painter, l: &Layout, st: &DrawState, ppp: f32) {
                 let (iw, ih, y) = (mm * iw, mm * ih, ma.body.1 + mm * im);
                 let r = Rect::from_center_size(pos2(l.cx, y), vec2(iw, ih));
                 fill_convex(&mut m, &rr_points(r, ih / 2.0, ih / 2.0), feather, &|_| Color32::BLACK, None);
-                linse(&mut m, pos2(l.cx + iw / 2.0 - ih / 2.0, y), ih * 0.27, feather);
+                linse(&mut m, pos2(l.cx + iw / 2.0 - ih / 2.0, y), ih * 0.27, feather, st.angle);
             }
             (_, Style::Android) if st.video.is_none() => {
                 let r = sw * 0.024;
                 let c = pos2(l.cx, top + sw * 0.045);
                 fill_convex(&mut m, &circle_points(c, r), feather, &|_| Color32::BLACK, None);
-                linse(&mut m, c, r * 0.6, feather);
+                linse(&mut m, c, r * 0.6, feather, st.angle);
             }
             (_, Style::Notch) => {
                 let (w_mm, h_mm) = l.shape.model.map(|m| m.notch_mm()).unwrap_or((34.8, 5.2));
                 notch(&mut m, l.cx, top, w_mm * mm, h_mm * mm, feather);
                 let y = top + h_mm * mm * 0.42;
                 if l.shape.model.is_some_and(|m| m.schmale_notch()) {
-                    linse(&mut m, pos2(l.cx - mm * 8.0, y), mm * 1.3, feather);
+                    linse(&mut m, pos2(l.cx - mm * 8.0, y), mm * 1.3, feather, st.angle);
                 } else {
                     // Hörer in der Notch, Kamera rechts daneben
                     let r = Rect::from_center_size(pos2(l.cx, y), vec2(mm * 9.2, mm * 1.2));
                     fill_convex(&mut m, &rr_points(r, mm * 0.6, mm * 0.6), feather, &|_| hex(0x1d1e21, 1.0), None);
-                    linse(&mut m, pos2(l.cx + mm * 8.6, y), mm * 1.3, feather);
+                    linse(&mut m, pos2(l.cx + mm * 8.6, y), mm * 1.3, feather, st.angle);
                 }
             }
             _ => {}
@@ -1545,7 +1544,9 @@ fn arc(p: &Painter, c: Pos2, r: f32, a0: f32, a1: f32, s: Stroke) {
 }
 
 fn draw_bar(p: &Painter, l: &Layout, st: &DrawState) {
-    let a = st.bar_alpha;
+    // Beim Drehen ziehen die Ecken des Handys über die Leiste hinweg: solange zurücknehmen
+    let schraeg = if l.fullscreen || l.present { 0.0 } else { (2.0 * st.angle.to_radians()).sin().abs() };
+    let a = st.bar_alpha * (1.0 - 0.9 * schraeg);
     if a < 0.01 {
         return;
     }
@@ -1562,7 +1563,7 @@ fn draw_bar(p: &Painter, l: &Layout, st: &DrawState) {
     }
     let b = l.bar;
     if l.collapsed {
-        let a = a.max(0.35);
+        let a = a.max(0.35 * (1.0 - schraeg));
         p.rect_filled(b, b.width() / 2.0, rgba(0.10, 0.10, 0.12, BAR_GLASS * a));
         let s = Stroke::new(1.4, rgba(1.0, 1.0, 1.0, 0.7 * a));
         let (cx, cy) = (b.center().x, b.center().y);
@@ -1738,8 +1739,9 @@ pub fn tooltip_text(btn: Button, st: &DrawState, collapsed: bool) -> String {
         Button::Fullscreen => format!("{} (F11)", tr("Vollbild", "Full screen")),
         Button::Pause if st.paused => tr("Fortsetzen (Leertaste)", "Resume (Space)").into(),
         Button::Pause => tr("Pause (Leertaste)", "Pause (Space)").into(),
+        Button::Rotate if st.flip => tr("Auf die andere Seite drehen", "Turn to the other side").into(),
         Button::Rotate if st.can_rotate => tr("Drehen", "Rotate").into(),
-        Button::Rotate => tr("Drehen (nur bei Fotos/Videos)", "Rotate (photos/videos only)").into(),
+        Button::Rotate => tr("Drehen (bei Fotos/Videos und quer)", "Rotate (photos/videos and landscape)").into(),
         Button::Volume if st.muted => tr("Ton an · Mausrad: Lautstärke", "Sound on · Mouse wheel: volume").into(),
         Button::Volume => tr("Ton aus · Mausrad: Lautstärke", "Sound off · Mouse wheel: volume").into(),
         Button::Settings => tr("Einstellungen", "Settings").into(),
@@ -1824,7 +1826,7 @@ mod tests {
     #[test]
     fn duo_bildschirm_passt_in_den_rahmen() {
         let m = crate::modelle::finden("iPhone19,4").unwrap();
-        let s = Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), inner: false, color: None };
+        let s = Shape { style: m.style, aspect: m.aussen.aspect(), model: Some(m), android: None, inner: false, color: None };
         let (w, h) = Layout::window_size(300.0, s.ratio(), false);
         let l = Layout::new(w, h, 300.0, s, false, false, false);
         let sr = l.screen_rect();

@@ -3,7 +3,8 @@ Aufruf: python pin-pruefen.py Pfad/zu/airplay-bridge(.exe)      (braucht: pip in
 
 Der erste Teil geht den Weg eines echten iPhones: PIN eingeben, ausweisen, übertragen, später ohne PIN wiederkommen.
 Der zweite Teil versucht, ohne PIN zu übertragen, sie zu erraten oder den Dienst zum Absturz zu bringen.
-Zum Schluss: Wie schnell ist der Dienst wieder frei, wenn ein iPhone verschwindet, und hält er kaputte Bild-Pakete aus?"""
+Zum Schluss: Wie schnell ist der Dienst wieder frei, wenn ein iPhone verschwindet, hält er kaputte Bild-Pakete aus,
+und gibt er alles wieder frei?"""
 import hashlib
 import plistlib
 import secrets
@@ -262,6 +263,94 @@ def check_goodbye(service):
     check(f"nächstes Gerät kommt sofort dran ({took:.1f} s)", took < 1.5)
 
 
+def open_handles(service):
+    """So viele Dateien und Sockets hat der Dienst gerade offen"""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        count = wintypes.DWORD()
+        ctypes.windll.kernel32.GetProcessHandleCount(wintypes.HANDLE(int(service.p._handle)), ctypes.byref(count))
+        return count.value
+    return len(list(Path(f"/proc/{service.p.pid}/fd").iterdir()))
+
+
+def check_sockets(service):
+    """Nach jedem Spiegeln muss alles wieder frei sein, auch wenn das iPhone nur die Verbindungen schließt"""
+    def mirror():
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        phone.stream()
+        _, r = phone.plist("SETUP", "rtsp://127.0.0.1/1", {"streams": [{"type": 110, "streamConnectionID": 1}]})
+        with socket.create_connection(("127.0.0.1", r["streams"][0]["dataPort"]), 5) as video:
+            video.sendall(bytes(4) + b"\2" + bytes(123))
+        time.sleep(0.1)
+        phone.s.close()
+
+    def twice():
+        phone = Phone(service.port, Ed25519PrivateKey.generate())
+        for _ in range(3):
+            phone.stream()
+        phone.s.close()
+
+    def settled():
+        """Der Dienst räumt nebenbei auf: kleinster Wert innerhalb einer Sekunde"""
+        counts = []
+        for _ in range(10):
+            time.sleep(0.1)
+            counts.append(open_handles(service))
+        return min(counts)
+    for name, run in [("Spiegeln", mirror), ("doppelter Anfrage", twice)]:
+        run()
+        before = settled()
+        for _ in range(12):
+            run()
+        after = settled()
+        check(f"nach {name} bleibt nichts offen ({before} -> {after})", after - before < 6)
+
+
+def check_ports(service):
+    """Linux: README und Einrichtungshilfe nennen die Ports 7000 bis 7100 für die Firewall. Alles muss dort liegen."""
+    if sys.platform == "win32":
+        return
+    phone = Phone(service.port, Ed25519PrivateKey.generate())
+    phone.stream()
+    phone.plist("SETUP", "rtsp://127.0.0.1/1", {"streams": [
+        {"type": 110, "streamConnectionID": 1}, {"type": 96, "ct": 8, "spf": 352, "sr": 44100, "controlPort": 9, "usingScreen": True}]})
+    own = {str(f.readlink())[8:-1] for f in Path(f"/proc/{service.p.pid}/fd").iterdir() if str(f.readlink()).startswith("socket:")}
+    ports = {"tcp": set(), "udp": set()}
+    for kind in ports:
+        for line in Path(f"/proc/net/{kind}").read_text().splitlines()[1:]:
+            f = line.split()
+            if f[9] in own and (kind == "udp" or f[3] == "0A"):  # 0A = wartet auf Verbindungen
+                ports[kind].add(int(f[1].split(":")[1], 16))
+    phone.s.close()
+    ports["udp"].discard(5353)
+    good = all(7000 <= p <= 7100 for p in ports["tcp"] | ports["udp"])
+    check(f"alle Ports liegen im freigegebenen Bereich ({sorted(ports['tcp'])}, {sorted(ports['udp'])})",
+          good and len(ports["tcp"]) >= 2 and len(ports["udp"]) >= 3)
+
+
+def check_accept(exe, data):
+    """Kann der Dienst kurz keine Verbindung annehmen, muss er danach trotzdem wieder erreichbar sein (nur Linux:
+    Dort lassen sich die freien Sockets begrenzen)"""
+    if sys.platform == "win32":
+        return
+    import resource
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (14, limits[1]))
+    try:
+        # der Grenzwert gilt für den Dienst; dieses Programm bekommt seinen gleich zurück
+        service = Service(exe, data)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+    many = [socket.create_connection(("127.0.0.1", service.port), 5) for _ in range(12)]
+    time.sleep(1)
+    for s in many:
+        s.close()
+    time.sleep(0.3)
+    survives(service, "keine freien Sockets: Dienst ist danach wieder erreichbar", lambda p: None)
+    service.stop()
+
+
 def main(exe):
     new = Ed25519PrivateKey.generate
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
@@ -321,9 +410,12 @@ def main(exe):
         check_size(service)
         ok = ok and check_report(service)
         check_goodbye(service)
+        check_sockets(service)
+        check_ports(service)
         ok = ok and check_video(service)
         if ok:
             service.stop()
+        check_accept(exe, data)
     if failed:
         sys.exit(f"{len(failed)} Prüfungen fehlgeschlagen")
 

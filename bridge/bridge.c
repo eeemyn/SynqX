@@ -62,6 +62,7 @@
 #include "mdnsd/mdnsd.h"
 #include "pin_schutz.h"
 #include "leitung.h"
+#include "ports.h"
 
 enum {
     MSG_CLIENT = 1,
@@ -549,6 +550,9 @@ static unsigned short load_port(void) {
     if (!fp) return 0;
     if (fscanf(fp, "%u", &p) != 1 || p < 1024 || p > 65535) p = 0;
     fclose(fp);
+#ifndef _WIN32
+    if (p < PORT_FIRST || p > PORT_LAST) p = 0; /* vor 2.2.0 irgendein Port, den die Firewall nicht durchließ */
+#endif
 #ifdef _WIN32
     /* UxPlay öffnet den Port mit SO_REUSEADDR. Unter Windows ginge das auch, wenn ihn gerade ein anderes
      * Programm benutzt, und Verbindungen landeten irgendwo. Darum vorher ausschließlich probieren. */
@@ -580,6 +584,10 @@ static void *stdin_watch(void *arg) {
     char buf[256];
     while (fread(buf, 1, sizeof(buf), stdin) > 0) {}
     quit = true; /* App wurde beendet */
+    /* Normal ist hier nach gut einer Sekunde Schluss. Hängt irgendwo etwas, trotzdem gehen: sonst hielte der
+     * verwaiste Dienst Port und Namen fest, und der nächste Start käme nicht mehr durch. */
+    usleep(4000 * 1000);
+    _exit(0);
     return NULL;
 }
 

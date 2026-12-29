@@ -11,7 +11,7 @@ pub type R = (f32, f32, f32, f32);
 
 /// So weit reicht die stetige Ecke an der Kante entlang (Vielfaches des Eckradius). Passt zu den Eckprofilen in
 /// Apples Maßzeichnungen (z. B. iPhone 16 Pro: Radius 12,8 mm, Rundung beginnt bei 19,2 mm).
-const REICHWEITE: f32 = 1.528_665;
+pub const REICHWEITE: f32 = 1.528_665;
 
 /// Geschlossener Umriss: Startpunkt und je Ecke eine Gerade zum ersten Punkt, dann drei Bézierkurven
 pub struct Umriss {
@@ -45,7 +45,7 @@ pub fn umriss((l, t, r, b): R, rl: f32, rr: f32) -> Umriss {
 }
 
 /// Maße eines Rahmens in Zeichen-Einheiten, auf ganze Pixel gerundet (hochkant, Bildschirm mittig um `mitte`)
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Masse {
     pub mitte: P,
     /// Bildschirm
@@ -93,10 +93,24 @@ pub fn masse((cx, cy): P, pw: f32, ph: f32, g: &Geo, px: f32) -> Masse {
 }
 
 impl Masse {
-    /// Gehäuse um `d` nach innen versetzt, mit passenden Eckradien (links, rechts)
-    pub fn innen(&self, d: f32) -> (R, f32, f32) {
+    /// alle Maße mal `f` (egui rechnet in Punkten, das Rahmenbild in Bildschirmpixeln)
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn mal(&self, f: f32) -> Masse {
         let (l, t, r, b) = self.body;
-        ((l + d, t + d, r - d, b - d), (self.body_rh - d).max(0.0), (self.body_r - d).max(0.0))
+        Masse {
+            mitte: (self.mitte.0 * f, self.mitte.1 * f),
+            sw: self.sw * f,
+            sh: self.sh * f,
+            body: (l * f, t * f, r * f, b * f),
+            side: self.side * f,
+            chin: self.chin * f,
+            hinge: self.hinge * f,
+            rim: self.rim * f,
+            body_r: self.body_r * f,
+            body_rh: self.body_rh * f,
+            screen_r: self.screen_r * f,
+            screen_rh: self.screen_rh * f,
+        }
     }
 
     /// Rechteck einer Taste. Vorstehende Tasten ragen über das Gehäuse hinaus (und liegen 1 Pixel darunter),
